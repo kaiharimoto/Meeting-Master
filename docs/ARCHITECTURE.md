@@ -786,7 +786,11 @@ polls only its own meeting, so starting a new one used to leave the last
 one's answer unread and its notification unsent. `jobNotifier.js` raises a
 desktop notification when a followed job turns ready (or ready with the AI
 step failed, which says so) or failed, while the window is not in front or
-the job is not the one on screen. "On screen" is what the window reports it
+the job is not the one on screen. It names the meeting (the title is kept
+with a Drive upload, since the job has no meeting of its own until the home
+PC answers), and clicking it opens that meeting (`job:open`); every state a
+followed job reaches is sent to the window too (`job:followed`), so History
+shows where it stands, not where it stood when saved. "On screen" is what the window reports it
 shows (`job:shown`, sent from the renderer's `persist()`, so every change of
 meeting reports it, `null` for none) — not the job it last asked about, which
 stayed set after New meeting and held back the previous meeting's

@@ -262,7 +262,8 @@ async function uploadMeeting(meeting, wavFilePath, { onProgress } = {}) {
     } catch (err) {
       throw new Error(`Could not put the recording in Google Drive: ${err.message}`);
     }
-    return link.getJobs().sent(rid);
+    const title = meeting && meeting.details && typeof meeting.details.title === 'string' ? meeting.details.title.trim() : '';
+    return link.getJobs().sent(rid, title);
   }
 
   const res = await call('uploading the recording', '/jobs', {

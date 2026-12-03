@@ -108,6 +108,9 @@ function armWatchdog() {
 
 async function connect(gen) {
   const cfg = config.get();
+  // The route Settings chose, for the popover: which way it tries is half of
+  // why it is or is not reaching the server (found by review).
+  setStatus({ relayMode: cfg.mode === 'server' ? null : cfg.relayMode || 'auto' });
   if (cfg.mode !== 'server' && cfg.relayMode === 'drive') {
     // "Through Google Drive only": no live stream can come that way, and
     // connecting directly anyway (it works at home) made the status say
@@ -221,12 +224,19 @@ function startHealthProbe() {
       if (gen !== generation) return;
       const cfg = config.get();
       const configured = cfg.bearerToken && (cfg.serverUrl || cfg.relayMode === 'drive');
+      let reason = (err && err.message) || null;
+      // Set to Directly, unreachable, with Drive connected and unused: the
+      // fix is the setting, and nothing said so (found by review).
+      if (reason && cfg.mode !== 'server' && cfg.relayMode === 'direct' && require('./transport').driveReady()) {
+        reason += ' This laptop is connected to Google Drive, but Settings → Reach the home server says ' +
+          'Directly only: set it to Automatically to go through Drive when the home server cannot be reached.';
+      }
       setStatus({
         reachability: configured ? 'unreachable' : 'unconfigured',
         // Why, in the words homeClient.health() chose: "has never checked
         // Google Drive — connect Drive on its dashboard" is the fix; a bare
         // "unreachable" pointed nowhere.
-        reason: (err && err.message) || null,
+        reason,
       });
     }
   };

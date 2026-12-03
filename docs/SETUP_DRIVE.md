@@ -128,9 +128,14 @@ Set it back to **Automatically** and press **Save** afterwards.
 - **The notification** comes when the notes are ready (or when they could
   not be written), if Notation is open but not the window in front. That
   holds for every meeting sent through Drive, not only the one on screen:
-  starting a new meeting does not stop the app following the last one. If
-  Notation was closed, nothing pops up; the meeting picks up where it was the
-  next time you open it. Open the meeting to adjust the notes.
+  starting a new meeting does not stop the app following the last one. It
+  names the meeting, and clicking it opens that meeting. **History** says
+  where each one stands (waiting for the home PC, notes ready, could not
+  finish). If Notation was closed, nothing pops up; the meeting picks up
+  where it was the next time you open it. Open the meeting to adjust the
+  notes.
+- **Sending it again** while the home PC still has it asks first: the home
+  PC would make the notes twice.
 - **Nothing piles up in your Drive.** Each request, recording and answer is
   deleted as soon as it is read.
   - An answer the laptop never collects is cleared after an hour. The

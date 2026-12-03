@@ -5,6 +5,7 @@
 import { showError } from './status.js';
 import { buildEmptyState } from './emptyState.js';
 import { openModal, closeModal } from './modalKit.js';
+import { showScreen } from './nav.js';
 
 const HISTORY_KEY = 'meetingmaster.history.v1';
 const MAX_SNAPSHOTS = 60;
@@ -41,7 +42,62 @@ export function initHistory(context, opts) {
   backdrop.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') { e.preventDefault(); close(); }
   });
+
+  // Recordings sent through Drive are followed by the main process whichever
+  // meeting is open; History hears where each now stands, and a clicked
+  // notification opens the meeting it is about (found by review: it named no
+  // meeting, opened none, and History showed none of it).
+  if (ctx.api && typeof ctx.api.onJobFollowed === 'function') {
+    ctx.api.onJobFollowed(({ jobId, state } = {}) => updateHistoryJobState(jobId, state));
+  }
+  if (ctx.api && typeof ctx.api.onJobOpen === 'function') {
+    ctx.api.onJobOpen((jobId) => openMeetingForJob(jobId));
+  }
 }
+
+/** Keep a saved meeting's job state current. Returns whether one changed. */
+export function updateHistoryJobState(jobId, state) {
+  if (!jobId || !state) return false;
+  const list = load();
+  let changed = false;
+  for (const snap of list) {
+    if (snap.job && snap.job.id === jobId && snap.job.state !== state) {
+      snap.job = { ...snap.job, state };
+      changed = true;
+    }
+  }
+  if (changed) {
+    store(list);
+    if (backdrop && !backdrop.hidden) renderList(); // open: show it now
+  }
+  return changed;
+}
+
+/** Show the meeting a job belongs to: the one on screen, or its History entry. */
+export function openMeetingForJob(jobId) {
+  if (!jobId) return false;
+  if (ctx.state.job && ctx.state.job.id === jobId) {
+    showScreen('meeting');
+    return true;
+  }
+  const snap = load().find((s) => s.job && s.job.id === jobId);
+  if (!snap) return false;
+  if (openSnapshot(snap)) showScreen('meeting');
+  return true;
+}
+
+// Where a saved meeting's job stands, in a few words for its History row.
+const JOB_WORDS = {
+  drive_waiting: 'Waiting for the home PC',
+  queued: 'The home PC is working on it',
+  normalizing: 'The home PC is working on it',
+  transcribing: 'The home PC is working on it',
+  summarizing: 'The home PC is working on it',
+  ready: 'Notes ready',
+  pdf_received: 'Notes ready',
+  emailed: 'Emailed',
+  failed: 'Could not finish — open it to see why',
+};
 
 function load() {
   try {
@@ -156,8 +212,9 @@ function renderList() {
     meta.className = 'history-meta';
     const date = (snap.details && snap.details.date) || '';
     const n = (snap.cards && snap.cards.length) || 0;
+    const where = snap.job && snap.job.id ? JOB_WORDS[snap.job.state] || '' : '';
     meta.textContent =
-      `${date ? date + ' · ' : ''}${n} question${n === 1 ? '' : 's'} · saved ${fmtSaved(snap.savedAt)}`;
+      `${where ? where + ' · ' : ''}${date ? date + ' · ' : ''}${n} question${n === 1 ? '' : 's'} · saved ${fmtSaved(snap.savedAt)}`;
     info.append(title, meta);
 
     const actions = document.createElement('div');
@@ -231,7 +288,7 @@ function todayIso() {
 function openSnapshot(snap) {
   if (typeof ctx.recActive === 'function' && ctx.recActive()) {
     showError('A recording is in progress — stop or discard it before opening a saved meeting.');
-    return;
+    return false;
   }
   const cur = ctx.state;
   const dirty = hasContent() && (!cur.meetingId || cur.meetingId !== snap.meetingId);
@@ -239,7 +296,7 @@ function openSnapshot(snap) {
     'Open this saved meeting? Save the current one first if you want to keep it — ' +
     'it will be replaced by what you open.'
   )) {
-    return;
+    return false;
   }
   // Preserve the current meeting so it isn't lost by opening another — and
   // one still uploading whatever it holds: its notes come back to it there.
@@ -255,6 +312,7 @@ function openSnapshot(snap) {
   ctx.persist();
   close();
   onOpened();
+  return true;
 }
 
 function close() {

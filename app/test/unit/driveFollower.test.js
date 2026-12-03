@@ -101,6 +101,38 @@ test('a ready job whose AI step failed says so instead of "notes are ready"', ()
 
 // ---- The status pill follows the setting being checked -------------------------
 
+test('set to Directly only, unreachable, with Drive connected: the pill names the route and the fix', async (t) => {
+  // Found by review: the popover never said which way it was trying, and at
+  // work "Directly only" was the whole reason, with Drive sitting unused.
+  const CONFIG = require.resolve('../../src/main/config');
+  const HOME = require.resolve('../../src/main/homeClient');
+  const TRANSPORT = require.resolve('../../src/main/transport');
+  const SSE = require.resolve('../../src/main/sseClient');
+  const stub = (p, exports) => {
+    require.cache[p] = { id: p, filename: p, loaded: true, exports };
+  };
+  stub(CONFIG, { get: () => ({ mode: 'laptop', relayMode: 'direct', serverUrl: 'http://home:8080', bearerToken: 'tok' }) });
+  stub(HOME, { health: () => Promise.reject(new Error('Could not reach the home server while checking it (fetch failed).')) });
+  stub(TRANSPORT, { driveReady: () => true });
+  delete require.cache[SSE];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async () => {
+    throw new Error('no network in this test');
+  };
+  const sse = require(SSE);
+  t.after(() => {
+    sse.stop();
+    globalThis.fetch = realFetch;
+    for (const p of [CONFIG, HOME, TRANSPORT, SSE]) delete require.cache[p];
+  });
+  sse.start(() => ({ isDestroyed: () => false, webContents: { send: () => {} } }));
+  await new Promise((r) => setTimeout(r, 30));
+  const st = sse.getStatus();
+  assert.equal(st.relayMode, 'direct');
+  assert.equal(st.reachability, 'unreachable');
+  assert.match(st.reason, /Directly only: set it to Automatically to go through Drive/);
+});
+
 test('"Through Google Drive only" never opens the direct event stream, and the pill says why it is down', async (t) => {
   const CONFIG = require.resolve('../../src/main/config');
   const HOME = require.resolve('../../src/main/homeClient');
@@ -177,4 +209,36 @@ test('only the job on screen, in a window in front, counts as watched', () => {
   assert.match(ipc, /handle\(CHANNELS\.JOB_SHOWN, async \(jobId\) => \{\n    windowJob = /);
   const app = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'renderer', 'js', 'app.js'), 'utf8');
   assert.match(app, /persist\(\) \{[\s\S]*?reportShownJob\(state\);[\s\S]*?\n    \},/);
+});
+
+test('a notification names its meeting, kept with the upload for a Drive job', () => {
+  // Found by review: hours later, "Your meeting notes are ready" said not
+  // which meeting, and a Drive job has no meeting of its own until answered.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mm-jobs-'));
+  const jobs = createJobMap(path.join(dir, 'jobs.json'));
+  const id = jobs.sent('abc-000000000001', '  Board review  '.trim());
+  assert.equal(jobs.title('abc-000000000001'), 'Board review');
+  jobs.failed('abc-000000000001', 'Set aside.');
+  assert.equal(jobs.title('abc-000000000001'), 'Board review', 'kept when it fails');
+  assert.equal(jobs.title('nope'), '');
+
+  const shown = [];
+  const notify = createJobNotifier({ show: (n) => shown.push(n) });
+  notify(id, { state: 'drive_waiting', meetingTitle: 'Board review' }, { focused: false });
+  notify(id, { state: 'ready', summary: { keyTakeaways: ['x'] }, meetingTitle: 'Board review' }, { focused: false });
+  assert.equal(shown.length, 1);
+  assert.match(shown[0].body, /^Board review: Open Notation to review/);
+  assert.equal(shown[0].jobId, id, 'the click knows which meeting to open');
+  // No title: the body as it was.
+  notify('j2', { state: 'queued' }, { focused: false });
+  notify('j2', { state: 'ready', summary: { keyTakeaways: ['x'] } }, { focused: false });
+  assert.match(shown[1].body, /^Open Notation to review/);
+});
+
+test('the main process tells the window where followed jobs stand, and opens the one clicked', () => {
+  const ipc = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'main', 'ipc.js'), 'utf8');
+  assert.match(ipc, /webContents\.send\(CHANNELS\.JOB_OPEN, jobId\)/);
+  assert.match(ipc, /const observeJob = \(jobId, job, opts\) => \{[\s\S]*?webContents\.send\(CHANNELS\.JOB_FOLLOWED, \{ jobId, state: job\.state \}\)/);
+  const home = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'main', 'homeClient.js'), 'utf8');
+  assert.match(home, /link\.getJobs\(\)\.sent\(rid, title\)/);
 });

@@ -10,6 +10,8 @@ const CHANNELS = Object.freeze({
   JOB_UPLOAD: 'job:upload',
   JOB_STATUS: 'job:status',
   JOB_SHOWN: 'job:shown',
+  JOB_FOLLOWED: 'job:followed',
+  JOB_OPEN: 'job:open',
   JOB_PROGRESS: 'job:progress',
   PDF_RENDER: 'pdf:render',
   PDF_OPEN: 'pdf:open',

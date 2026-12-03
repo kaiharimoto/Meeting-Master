@@ -161,6 +161,19 @@ contextBridge.exposeInMainWorld('api', {
     return () => ipcRenderer.removeListener(CHANNELS.SIDECAR_STATE, listener);
   },
 
+  // A recording sent through Drive moved on (main's follower saw it), and a
+  // notification about one was clicked. Each returns an unsubscribe fn.
+  onJobFollowed: (cb) => {
+    const listener = (_event, payload) => cb(payload);
+    ipcRenderer.on(CHANNELS.JOB_FOLLOWED, listener);
+    return () => ipcRenderer.removeListener(CHANNELS.JOB_FOLLOWED, listener);
+  },
+  onJobOpen: (cb) => {
+    const listener = (_event, jobId) => cb(jobId);
+    ipcRenderer.on(CHANNELS.JOB_OPEN, listener);
+    return () => ipcRenderer.removeListener(CHANNELS.JOB_OPEN, listener);
+  },
+
   // Subscribe to main->renderer progress events; returns an unsubscribe fn.
   onJobProgress: (cb) => {
     const listener = (_event, payload) => cb(payload);

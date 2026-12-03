@@ -45,12 +45,18 @@ function createJobMap(file, now = () => Date.now()) {
     fs.writeFileSync(file, JSON.stringify(data, null, 1));
   }
   return {
-    /** A recording just left for Drive. */
-    sent(rid) {
+    /** A recording just left for Drive, with its meeting's title (for the
+     *  notification: it may come hours later, about a meeting long closed). */
+    sent(rid, title = '') {
       const data = load();
-      data[rid] = { jobId: null, at: now() };
+      data[rid] = { jobId: null, at: now(), ...(title ? { title: String(title).slice(0, 200) } : {}) };
       save(data);
       return `${PREFIX}${rid}`;
+    },
+    /** The title the meeting had when it was sent, or ''. */
+    title(rid) {
+      const entry = load()[rid];
+      return entry && entry.title ? entry.title : '';
     },
     /** The real job id, once the server's answer has been read; else null. */
     jobId(rid) {
@@ -75,7 +81,7 @@ function createJobMap(file, now = () => Date.now()) {
      *  would find nothing and go back to waiting for good. */
     failed(rid, error) {
       const data = load();
-      data[rid] = { jobId: null, error: String(error || 'The home PC did not take the recording.'), at: now() };
+      data[rid] = { ...(data[rid] && data[rid].title ? { title: data[rid].title } : {}), jobId: null, error: String(error || 'The home PC did not take the recording.'), at: now() };
       save(data);
     },
     /** Why the home PC refused it, or null. */

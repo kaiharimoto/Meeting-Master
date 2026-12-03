@@ -247,6 +247,18 @@ async function onPickFileExplicit() {
 
 async function uploadAudio(filePath) {
   const api = requireApi();
+  // Still with the home PC (waiting in Drive, or being worked on): sending it
+  // again makes a second job for the same meeting. Asked, not blocked — a job
+  // stuck on a home PC that never comes back has to be re-sendable.
+  const prior = ctx.state.job || {};
+  if (prior.id && isBusyState(prior.state) && !window.confirm(
+    prior.state === 'drive_waiting'
+      ? 'This recording is already in Google Drive, waiting for the home PC. Send it again? The home PC would then make the notes twice.'
+      : 'The home PC is already working on this recording. Send it again? It would then make the notes twice.'
+  )) {
+    setStatus('Not sent again — the home PC still has the first one.');
+    return;
+  }
   // "New meeting" replaces state.job with a fresh object, so holding the
   // reference lets us detect a mid-upload reset and drop this continuation
   // instead of attaching the old meeting's job to the new meeting.

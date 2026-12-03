@@ -62,6 +62,13 @@ function popRow(key, value) {
   return row;
 }
 
+// Settings → Reach the home server, in the words of its menu.
+const ROUTE_WORDS = {
+  auto: 'Automatically',
+  direct: 'Directly only (Tailscale)',
+  drive: 'Through Google Drive only',
+};
+
 function liveEventsText(s) {
   if (s.sse === 'connected') return 'connected';
   if (s.via === 'drive') return 'none via Google Drive';
@@ -77,6 +84,7 @@ function renderPopover() {
   popoverEl.append(
     popRow('Status', pillState(s).label),
     popRow('Server', s.serverUrl || 'not configured'),
+    ...(s.relayMode ? [popRow('Reach it', ROUTE_WORDS[s.relayMode] || s.relayMode)] : []),
     popRow('Live events', liveEventsText(s)),
     popRow('Last event', ago(s.lastEventAt)),
     popRow('Server version', s.serverVersion || '—')

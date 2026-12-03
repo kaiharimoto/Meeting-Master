@@ -95,12 +95,20 @@ function createJobNotifier({ show }) {
     // finished overnight shows it in the window, not as a notification.
     if (before === undefined || before === job.state) return null;
     if (READY.has(before) && READY.has(job.state)) return null;
-    const note = noteFor(job);
-    if (!note || focused) return null;
+    const plain = noteFor(job);
+    if (!plain || focused) return null;
+    const note = named(plain, job);
     const out = { ...note, jobId };
     show(out);
     return out;
   };
 }
 
-module.exports = { createJobNotifier, noteFor };
+/** The meeting's name in front of the body, so a notification that comes
+ *  hours later says which meeting it is about (found by review). */
+function named(note, job) {
+  const name = String((job && job.meetingTitle) || '').replace(/\s+/g, ' ').trim();
+  return name ? { ...note, body: `${clip(name, 60)}: ${note.body}` } : note;
+}
+
+module.exports = { createJobNotifier, noteFor, named };

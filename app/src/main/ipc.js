@@ -25,6 +25,7 @@ const miniManager = require('./miniManager');
 const adminWindow = require('./adminWindow');
 const transport = require('./transport');
 const driveLink = require('./drive/link');
+const { isDriveId, ridOf } = require('./drive/jobs');
 const { createJobNotifier } = require('./jobNotifier');
 const { createFollower } = require('./drive/follower');
 
@@ -144,8 +145,8 @@ function registerIpcHandlers(getMainWindow, hooks = {}) {
     }
   });
 
-  const observeJob = createJobNotifier({
-    show: ({ title, body }) => {
+  const notifier = createJobNotifier({
+    show: ({ title, body, jobId }) => {
       if (!Notification.isSupported()) return;
       const note = new Notification({ title, body });
       note.on('click', () => {
@@ -154,10 +155,30 @@ function registerIpcHandlers(getMainWindow, hooks = {}) {
         if (win.isMinimized()) win.restore();
         win.show();
         win.focus();
+        // Open the meeting it is about, not just the app (found by review).
+        win.webContents.send(CHANNELS.JOB_OPEN, jobId);
       });
       note.show();
     },
   });
+  // The meeting's title rides along for the notification: a Drive job has no
+  // meeting of its own until the home PC answers, so it is kept at upload.
+  const observeJob = (jobId, job, opts) => {
+    // History shows where each one stands, not where it stood when saved.
+    const win = getMainWindow();
+    if (win && !win.isDestroyed() && job && job.state) {
+      win.webContents.send(CHANNELS.JOB_FOLLOWED, { jobId, state: job.state });
+    }
+    let meetingTitle = job && job.meeting && job.meeting.details && job.meeting.details.title;
+    if (!meetingTitle && isDriveId(jobId)) {
+      try {
+        meetingTitle = driveLink.getJobs().title(ridOf(jobId));
+      } catch {
+        meetingTitle = '';
+      }
+    }
+    return notifier(jobId, job && { ...job, meetingTitle: meetingTitle || '' }, opts);
+  };
 
   const windowFocused = () => {
     const win = getMainWindow();

@@ -31,6 +31,8 @@ function apiStub() {
       return window.__job;
     },
     showingJob: async (id) => { (window.__shown = window.__shown || []).push(id); return true; },
+    onJobFollowed: (cb) => { window.__followed = cb; return () => {}; },
+    onJobOpen: (cb) => { window.__openJob = cb; return () => {}; },
     pickWavFile: async () => ({ filePath: '/tmp/meeting.wav' }),
     pickSavePath: async () => ({ filePath: null }),
     recListOrphans: async () => ({ orphans: [] }),
@@ -90,6 +92,40 @@ test('an upload still on its way is kept when another meeting is opened from His
   const kept = history.find((s) => s.meetingId !== 'm-saved');
   expect(kept, 'the uploading meeting is in History').toBeTruthy();
   expect(kept.job && kept.job.id).toBe('drive:abc');
+});
+
+test('History says where a meeting sent through Drive stands, and a clicked notification opens it', async ({ page }) => {
+  // Found by review: the notification opened only the app, and History
+  // showed the state the meeting had when it was saved.
+  await page.locator('#meeting-title-input').fill('Board review');
+  await page.locator('#pick-audio-btn').dispatchEvent('click'); // in a later step of the page
+  await page.evaluate(() => window.__finishUpload());
+  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('meetingmaster.meeting.v1')).job.id)).toBe('drive:abc');
+  await page.locator('#new-meeting-btn').click();
+  await page.evaluate(() => window.__followed({ jobId: 'drive:abc', state: 'ready' }));
+  await page.getByRole('button', { name: 'History' }).click();
+  const row = page.locator('.history-row', { hasText: 'Board review' });
+  await expect(row).toContainText('Notes ready');
+  await page.locator('#history-close-btn').click();
+  await page.evaluate(() => window.__openJob('drive:abc'));
+  await expect(page.locator('#meeting-title-input')).toHaveValue('Board review');
+});
+
+test('sending a recording again while the home PC still has it asks first', async ({ page }) => {
+  // Found by review: Generate stayed live while the recording waited in
+  // Drive, and a second press made the notes twice.
+  await page.locator('#pick-audio-btn').dispatchEvent('click'); // in a later step of the page
+  await page.evaluate(() => window.__finishUpload());
+  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('meetingmaster.meeting.v1')).job.id)).toBe('drive:abc');
+  const asked = [];
+  page.once('dialog', (d) => { asked.push(d.message()); d.dismiss(); });
+  await page.locator('#pick-audio-btn').dispatchEvent('click');
+  await expect.poll(() => asked.length).toBe(1);
+  expect(asked[0]).toContain('already in Google Drive, waiting for the home PC');
+  expect(await page.evaluate(() => window.__uploads.length)).toBe(1);
+  page.once('dialog', (d) => d.accept());
+  await page.locator('#pick-audio-btn').dispatchEvent('click');
+  await expect.poll(() => page.evaluate(() => window.__uploads.length)).toBe(2);
 });
 
 test('the app says which job is on screen, and that none is after New meeting', async ({ page }) => {
