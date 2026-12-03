@@ -57,55 +57,83 @@ class ExtractedQuestion(BaseModel):
     confidence: str = "high"
 
 
-class MapOp(BaseModel):
-    """One CHANGE to the meeting progress map (POST /live/map).
+class MapPoint(BaseModel):
+    """One point about a subject on the meeting map (POST /live/map).
 
-    The map itself is never sent back whole. Each live tick hands the model a
-    digest of the map so far and asks only for what changed, so the prompt is
-    bounded by how many topics a meeting has rather than by how long it has run.
-
-    ``op`` picks the shape; the other fields are those that op uses:
-
-    * ``topic``  — upsert a subject: ``id``, ``title``, ``rollup``
-      (the one sentence that stands in for the topic once it collapses).
-    * ``node``   — upsert a point inside a topic: ``id``, ``topic``, ``kind``,
-      ``text``.
-    * ``link``   — relate two nodes: ``from_``/``to`` (``from`` on the wire),
-      ``kind``.
-    * ``status`` — move one node to open/resolved/parked: ``id``, ``status``.
-
-    Everything is optional because the laptop validates and DROPS what it can't
-    use. A local model that invents an id or omits a field must cost one op,
-    never the whole tick.
-    """
-
-    model_config = ConfigDict(extra="ignore", populate_by_name=True)
-
-    op: str = ""
-    id: str = ""
-    title: str = ""
-    rollup: str = ""
-    topic: str = ""
-    kind: str = ""
-    text: str = ""
-    # "from" is a Python keyword, so the field is from_ and the ALIAS is what
-    # travels on the wire in both directions (see model_config above).
-    from_: str = Field(default="", alias="from")
-    to: str = ""
-    status: str = ""
-
-
-class MapOps(BaseModel):
-    """What POST /live/map answers: changes to apply, nothing more.
-
-    An empty list is a correct and common answer — most excerpts only elaborate
-    what is already on the map. Nothing here is persisted server-side; the map
-    lives in the laptop's main process and dies with the meeting.
+    ``kind`` is one of ``decided``, ``action``, ``open`` (a question nobody has
+    answered yet) or ``point`` (a fact or figure that matters). ``short`` is the
+    same point in four words or fewer, which the map window uses when the TV
+    runs out of room. ``who`` is the person, for an action. ``link`` is the id
+    of ANOTHER subject this point ties to, or empty. ``at`` is the minute of
+    the meeting it was said.
     """
 
     model_config = ConfigDict(extra="ignore")
 
-    ops: list[MapOp] = Field(default_factory=list)
+    kind: str = "point"
+    text: str = ""
+    short: str = ""
+    who: str = ""
+    link: str = ""
+    at: int = 0
+
+
+class MapSubject(BaseModel):
+    """One subject the meeting has discussed.
+
+    ``visits`` are the minutes at which the meeting turned to it: the first,
+    then one more each time it came BACK after other subjects. Sorting every
+    subject's visits together gives the timeline the map window draws, one
+    chapter per visit. A subject's points belong to the subject, not to a
+    visit, and the window shows them at its latest one.
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    id: str = ""
+    title: str = ""
+    visits: list[int] = Field(default_factory=list)
+    points: list[MapPoint] = Field(default_factory=list)
+
+
+class TimelineMap(BaseModel):
+    """The whole meeting map, as POST /live/map answers it.
+
+    Rebuilt whole every LIVE_MAP_REBUILD_SEC (ten minutes by default) from the
+    previous map and what has been said since, so the model can tidy as well
+    as add: rename a subject once it is clear what it is, merge two that turn
+    out to be one, swap an answered question for the decision that answered
+    it. ``upTo`` is the minute of the meeting the map covers to.
+
+    The server reconciles every answer against the previous map before it
+    leaves (extract.reconcile_map), so a small model that forgets a subject,
+    or reuses an id for a new one, cannot take history off the map.
+
+    Nothing here is persisted server-side. The laptop holds the map, sends it
+    back with the next ask, and drops it when the meeting ends.
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    subjects: list[MapSubject] = Field(default_factory=list)
+    upTo: int = 0
+
+
+class NowLine(BaseModel):
+    """What the meeting is talking about right now (POST /live/now).
+
+    The live part of the map: asked every couple of minutes over the last few
+    minutes of speech, between rebuilds. ``subject`` is the id of a subject
+    already on the map, or empty for one that is not on it yet; ``title`` is
+    always set when ``gist`` is. An empty ``gist`` is a correct answer while
+    nothing substantive is being said.
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    subject: str = ""
+    title: str = ""
+    gist: str = ""
 
 
 class LiveSuggestions(BaseModel):

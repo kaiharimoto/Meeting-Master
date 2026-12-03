@@ -37,23 +37,28 @@ CANNED_SUMMARY_SECTIONS = {
     "keyFigures": ["12% price increase, locked 24 months"],
     "topics": ["Pricing", "Timeline"],
 }
-# The meeting-map path returns CHANGES to the map, not the map itself.
-CANNED_MAP_OPS = [
-    {
-        "op": "topic",
-        "id": "t1",
-        "title": "Renewal quote",
-        "rollup": "Vendor quoted 12% up; Marcus is pushing back before signing.",
-    },
-    {
-        "op": "node",
-        "id": "n1",
-        "topic": "t1",
-        "kind": "decision",
-        "text": "Hold the signature until the quote is renegotiated",
-    },
-    {"op": "status", "id": "n1", "status": "open"},
-]
+# The meeting-map path returns the WHOLE map, rebuilt (pipeline/livemap.py).
+CANNED_MAP = {
+    "subjects": [
+        {
+            "id": "s1",
+            "title": "Renewal quote",
+            "visits": [0],
+            "merged": [],
+            "points": [
+                {"kind": "point", "text": "Vendor came back 12% up", "short": "12% up", "at": 1},
+                {
+                    "kind": "decided",
+                    "text": "Hold the signature until the quote is renegotiated",
+                    "short": "Hold the signature",
+                    "at": 2,
+                },
+            ],
+        }
+    ]
+}
+# …and the Now line, one short object.
+CANNED_NOW = {"subject": "s1", "title": "Renewal quote", "gist": "Holding the signature"}
 
 CANNED_QUESTIONS = [
     {
@@ -184,11 +189,15 @@ class _FakeOllamaHandler(BaseHTTPRequestHandler):
         elif "health check" in request:
             # Warmup (POST /live/warmup) and the dashboard's "Test AI now".
             content = json.dumps({"ok": True})
+        elif "NOW line" in request:
+            # The map's Now line. Checked BEFORE the two below: it also says
+            # "STILL IN PROGRESS".
+            content = json.dumps(CANNED_NOW)
         elif "live MAP" in request:
-            # The meeting progress map. Checked BEFORE the live-suggestions
+            # The meeting map rebuild. Checked BEFORE the live-suggestions
             # branch: this prompt also says "STILL IN PROGRESS", so the broader
             # test below would otherwise swallow it.
-            content = json.dumps({"ops": CANNED_MAP_OPS})
+            content = json.dumps(CANNED_MAP)
         elif "STILL IN PROGRESS" in request:
             # Live suggestions: the same Q&A shape as the post-meeting run.
             content = json.dumps({"questions": CANNED_QUESTIONS})

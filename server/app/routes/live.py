@@ -11,14 +11,18 @@ is being recorded:
                        the first real tick doesn't pay for it.
   POST /live/questions the newest slice of the laptop's LOCAL draft transcript
                        in, candidate Q&A pairs out.
-  POST /live/map       the same kind of slice plus a digest of the meeting map
-                       so far, CHANGES to that map out.
+  POST /live/map       the meeting map as it stands plus everything said since
+                       the last rebuild, the WHOLE map rebuilt out (every ten
+                       minutes by default; see pipeline/livemap.py).
+  POST /live/now       the last couple of minutes plus the map's subjects, one
+                       line out: what the room is discussing right now.
 
-The last two are separate features with separate toggles (LIVE_SUGGESTIONS and
-LIVE_MAP) and separate loops on the laptop, on purpose: one can be off, or
-failing, without touching the other. They are also separate ASKS rather than
-one combined call, because a single reply carrying both would lose the whole
-tick — both halves — to one malformed JSON object.
+The questions and the map are separate features with separate toggles
+(LIVE_SUGGESTIONS and LIVE_MAP) and separate loops on the laptop, on purpose:
+one can be off, or failing, without touching the other. They are also separate
+ASKS rather than one combined call, because a single reply carrying both would
+lose the whole tick — both halves — to one malformed JSON object. /live/now
+belongs to the map and shares its switch.
 
 Stateless by design — no job, no store, nothing persisted. If these are
 unreachable the laptop degrades quietly (it shows why in its side rail) and the
@@ -36,8 +40,8 @@ from pydantic import BaseModel, Field
 
 from ..auth import verify_token
 from ..config import get_settings
-from ..models import JobState, LiveSuggestions, MapOps
-from ..pipeline import extract
+from ..models import JobState, LiveSuggestions, NowLine, TimelineMap
+from ..pipeline import extract, livemap
 from .jobs import require_configured
 
 log = logging.getLogger(__name__)
@@ -48,12 +52,14 @@ router = APIRouter(dependencies=[Depends(require_configured), Depends(verify_tok
 # malicious client can't push an unbounded prompt into Ollama.
 _MAX_WINDOW_CHARS = 12000
 _MAX_LIST_ITEMS = 50
-# The map digest is capped SEPARATELY from the transcript window rather than
-# sharing one budget with it. They grow for unrelated reasons — the digest with
-# the number of topics, the window with how much was said since the last ask —
-# and a shared cap would let a long meeting's map quietly crowd out the speech
-# the model is supposed to be reading.
-_MAX_DIGEST_CHARS = 4000
+# A rebuild reads everything said since the last one — ten minutes of speech
+# by default — so its excerpt has its own, larger cap. The previous map that
+# rides along is bounded separately, by subject count (livemap.render_previous),
+# so a long meeting's map can never crowd out the speech the model is reading.
+_MAX_MAP_WINDOW_CHARS = 24000
+# The Now line reads only the last couple of minutes.
+_MAX_NOW_WINDOW_CHARS = 4000
+_NOW_WINDOW_CHARS = 2500
 
 # Added to the server's own budget to give the laptop its HTTP timeout. The
 # client must always be the MORE patient of the two: a client that gives up on
@@ -128,12 +134,27 @@ class LiveQuestionsRequest(BaseModel):
 
 
 class LiveMapRequest(BaseModel):
+    # Everything said since the previous rebuild, with [mm] minute markers.
     transcriptWindow: str = Field(min_length=1)
     attendees: list[str] = []
-    # The laptop's rendering of the map so far: full detail for the newest
-    # topics, one rollup line each for the older ones. Empty on the first ask
-    # of a meeting, which is a normal state and not an error.
-    digest: str = ""
+    # The map as this server last returned it. Absent on the first rebuild of a
+    # meeting, which is a normal state and not an error.
+    previous: TimelineMap | None = None
+    # The minute of the meeting the excerpt runs to.
+    elapsedMin: int = Field(default=0, ge=0, le=24 * 60)
+
+
+class SubjectRef(BaseModel):
+    id: str = ""
+    title: str = ""
+
+
+class LiveNowRequest(BaseModel):
+    # The last couple of minutes of the live draft.
+    transcriptWindow: str = Field(min_length=1)
+    attendees: list[str] = []
+    # The subjects on the map, so the answer can name one by its id.
+    subjects: list[SubjectRef] = []
 
 
 @router.get("/live/config")
@@ -159,17 +180,24 @@ async def live_config() -> dict:
         # the summary isn't the one making live suggestions.
         "provider": "ollama",
         # The map is a separate feature with its own switch and its own, slower
-        # cadence. Nested so the laptop reads one object per loop it runs.
+        # cadences. Nested so the laptop reads one object per loop it runs.
         "map": {
             "enabled": settings.LIVE_MAP,
-            "intervalSec": max(20, settings.LIVE_MAP_INTERVAL_SEC),
+            # "rebuild": the whole map comes back each time (v0.24.0 on).
+            # Before that the map was a stream of small changes; a laptop that
+            # does not know this word should not draw what comes back.
+            "style": "rebuild",
+            "intervalSec": max(60, settings.LIVE_MAP_REBUILD_SEC),
             "windowChars": max(
-                500, min(_MAX_WINDOW_CHARS, settings.LIVE_MAP_WINDOW_CHARS)
+                1000, min(_MAX_MAP_WINDOW_CHARS, settings.LIVE_MAP_EXCERPT_CHARS)
             ),
-            "digestChars": max(
-                500, min(_MAX_DIGEST_CHARS, settings.LIVE_MAP_DIGEST_CHARS)
-            ),
-            "clientTimeoutSec": max(10, settings.LIVE_TIMEOUT_SEC)
+            # A rebuild answers with a whole map, so it has a longer budget
+            # than a questions ask (livemap.map_timeout_sec).
+            "clientTimeoutSec": livemap.map_timeout_sec(settings)
+            + _CLIENT_TIMEOUT_MARGIN_SEC,
+            "nowIntervalSec": max(30, settings.LIVE_NOW_INTERVAL_SEC),
+            "nowWindowChars": _NOW_WINDOW_CHARS,
+            "nowClientTimeoutSec": max(10, settings.LIVE_TIMEOUT_SEC)
             + _CLIENT_TIMEOUT_MARGIN_SEC,
         },
     }
@@ -227,11 +255,14 @@ async def live_questions(
         ) from exc
 
 
-@router.post("/live/map", response_model=MapOps)
-async def live_map(request: Request, body: LiveMapRequest) -> MapOps:
-    """Changes to the meeting progress map, from the newest speech.
+@router.post("/live/map", response_model=TimelineMap)
+async def live_map(request: Request, body: LiveMapRequest) -> TimelineMap:
+    """The meeting map, rebuilt whole from the previous one and what was said
+    since — and checked against the previous one before it leaves
+    (livemap.reconcile_map), so the laptop never receives a map that lost
+    history.
 
-    Same three status codes as /live/questions and for the same reasons — but
+    Same three status codes as /live/questions and for the same reasons, but
     gated on LIVE_MAP, so the map and the questions rail switch off
     independently.
     """
@@ -240,19 +271,48 @@ async def live_map(request: Request, body: LiveMapRequest) -> MapOps:
     window = body.transcriptWindow.strip()
     if not window:
         raise HTTPException(status_code=422, detail="transcriptWindow is empty.")
-    window = window[-_MAX_WINDOW_CHARS:]
-    # The OLDEST part of the digest goes first when it is too long: it holds the
-    # coldest topics, which are already one rollup line each and are the least
-    # likely to be what the current excerpt is talking about.
-    digest = body.digest.strip()[-_MAX_DIGEST_CHARS:]
-
+    # The OLDEST speech goes first when there is too much: the previous map
+    # already holds what came before it.
+    window = window[-_MAX_MAP_WINDOW_CHARS:]
     attendees = [a.strip() for a in body.attendees[:_MAX_LIST_ITEMS] if a and a.strip()]
 
     settings = get_settings()
     try:
-        return await extract.run_map(window, attendees, digest, settings)
+        return await livemap.run_map(
+            window, attendees, body.previous, body.elapsedMin, settings
+        )
     except Exception as exc:  # Ollama down/slow/garbled — the laptop says so
         log.warning("Meeting map failed: %s", exc)
         raise HTTPException(
             status_code=502, detail=f"Meeting map failed: {exc}"
+        ) from exc
+
+
+@router.post("/live/now", response_model=NowLine)
+async def live_now(request: Request, body: LiveNowRequest) -> NowLine:
+    """One line: what the room is discussing right now.
+
+    Part of the map, so it answers to the map's switch (LIVE_MAP). An empty
+    gist is a correct answer while nothing substantive is being said.
+    """
+    _require_map_enabled()
+    _require_gpu_free(request)
+    window = body.transcriptWindow.strip()
+    if not window:
+        raise HTTPException(status_code=422, detail="transcriptWindow is empty.")
+    window = window[-_MAX_NOW_WINDOW_CHARS:]
+    attendees = [a.strip() for a in body.attendees[:_MAX_LIST_ITEMS] if a and a.strip()]
+    subjects = [
+        {"id": s.id.strip()[:12], "title": " ".join(s.title.split())[:48]}
+        for s in body.subjects[:_MAX_LIST_ITEMS]
+        if s.id.strip() and s.title.strip()
+    ]
+
+    settings = get_settings()
+    try:
+        return await livemap.run_now(window, attendees, subjects, settings)
+    except Exception as exc:
+        log.warning("Now line failed: %s", exc)
+        raise HTTPException(
+            status_code=502, detail=f"Now line failed: {exc}"
         ) from exc

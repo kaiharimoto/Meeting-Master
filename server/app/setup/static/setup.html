@@ -476,45 +476,52 @@
       </div>
       <div class="taskmsg" id="live-test-result"></div>
 
-      <h3>Meeting progress map</h3>
+      <h3>Meeting map</h3>
       <p class="hint">
-        A picture of where the meeting has got to, drawn from the same live
-        transcript and shown in a pop-out window beside the note-taker's slides.
-        Each ask sends a summary of the map so far and gets back only what
-        changed, so a long meeting costs no more per ask than a short one.
-        Switched on and off independently of the suggestions above — either can
-        run without the other.
+        A timeline of the meeting for the TV in the room: the subjects so far,
+        when each came up, and the few points that matter about each. The whole
+        map is rebuilt every few minutes from the map so far plus what was said
+        since, and a one-line "Now" strip between rebuilds says what the room
+        is discussing. Switched on and off independently of the suggestions
+        above — either can run without the other.
       </p>
       <label class="check-row" for="liveMap">
         <input id="liveMap" type="checkbox" />
-        Build a meeting progress map during meetings
+        Build a meeting map during meetings
       </label>
       <div class="row2">
         <div>
-          <label for="liveMapIntervalSec">Ask every (seconds)</label>
-          <input id="liveMapIntervalSec" type="number" min="20" max="600" step="5" placeholder="90" />
+          <label for="liveMapRebuildSec">Rebuild the map every (seconds)</label>
+          <input id="liveMapRebuildSec" type="number" min="120" max="1800" step="30" placeholder="600" />
         </div>
         <div>
-          <label for="liveMapWindowChars">Transcript window (characters)</label>
-          <input id="liveMapWindowChars" type="number" min="500" max="12000" step="500" placeholder="6000" />
+          <label for="liveNowIntervalSec">Refresh the Now strip every (seconds)</label>
+          <input id="liveNowIntervalSec" type="number" min="30" max="600" step="10" placeholder="120" />
         </div>
       </div>
       <div class="row2">
         <div>
-          <label for="liveMapNumPredict">Max output tokens per ask</label>
-          <input id="liveMapNumPredict" type="number" min="128" max="4096" placeholder="900" />
+          <label for="liveMapExcerptChars">Speech sent per rebuild (characters)</label>
+          <input id="liveMapExcerptChars" type="number" min="2000" max="24000" step="1000" placeholder="14000" />
         </div>
         <div>
-          <label for="liveMapDigestChars">Map summary sent back (characters)</label>
-          <input id="liveMapDigestChars" type="number" min="500" max="4000" step="100" placeholder="3000" />
+          <label for="liveMapRebuildNumPredict">Max output tokens per rebuild</label>
+          <input id="liveMapRebuildNumPredict" type="number" min="512" max="4096" placeholder="1600" />
+        </div>
+      </div>
+      <div class="row2">
+        <div>
+          <label for="liveMapPreviousChars">Map sent back with its points (characters)</label>
+          <input id="liveMapPreviousChars" type="number" min="1000" max="8000" step="500" placeholder="6000" />
         </div>
       </div>
       <p class="hint">
-        The map shares this machine's GPU with the suggestions above, so it asks
-        less often by default — topics turn over far more slowly than questions
-        get answered. Give it more output tokens than a suggestion ask: a reply
-        cut off mid-list parses to nothing at all, which shows up as a map that
-        silently stops growing rather than one that grows slowly.
+        The map shares this machine's GPU with the suggestions above. A rebuild
+        answers with the whole map, so give it plenty of output tokens: a reply
+        cut off part-way parses to nothing, and the map simply stops changing.
+        Ten minutes of speech is about 9,000 characters. The server checks
+        every rebuild against the map before it, so a model that forgets a
+        subject cannot take it off the screen.
       </p>
       <div class="sub">
         <button class="ghost small" id="live-map-test" type="button"

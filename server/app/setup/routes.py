@@ -227,13 +227,14 @@ async def build_state(*, redact: bool = False) -> dict:
             "liveTimeoutSec": settings.LIVE_TIMEOUT_SEC,
             "liveKeepAliveMin": settings.LIVE_KEEP_ALIVE_MIN,
             "liveExtractNumPredict": settings.LIVE_EXTRACT_NUM_PREDICT,
-            # The meeting progress map: a second live feature with its own
-            # switch, so one can be off while the other runs.
+            # The meeting map: a second live feature with its own switch, so
+            # one can be off while the other runs.
             "liveMap": settings.LIVE_MAP,
-            "liveMapIntervalSec": settings.LIVE_MAP_INTERVAL_SEC,
-            "liveMapWindowChars": settings.LIVE_MAP_WINDOW_CHARS,
-            "liveMapNumPredict": settings.LIVE_MAP_NUM_PREDICT,
-            "liveMapDigestChars": settings.LIVE_MAP_DIGEST_CHARS,
+            "liveMapRebuildSec": settings.LIVE_MAP_REBUILD_SEC,
+            "liveMapExcerptChars": settings.LIVE_MAP_EXCERPT_CHARS,
+            "liveMapRebuildNumPredict": settings.LIVE_MAP_REBUILD_NUM_PREDICT,
+            "liveMapPreviousChars": settings.LIVE_MAP_PREVIOUS_CHARS,
+            "liveNowIntervalSec": settings.LIVE_NOW_INTERVAL_SEC,
         },
         "deps": await bootstrap.detect(),
         "tasks": bootstrap.all_task_states(),
@@ -291,12 +292,13 @@ class SaveBody(BaseModel):
     liveTimeoutSec: int | None = None
     liveKeepAliveMin: int | None = None
     liveExtractNumPredict: int | None = None
-    # Meeting progress map — the second live feature, toggled independently.
+    # Meeting map — the second live feature, toggled independently.
     liveMap: bool | None = None
-    liveMapIntervalSec: int | None = None
-    liveMapWindowChars: int | None = None
-    liveMapNumPredict: int | None = None
-    liveMapDigestChars: int | None = None
+    liveMapRebuildSec: int | None = None
+    liveMapExcerptChars: int | None = None
+    liveMapRebuildNumPredict: int | None = None
+    liveMapPreviousChars: int | None = None
+    liveNowIntervalSec: int | None = None
 
 
 # --- Routes -----------------------------------------------------------------
@@ -492,18 +494,24 @@ async def apply_save(body: SaveBody, *, allow_token: bool = True, redact: bool =
         )
     if body.liveMap is not None:
         values["LIVE_MAP"] = "true" if body.liveMap else "false"
-    if body.liveMapIntervalSec is not None:
-        values["LIVE_MAP_INTERVAL_SEC"] = _clamp(int(body.liveMapIntervalSec), 20, 600)
-    if body.liveMapWindowChars is not None:
-        values["LIVE_MAP_WINDOW_CHARS"] = _clamp(
-            int(body.liveMapWindowChars), 500, 12000
+    # A rebuild returns the whole map, so it must not run so often that one
+    # lands on top of the last, nor so rarely that the TV goes stale.
+    if body.liveMapRebuildSec is not None:
+        values["LIVE_MAP_REBUILD_SEC"] = _clamp(int(body.liveMapRebuildSec), 120, 1800)
+    if body.liveMapExcerptChars is not None:
+        values["LIVE_MAP_EXCERPT_CHARS"] = _clamp(
+            int(body.liveMapExcerptChars), 2000, 24000
         )
-    if body.liveMapNumPredict is not None:
-        values["LIVE_MAP_NUM_PREDICT"] = _clamp(int(body.liveMapNumPredict), 128, 4096)
-    if body.liveMapDigestChars is not None:
-        values["LIVE_MAP_DIGEST_CHARS"] = _clamp(
-            int(body.liveMapDigestChars), 500, 4000
+    if body.liveMapRebuildNumPredict is not None:
+        values["LIVE_MAP_REBUILD_NUM_PREDICT"] = _clamp(
+            int(body.liveMapRebuildNumPredict), 512, 4096
         )
+    if body.liveMapPreviousChars is not None:
+        values["LIVE_MAP_PREVIOUS_CHARS"] = _clamp(
+            int(body.liveMapPreviousChars), 1000, 8000
+        )
+    if body.liveNowIntervalSec is not None:
+        values["LIVE_NOW_INTERVAL_SEC"] = _clamp(int(body.liveNowIntervalSec), 30, 600)
 
     # A context window has to leave room for the OUTPUT it reserves plus the
     # prompt, or there is nothing left for the transcript. Clamping each number
@@ -531,6 +539,14 @@ def _reject_impossible_context(values: dict, saved) -> None:
         (
             "live suggestions",
             int(values.get("LIVE_EXTRACT_NUM_PREDICT", saved.LIVE_EXTRACT_NUM_PREDICT)),
+        ),
+        (
+            "meeting map",
+            int(
+                values.get(
+                    "LIVE_MAP_REBUILD_NUM_PREDICT", saved.LIVE_MAP_REBUILD_NUM_PREDICT
+                )
+            ),
         ),
     )
     for stage, num_predict in stages:
@@ -761,11 +777,25 @@ _LIVE_TEST_WINDOW = (
 )
 
 
-# The map as it would stand when the excerpt above is heard: one topic already
-# open, so the test exercises "reuse this id" and not just "invent one".
-_LIVE_MAP_TEST_DIGEST = (
-    't1 "Renewal quote" — The vendor\'s renewal quote is being reviewed.\n'
-    "   n1 question open   What did the renewal quote come back at?"
+# The map test runs a REBUILD: a map as it stood at minute 10, with the
+# question the excerpt goes on to answer, then the same excerpt with minute
+# markers. A good model keeps the subject (same id), answers the question, and
+# does not open a parallel subject for the same quote.
+_LIVE_MAP_TEST_PREVIOUS = {
+    "subjects": [
+        {
+            "id": "s1",
+            "title": "Vendor renewal",
+            "visits": [2],
+            "points": [
+                {"kind": "open", "text": "What did the renewal quote come back at?", "at": 3},
+            ],
+        }
+    ],
+    "upTo": 10,
+}
+_LIVE_MAP_TEST_WINDOW = "[10] " + _LIVE_TEST_WINDOW.replace(
+    "Marcus: Yes, the vendor", "[11] Marcus: Yes, the vendor"
 )
 
 
@@ -825,24 +855,26 @@ class LiveMapTestBody(BaseModel):
 
     liveModel: str | None = None
     liveTimeoutSec: int | None = None
-    liveMapNumPredict: int | None = None
+    liveMapRebuildNumPredict: int | None = None
 
 
 @router.post("/live-map-test")
 async def setup_live_map_test(body: LiveMapTestBody) -> dict:
-    """Run the REAL meeting-map path over the same fixed scripted excerpt.
+    """Run the REAL map rebuild over a fixed map and scripted excerpt.
 
-    Op quality is the whole feature: a model that cannot hold ids straight, or
-    that invents topics, produces a map that is worse than no map. This proves
-    it before a meeting does — same prompt, same model, same parsing, and a
-    digest with a topic already in it so the "reuse an existing id" instruction
-    is actually exercised rather than assumed.
+    What a rebuild gets right is the whole feature, and a model can answer
+    fluently and still get it wrong: forget the subject it was shown, open a
+    second one for the same thing, or keep a question the excerpt answered.
+    The server repairs the first two (livemap.reconcile_map) — so this reports
+    what it had to repair, from the model's RAW answer, which is the honest
+    measure of whether this model is a good fit.
 
     Never raises; the result IS the diagnosis.
     """
     import time
 
-    from ..pipeline import extract
+    from ..models import TimelineMap
+    from ..pipeline import livemap
 
     settings = config.get_settings()
     overrides: dict = {}
@@ -850,9 +882,9 @@ async def setup_live_map_test(body: LiveMapTestBody) -> dict:
         overrides["LIVE_MODEL"] = body.liveModel.strip()
     if body.liveTimeoutSec:
         overrides["LIVE_TIMEOUT_SEC"] = max(15, min(600, int(body.liveTimeoutSec)))
-    if body.liveMapNumPredict:
-        overrides["LIVE_MAP_NUM_PREDICT"] = max(
-            128, min(4096, int(body.liveMapNumPredict))
+    if body.liveMapRebuildNumPredict:
+        overrides["LIVE_MAP_REBUILD_NUM_PREDICT"] = max(
+            512, min(4096, int(body.liveMapRebuildNumPredict))
         )
     if overrides:
         settings = settings.model_copy(update=overrides)
@@ -860,28 +892,42 @@ async def setup_live_map_test(body: LiveMapTestBody) -> dict:
     start = time.monotonic()
     result = None
     error = None
+    report: dict = {}
     try:
-        result = await extract.run_map(
-            _LIVE_TEST_WINDOW, ["Priya", "Marcus"], _LIVE_MAP_TEST_DIGEST, settings
+        result = await livemap.run_map(
+            _LIVE_MAP_TEST_WINDOW,
+            ["Priya", "Marcus"],
+            TimelineMap.model_validate(_LIVE_MAP_TEST_PREVIOUS),
+            12,
+            settings,
+            report=report,
         )
     except Exception as exc:
         error = str(exc)
         log.warning("Meeting map test failed: %s", exc)
     latency_ms = int((time.monotonic() - start) * 1000)
 
-    ops = [op.model_dump(by_alias=True) for op in (result.ops if result else [])]
+    subjects = [s.model_dump() for s in (result.subjects if result else [])]
+    first = next((s for s in subjects if s["id"] == "s1"), None)
     return {
         "ok": error is None,
         "enabled": settings.LIVE_MAP,
         "model": settings.live_model,
         "latencyMs": latency_ms,
-        "intervalSec": settings.LIVE_MAP_INTERVAL_SEC,
-        "slowerThanInterval": latency_ms > settings.LIVE_MAP_INTERVAL_SEC * 1000,
-        "ops": ops,
-        # Did it UPDATE the topic it was shown, or open a parallel one? A model
-        # that only ever adds is the failure mode that looks like success.
-        "reusedExistingId": any(
-            op.get("topic") == "t1" or op.get("id") == "t1" for op in ops
+        "intervalSec": settings.LIVE_MAP_REBUILD_SEC,
+        "slowerThanInterval": latency_ms > settings.LIVE_MAP_REBUILD_SEC * 1000,
+        "subjects": subjects,
+        # What the model's own answer contained, before any repair.
+        "proposed": report.get("proposed", 0),
+        # Did the server have to put back the subject the model was shown, or
+        # give a fresh id to something that reused it? Either means this
+        # model will lean on the repairs every rebuild.
+        "restored": report.get("restored", []),
+        "renumbered": report.get("renumbered", []),
+        # Did the excerpt's answer replace the open question?
+        "answeredQuestion": bool(
+            first and not any(p["kind"] == "open" for p in first["points"])
+            and first["points"]
         ),
         "error": error,
     }

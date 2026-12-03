@@ -45,8 +45,9 @@
   // checkbox is listed separately because it round-trips .checked, not .value.
   var LIVE_FIELDS = ["liveModel", "liveIntervalSec", "liveWindowChars",
                      "liveTimeoutSec", "liveKeepAliveMin", "liveExtractNumPredict",
-                     "liveMapIntervalSec", "liveMapWindowChars",
-                     "liveMapNumPredict", "liveMapDigestChars"];
+                     "liveMapRebuildSec", "liveMapExcerptChars",
+                     "liveMapRebuildNumPredict", "liveMapPreviousChars",
+                     "liveNowIntervalSec"];
   var editedAi = {};
   var fitLoaded = false; // "Fit to your GPU" is measured on first Settings open
 
@@ -373,10 +374,11 @@
       liveKeepAliveMin: $("#liveKeepAliveMin").value === "" ? null : parseInt($("#liveKeepAliveMin").value, 10),
       liveExtractNumPredict: parseInt($("#liveExtractNumPredict").value, 10) || null,
       liveMap: $("#liveMap").checked,
-      liveMapIntervalSec: parseInt($("#liveMapIntervalSec").value, 10) || null,
-      liveMapWindowChars: parseInt($("#liveMapWindowChars").value, 10) || null,
-      liveMapNumPredict: parseInt($("#liveMapNumPredict").value, 10) || null,
-      liveMapDigestChars: parseInt($("#liveMapDigestChars").value, 10) || null,
+      liveMapRebuildSec: parseInt($("#liveMapRebuildSec").value, 10) || null,
+      liveMapExcerptChars: parseInt($("#liveMapExcerptChars").value, 10) || null,
+      liveMapRebuildNumPredict: parseInt($("#liveMapRebuildNumPredict").value, 10) || null,
+      liveMapPreviousChars: parseInt($("#liveMapPreviousChars").value, 10) || null,
+      liveNowIntervalSec: parseInt($("#liveNowIntervalSec").value, 10) || null,
       aiProvider: $("#aiProvider").value,
       claudeCliPath: $("#claudeCliPath").value.trim(),
       claudeModel: $("#claudeModel").value.trim(),
@@ -595,10 +597,11 @@
   if (mapOnBox) mapOnBox.addEventListener("change", function () {
     editedAi.liveMap = true;
   });
-  // ---- Meeting progress map: prove the OPS, not just that it answered -----
-  // A model that answers fluently but opens a fresh topic every tick produces
-  // a map that grows forever and says nothing. The digest sent by the test
-  // already contains a topic, so "did it reuse that id" is the question.
+  // ---- Meeting map: prove the REBUILD, not just that it answered ----------
+  // A model can answer fluently and still be a poor fit: forget the subject it
+  // was shown, or open a second one for the same thing. The server repairs
+  // both before the TV sees them, and reports what it had to repair, which is
+  // the honest measure of the model.
   function mapResult(text, color) {
     var el = $("#live-map-test-result");
     el.textContent = text;
@@ -606,7 +609,7 @@
   }
   var mapTestBtn = $("#live-map-test");
   if (mapTestBtn) mapTestBtn.addEventListener("click", function () {
-    mapResult("Asking the model for map changes — a cold model load can take a minute…");
+    mapResult("Asking the model to rebuild a sample map — a cold model load can take a minute…");
     mapTestBtn.disabled = true;
     fetch(API + "/live-map-test", {
       method: "POST",
@@ -614,7 +617,7 @@
       body: JSON.stringify({
         liveModel: $("#liveModel").value.trim(),
         liveTimeoutSec: parseInt($("#liveTimeoutSec").value, 10) || null,
-        liveMapNumPredict: parseInt($("#liveMapNumPredict").value, 10) || null,
+        liveMapRebuildNumPredict: parseInt($("#liveMapRebuildNumPredict").value, 10) || null,
       }),
     }).then(function (r) { return r.json(); })
       .then(function (p) {
@@ -623,35 +626,42 @@
         if (!p.ok) {
           mapResult("✗ " + p.model + " failed after " + secs + "s: " +
                     (p.error || "unknown error") +
-                    " — try a smaller live model, or raise the give-up time.",
+                    " — try a smaller live model, raise the give-up time, or " +
+                    "raise the map's max output tokens.", "var(--danger)");
+          return;
+        }
+        if (!p.proposed) {
+          mapResult("⚠ " + p.model + " answered in " + secs + "s but returned " +
+                    "no map at all. This model is a poor fit for the map — try " +
+                    "a different one, or raise the max output tokens.",
                     "var(--danger)");
           return;
         }
-        var n = (p.ops || []).length;
-        if (n === 0) {
-          mapResult("⚠ " + p.model + " answered in " + secs + "s but changed " +
-                    "nothing, in a sample where a decision is clearly reached. " +
-                    "This model is a poor fit for the map — try a different one, " +
-                    "or raise the max output tokens.", "var(--danger)");
+        var msg = "✓ " + p.model + " rebuilt the sample map in " + secs + "s.";
+        var repaired = (p.restored || []).length + (p.renumbered || []).length;
+        if (repaired) {
+          mapResult(msg + " But the server had to repair it: the model " +
+                    ((p.restored || []).length ? "forgot the subject it was shown" :
+                     "reused an id for a different subject") +
+                    ". The map stays correct, but a model that needs this every " +
+                    "time is a weak fit — try a different live model.",
+                    "var(--warn-ink)");
           return;
         }
-        var msg = "✓ " + p.model + " returned " + n + " change" +
-                  (n === 1 ? "" : "s") + " in " + secs + "s.";
-        if (!p.reusedExistingId) {
-          // Fluent but useless: every tick would start the map over.
-          mapResult(msg + " But it opened a NEW topic instead of adding to the " +
-                    "one it was shown, so the map would keep restarting instead " +
-                    "of building up. Try a different live model.", "var(--warn-ink)");
+        if (!p.answeredQuestion) {
+          mapResult(msg + " It kept the subject, but left the question the " +
+                    "sample answers as still open. Usable, though the map will " +
+                    "lag the meeting.", "var(--warn-ink)");
           return;
         }
         if (p.slowerThanInterval) {
-          mapResult(msg + " That is SLOWER than the " + p.intervalSec + "s map " +
-                    "interval, so asks would pile up — raise the interval or use " +
-                    "a smaller live model.", "var(--warn-ink)");
+          mapResult(msg + " That is SLOWER than the " + p.intervalSec + "s rebuild " +
+                    "interval — raise the interval or use a smaller live model.",
+                    "var(--warn-ink)");
           return;
         }
-        mapResult(msg + " It added to the topic it was shown rather than " +
-                  "starting a new one, which is what keeps the map readable.");
+        mapResult(msg + " It kept the subject it was shown and replaced the " +
+                  "answered question, which is what keeps the map right.");
       })
       .catch(function (e) {
         mapTestBtn.disabled = false;
@@ -751,10 +761,11 @@
         liveTimeoutSec: parseInt($("#liveTimeoutSec").value, 10) || null,
         liveExtractNumPredict: parseInt($("#liveExtractNumPredict").value, 10) || null,
       liveMap: $("#liveMap").checked,
-      liveMapIntervalSec: parseInt($("#liveMapIntervalSec").value, 10) || null,
-      liveMapWindowChars: parseInt($("#liveMapWindowChars").value, 10) || null,
-      liveMapNumPredict: parseInt($("#liveMapNumPredict").value, 10) || null,
-      liveMapDigestChars: parseInt($("#liveMapDigestChars").value, 10) || null,
+      liveMapRebuildSec: parseInt($("#liveMapRebuildSec").value, 10) || null,
+      liveMapExcerptChars: parseInt($("#liveMapExcerptChars").value, 10) || null,
+      liveMapRebuildNumPredict: parseInt($("#liveMapRebuildNumPredict").value, 10) || null,
+      liveMapPreviousChars: parseInt($("#liveMapPreviousChars").value, 10) || null,
+      liveNowIntervalSec: parseInt($("#liveNowIntervalSec").value, 10) || null,
       }),
     }).then(function (r) { return r.json(); })
       .then(function (p) {

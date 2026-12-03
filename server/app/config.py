@@ -209,26 +209,34 @@ class Settings(BaseSettings):
     # still on the same subject.
     LIVE_EXTRACT_NUM_PREDICT: int = 600
 
-    # --- Meeting progress map (POST /live/map) ---
-    # The second live feature, toggled INDEPENDENTLY of the questions above:
-    # a picture of where the meeting has got to, drawn from the same rough live
-    # transcript and shown in a pop-out window beside the operator's slides.
-    # Each ask sends a digest of the map so far and gets back CHANGES to it, so
-    # the prompt is bounded by topic count rather than by meeting length.
+    # --- Meeting map (POST /live/map, POST /live/now) ---
+    # The second live feature, toggled INDEPENDENTLY of the questions above: a
+    # timeline of the meeting's subjects for the TV in the room, drawn from the
+    # same rough live transcript. See pipeline/livemap.py.
+    #
+    # These keys are new in v0.24.0, when the map stopped being a stream of
+    # small changes every 90 seconds and became a whole map rebuilt every ten
+    # minutes. The old LIVE_MAP_INTERVAL_SEC / _WINDOW_CHARS / _NUM_PREDICT /
+    # _DIGEST_CHARS meant different things, and the dashboard writes every
+    # field when it saves, so a server.env from v0.22-v0.23 almost certainly
+    # holds them. Reading them under the new meaning would rebuild the whole
+    # map every 90 seconds with a third of the output it needs, so they are
+    # retired rather than reused (RETIRED_KEYS below).
     LIVE_MAP: bool = True
-    # Deliberately slower than the questions loop: topics turn over far less
-    # often than questions get answered, and the two asks share one GPU.
-    LIVE_MAP_INTERVAL_SEC: int = 90
-    # A wider window than the questions path — a topic shift is only visible
-    # across more of the conversation than a single Q&A pair.
-    LIVE_MAP_WINDOW_CHARS: int = 6000
-    # Roomier than LIVE_EXTRACT_NUM_PREDICT: an ops array is longer and more
-    # structured than a questions array, and a TRUNCATED one parses to nothing
-    # at all — a silently empty map rather than a short one.
-    LIVE_MAP_NUM_PREDICT: int = 900
-    # How much of the map digest may ride in the prompt. Bounds the map's half
-    # of the context so it can never crowd out the transcript it is reading.
-    LIVE_MAP_DIGEST_CHARS: int = 3000
+    # How often the whole map is rebuilt.
+    LIVE_MAP_REBUILD_SEC: int = 600
+    # How much of what was said since the last rebuild the laptop sends. Ten
+    # minutes of speech is roughly 9,000 characters.
+    LIVE_MAP_EXCERPT_CHARS: int = 14000
+    # Output budget for one rebuild. A whole map is long, and a reply cut off
+    # mid-object parses to nothing at all — the map would simply stop changing.
+    LIVE_MAP_REBUILD_NUM_PREDICT: int = 1600
+    # How much of the previous map may ride in the prompt with its points.
+    # Every subject's title and minutes always go; points go for the most
+    # recent subjects first, as many as fit.
+    LIVE_MAP_PREVIOUS_CHARS: int = 6000
+    # How often the one-line "Now" strip is refreshed between rebuilds.
+    LIVE_NOW_INTERVAL_SEC: int = 120
 
     # --- Email (Gmail SMTP with an App Password) ---
     SMTP_HOST: str = "smtp.gmail.com"
@@ -316,16 +324,27 @@ WRITABLE_KEYS = (
     "LIVE_KEEP_ALIVE_MIN",
     "LIVE_EXTRACT_NUM_PREDICT",
     "LIVE_MAP",
-    "LIVE_MAP_INTERVAL_SEC",
-    "LIVE_MAP_WINDOW_CHARS",
-    "LIVE_MAP_NUM_PREDICT",
-    "LIVE_MAP_DIGEST_CHARS",
+    "LIVE_MAP_REBUILD_SEC",
+    "LIVE_MAP_EXCERPT_CHARS",
+    "LIVE_MAP_REBUILD_NUM_PREDICT",
+    "LIVE_MAP_PREVIOUS_CHARS",
+    "LIVE_NOW_INTERVAL_SEC",
     "WHISPER_MODEL_DEFAULT",
     "SMTP_USER",
     "SMTP_APP_PASSWORD",
     "SMTP_FROM",
     "SERVER_PORT",
     "GITHUB_TOKEN",
+)
+
+
+# Keys a past version wrote and this one no longer reads. write_env drops them
+# so a stale meaning cannot linger in the file and confuse whoever reads it.
+RETIRED_KEYS = (
+    "LIVE_MAP_INTERVAL_SEC",
+    "LIVE_MAP_WINDOW_CHARS",
+    "LIVE_MAP_NUM_PREDICT",
+    "LIVE_MAP_DIGEST_CHARS",
 )
 
 
@@ -344,6 +363,8 @@ def write_env(values: dict) -> None:
                 continue
             key, _, val = line.partition("=")
             existing[key.strip()] = val
+    for key in RETIRED_KEYS:
+        existing.pop(key, None)
     for key, val in values.items():
         existing[key] = "" if val is None else str(val)
     lines = [

@@ -1,17 +1,24 @@
-"""The meeting progress map: POST /live/map.
+"""The meeting map: POST /live/map (rebuild) and POST /live/now.
 
 Its own file rather than more of test_live.py, mirroring the split in the
 feature itself — the map and the questions rail are two features sharing a
 transport, with separate switches and separate failure domains.
+
+Most of this file is about ``livemap.reconcile_map``. The map is rebuilt whole
+by a small local model, and the TV must never show a map that lost history
+because that model forgot a subject or reused an id. Each rule has a test, and
+each test is a way a small model has been seen to go wrong or plainly could.
 """
 
-from .conftest import CANNED_MAP_OPS
+import sys
+
+from .conftest import CANNED_MAP
 
 AUTH = {"Authorization": "Bearer test-token"}
 
 WINDOW = (
-    "Marcus: the vendor came back at twelve percent up. "
-    "Priya: we should hold the signature until that is renegotiated."
+    "[12] Marcus: the vendor came back at twelve percent up. "
+    "[13] Priya: we should hold the signature until that is renegotiated."
 )
 
 
@@ -19,101 +26,195 @@ def _payload(**overrides):
     body = {
         "transcriptWindow": WINDOW,
         "attendees": ["Priya", "Marcus"],
-        "digest": "",
+        "previous": None,
+        "elapsedMin": 14,
     }
     body.update(overrides)
     return body
 
 
+def _now_payload(**overrides):
+    body = {
+        "transcriptWindow": WINDOW,
+        "attendees": ["Priya", "Marcus"],
+        "subjects": [{"id": "s1", "title": "Renewal quote"}],
+    }
+    body.update(overrides)
+    return body
+
+
+def _clear_all_settings_caches():
+    for module in list(sys.modules.values()):
+        fn = getattr(module, "get_settings", None)
+        if fn is not None and hasattr(fn, "cache_clear"):
+            fn.cache_clear()
+
+
+# ---- Helpers for the reconcile tests -----------------------------------------
+
+def _map(*subjects, up_to=None):
+    """A previous map, sanitised as the route would. Stamped at minute 10 when
+    it has subjects; an empty one is the start of the meeting."""
+    from app.models import TimelineMap
+    from app.pipeline import livemap
+
+    if up_to is None:
+        up_to = 10 if subjects else 0
+
+    return livemap.sanitize_map(
+        TimelineMap.model_validate({"subjects": list(subjects), "upTo": up_to}), 24 * 60
+    )
+
+
+def _subj(sid, title, visits, *points):
+    return {"id": sid, "title": title, "visits": list(visits), "points": list(points)}
+
+
+def _pt(kind, text, at=0, **extra):
+    return {"kind": kind, "text": text, "at": at, **extra}
+
+
+def _reconcile(previous, proposed, up_to=20, **kw):
+    from app.pipeline import livemap
+
+    return livemap.reconcile_map(previous, {"subjects": proposed}, up_to, **kw)
+
+
+def _by_id(m):
+    return {s.id: s for s in m.subjects}
+
+
+# ---- The routes --------------------------------------------------------------
+
 def test_requires_token(client):
-    assert client.post("/live/map", json=_payload()).status_code == 401
-    bad = {"Authorization": "Bearer wrong-token"}
-    assert client.post("/live/map", json=_payload(), headers=bad).status_code == 401
+    for path, body in (("/live/map", _payload()), ("/live/now", _now_payload())):
+        assert client.post(path, json=body).status_code == 401
+        bad = {"Authorization": "Bearer wrong-token"}
+        assert client.post(path, json=body, headers=bad).status_code == 401
 
 
-def test_happy_path_returns_ops_not_a_map(client):
-    """The answer is CHANGES to the map. The map itself never crosses the wire."""
+def test_happy_path_returns_the_whole_map(client):
+    """A rebuild answers with the map itself, reconciled, stamped with the
+    minute it covers to."""
     resp = client.post("/live/map", json=_payload(), headers=AUTH)
-    assert resp.status_code == 200
+    assert resp.status_code == 200, resp.text
     body = resp.json()
-    assert list(body) == ["ops"]
-    ops = body["ops"]
-    assert [o["op"] for o in ops] == ["topic", "node", "status"]
-    assert ops[0]["title"] == "Renewal quote"
-    # Every topic carries the one sentence that stands in for it once it
-    # collapses — without that, an aged-out topic has nothing to show.
-    assert ops[0]["rollup"]
-    assert ops[1]["topic"] == "t1" and ops[1]["kind"] == "decision"
+    assert set(body) == {"subjects", "upTo"}
+    assert body["upTo"] == 14
+    [subject] = body["subjects"]
+    assert subject["id"] == "s1" and subject["title"] == "Renewal quote"
+    assert subject["visits"] == [0]
+    kinds = [p["kind"] for p in subject["points"]]
+    assert kinds == ["point", "decided"], "kept in the order they were said"
+    assert subject["points"][1]["short"] == "Hold the signature"
 
 
-def test_a_first_ask_with_an_empty_digest_is_normal(client):
+def test_a_first_rebuild_with_no_previous_map_is_normal(client):
     """The map starts empty. That is a state, not an error."""
-    resp = client.post("/live/map", json=_payload(digest=""), headers=AUTH)
-    assert resp.status_code == 200
-    assert len(resp.json()["ops"]) == len(CANNED_MAP_OPS)
+    for previous in (None, {"subjects": [], "upTo": 0}):
+        resp = client.post("/live/map", json=_payload(previous=previous), headers=AUTH)
+        assert resp.status_code == 200
+        assert len(resp.json()["subjects"]) == len(CANNED_MAP["subjects"])
 
 
 def test_empty_window_is_rejected(client):
     for bad in ("", "   "):
-        resp = client.post(
+        assert client.post(
             "/live/map", json=_payload(transcriptWindow=bad), headers=AUTH
-        )
-        assert resp.status_code == 422
+        ).status_code == 422
+        assert client.post(
+            "/live/now", json=_now_payload(transcriptWindow=bad), headers=AUTH
+        ).status_code == 422
 
 
-def test_the_prompt_is_bounded_by_topic_count_not_meeting_length(client, monkeypatch):
+def test_the_server_puts_back_what_the_model_forgot(client):
+    """End to end: the canned model only ever returns s1, so a previous map
+    with two more subjects must come back with all three."""
+    previous = {
+        "subjects": [
+            _subj("s1", "Renewal quote", [0]),
+            _subj("s2", "Holiday coverage", [5], _pt("decided", "Tom takes the Dec 25 night", 6)),
+            _subj("s3", "Badge-in system", [9], _pt("open", "Training for the night shift?", 9)),
+        ],
+        "upTo": 10,
+    }
+    resp = client.post("/live/map", json=_payload(previous=previous), headers=AUTH)
+    assert resp.status_code == 200
+    subjects = {s["id"]: s for s in resp.json()["subjects"]}
+    assert set(subjects) == {"s1", "s2", "s3"}
+    assert subjects["s2"]["points"][0]["text"] == "Tom takes the Dec 25 night"
+    # The model never mentioned s3, so its open question was never answered.
+    assert subjects["s3"]["points"][0]["kind"] == "open"
+
+
+def test_the_prompt_is_bounded_by_subject_count_not_meeting_length(client, monkeypatch):
     """The property that makes the map affordable on a home GPU.
 
-    A two-hour meeting must not cost more per tick than a ten-minute one. The
-    digest is the only part that grows with meeting length, so it is capped
-    server-side as well as on the laptop — and capped SEPARATELY from the
-    transcript window, so a long meeting's map can never crowd out the speech
-    the model is supposed to be reading.
+    A two-hour meeting must not cost more per rebuild than a ten-minute one.
+    The previous map is the only part that grows with the meeting, and it is
+    bounded by the subject cap (titles and minutes always; points for the most
+    recent subjects, as many as fit). The excerpt is capped separately, so the
+    map can never crowd out the speech the model is reading.
     """
-    from app.pipeline import extract
+    from app.pipeline import extract, livemap
 
     seen = {}
 
     async def spy(client_, settings, system, user, **kwargs):
         seen["user"] = user
-        seen["kwargs"] = kwargs
-        return {"ops": []}
+        return {"subjects": []}
 
     monkeypatch.setattr(extract._ollama, "chat_json", spy)
 
-    huge_digest = "\n".join(
-        f't{i} "Topic number {i}" — a rollup sentence for topic {i}.'
-        for i in range(400)
-    )
+    subjects = [
+        _subj(
+            f"s{i}", f"Topic number {i}", [i * 3],
+            _pt("decided", f"A long decision about topic {i} " + "word " * 12, i * 3),
+            _pt("action", f"Someone follows up on topic {i} " + "word " * 12, i * 3),
+            _pt("point", f"A figure for topic {i} " + "word " * 12, i * 3),
+        )
+        for i in range(60)
+    ]
+    previous = {"subjects": subjects, "upTo": 180}
     resp = client.post(
         "/live/map",
-        json=_payload(digest=huge_digest, transcriptWindow=WINDOW * 400),
+        json=_payload(previous=previous, transcriptWindow=WINDOW * 400, elapsedMin=190),
         headers=AUTH,
     )
     assert resp.status_code == 200
     user = seen["user"]
-    # Both halves are bounded, and neither was starved by the other.
-    assert len(user) < 20000, "the whole prompt stays bounded"
-    assert WINDOW.split(".")[0] in user, "the transcript survived the digest"
-    assert "Topic number 399" in user, "the NEWEST topics survived the cap"
-    assert "Topic number 0" not in user, "the coldest topics are what gets dropped"
+    assert len(user) < 24000 + 8000 + 3000, "the whole prompt stays bounded"
+    assert "hold the signature" in user, "the newest speech survived"
+    # The subject cap keeps the most recently visited subjects…
+    assert "Topic number 59" in user and "Topic number 0\"" not in user
+    # …and only the most recent of them carry their points within the budget.
+    assert "A long decision about topic 59" in user
+    assert "A long decision about topic 44" not in user
+    assert "Subjects listed without points keep the points" in user
+    # And the map that comes back is capped too.
+    assert len(resp.json()["subjects"]) <= livemap.MAX_SUBJECTS
 
 
 def test_the_map_runs_on_ollama_with_the_live_model(client, monkeypatch):
     """Not _provider, and not a model of its own.
 
     A separate map model would make Ollama unload and reload between the
-    questions ask and the map ask on every tick the two share — the exact
-    thrash the GPU-busy guard exists to prevent.
+    questions ask and the map ask — the exact thrash the GPU-busy guard exists
+    to prevent. And a rebuild gets a longer budget than a questions ask,
+    because it answers with a whole map.
     """
     from app.config import get_settings
-    from app.pipeline import extract
+    from app.pipeline import extract, livemap
 
     seen = {}
 
     async def spy(client_, settings, system, user, **kwargs):
         seen.update(kwargs)
-        return {"ops": []}
+        seen["timeout"] = client_.timeout.read
+        seen["system"] = system
+        if "NOW line" in system:
+            return {"subject": "", "title": "", "gist": ""}
+        return {"subjects": []}
 
     monkeypatch.setattr(extract._ollama, "chat_json", spy)
     monkeypatch.setenv("LIVE_MODEL", "tiny-live-model")
@@ -121,53 +222,98 @@ def test_the_map_runs_on_ollama_with_the_live_model(client, monkeypatch):
     try:
         assert client.post("/live/map", json=_payload(), headers=AUTH).status_code == 200
         assert seen["model"] == "tiny-live-model"
-        assert seen["keep_alive"]  # held resident between ticks
+        assert seen["keep_alive"]
+        assert seen["num_predict"] == get_settings().LIVE_MAP_REBUILD_NUM_PREDICT
+        assert seen["timeout"] >= livemap.MAP_TIMEOUT_FLOOR_SEC
+
+        assert client.post("/live/now", json=_now_payload(), headers=AUTH).status_code == 200
+        assert "NOW line" in seen["system"]
+        assert seen["model"] == "tiny-live-model"
+        assert seen["num_predict"] == livemap.NOW_NUM_PREDICT
     finally:
         get_settings.cache_clear()
 
 
-def test_a_malformed_op_costs_one_op_not_the_tick(client, monkeypatch):
-    """A local model that invents a field must not cost the whole ask.
-
-    The laptop does the other half of this (an op naming an id it has never
-    seen is dropped there, where the map actually lives).
-    """
+def test_garbage_from_the_model_costs_one_subject_not_the_rebuild(client, monkeypatch):
     from app.pipeline import extract
 
     async def junk(client_, settings, system, user, **kwargs):
         return {
-            "ops": [
-                {"op": "topic", "id": "t1", "title": "Kept"},
-                {"op": "nonsense", "id": "t2"},          # unknown op
-                {"op": "node", "topic": "t1", "text": "no id"},  # unusable
-                {"op": "link", "from": "n1"},            # half a link
+            "subjects": [
+                {"id": "s1", "title": "Kept", "visits": [12], "points": [
+                    {"kind": "DECISION", "text": "Hold the **signature**", "at": "13"},
+                    {"kind": "nonsense", "text": "an unknown kind is a plain point"},
+                    {"kind": "open"},                     # no text: dropped
+                    "a bare string is a plain point",
+                    42,                                    # not a point at all
+                ]},
                 "not an object",
-                {"op": "status", "id": "n1", "status": "resolved"},
+                {"id": "s2", "visits": [13]},              # new and untitled
+                {"id": "s3", "title": "Visits as a scalar", "visits": "12"},
+                {"id": "s4", "title": "No visits, one point",
+                 "points": [{"kind": "point", "text": "said at 13", "at": 13}]},
             ]
         }
 
     monkeypatch.setattr(extract._ollama, "chat_json", junk)
     resp = client.post("/live/map", json=_payload(), headers=AUTH)
     assert resp.status_code == 200
-    ops = resp.json()["ops"]
-    assert [o["op"] for o in ops] == ["topic", "status"]
+    subjects = {s["id"]: s for s in resp.json()["subjects"]}
+    assert set(subjects) == {"s1", "s3", "s4"}
+    points = subjects["s1"]["points"]
+    decided = [p for p in points if p["kind"] == "decided"]
+    assert decided == [{"kind": "decided", "text": "Hold the signature", "short": "",
+                        "who": "", "link": "", "at": 13}]
+    # The other two are plain points, said at the subject's visit (no "at").
+    assert [(p["kind"], p["at"]) for p in points if p is not decided[0]] == [
+        ("point", 12), ("point", 12),
+    ]
+    assert subjects["s3"]["visits"] == [12]
+    assert subjects["s4"]["visits"] == [13]
 
 
-def test_an_empty_ops_array_is_a_correct_answer(client, monkeypatch):
-    """Most excerpts only elaborate what is already on the map."""
+def test_now_line_happy_path(client):
+    resp = client.post("/live/now", json=_now_payload(), headers=AUTH)
+    assert resp.status_code == 200
+    assert resp.json() == {
+        "subject": "s1", "title": "Renewal quote", "gist": "Holding the signature",
+    }
+
+
+def test_now_line_checks_the_subject_it_names(client, monkeypatch):
+    """The same small-model habit as on the map: an id reused for something
+    else is not that subject."""
     from app.pipeline import extract
 
-    async def nothing(client_, settings, system, user, **kwargs):
-        return {"ops": []}
+    answers = iter([
+        # A known id with an unrelated title: a new subject, not s1.
+        {"subject": "s1", "title": "Patient transport", "gist": "Porters short at night"},
+        # The wrong id, but a title that is word for word another subject's.
+        {"subject": "s9", "title": "Holiday coverage", "gist": "Who takes Dec 25"},
+        # The right id, a reworded title: the map's title wins.
+        {"subject": "s1", "title": "The renewal", "gist": "Quote is 12% up"},
+        # Nothing substantive is being said.
+        {"subject": "s1", "title": "Renewal quote", "gist": ""},
+    ])
 
-    monkeypatch.setattr(extract._ollama, "chat_json", nothing)
-    resp = client.post("/live/map", json=_payload(), headers=AUTH)
-    assert resp.status_code == 200
-    assert resp.json()["ops"] == []
+    async def scripted(client_, settings, system, user, **kwargs):
+        return next(answers)
+
+    monkeypatch.setattr(extract._ollama, "chat_json", scripted)
+    subjects = [{"id": "s1", "title": "Renewal quote"}, {"id": "s2", "title": "Holiday coverage"}]
+    got = [
+        client.post("/live/now", json=_now_payload(subjects=subjects), headers=AUTH).json()
+        for _ in range(4)
+    ]
+    assert got[0] == {"subject": "", "title": "Patient transport", "gist": "Porters short at night"}
+    assert got[1]["subject"] == "s2" and got[1]["title"] == "Holiday coverage"
+    assert got[2] == {"subject": "s1", "title": "Renewal quote", "gist": "Quote is 12% up"}
+    assert got[3] == {"subject": "", "title": "", "gist": ""}
 
 
 def test_the_map_switches_off_independently_of_the_questions_rail(client, monkeypatch):
-    """The two live features share a transport, not a switch."""
+    """The two live features share a transport, not a switch. The Now line is
+    part of the map and goes with it."""
     from app.config import get_settings
 
     monkeypatch.setenv("LIVE_MAP", "false")
@@ -177,11 +323,11 @@ def test_the_map_switches_off_independently_of_the_questions_rail(client, monkey
         assert cfg["map"]["enabled"] is False
         assert cfg["enabled"] is True, "the questions rail is untouched"
 
-        resp = client.post("/live/map", json=_payload(), headers=AUTH)
-        assert resp.status_code == 503
-        assert "turned off" in resp.json()["detail"]
+        for path, body in (("/live/map", _payload()), ("/live/now", _now_payload())):
+            resp = client.post(path, json=body, headers=AUTH)
+            assert resp.status_code == 503
+            assert "turned off" in resp.json()["detail"]
 
-        # …and the questions path still answers.
         questions = client.post(
             "/live/questions",
             json={"transcriptWindow": WINDOW, "attendees": [], "alreadyFlagged": []},
@@ -193,7 +339,6 @@ def test_the_map_switches_off_independently_of_the_questions_rail(client, monkey
 
 
 def test_the_questions_rail_switches_off_without_taking_the_map(client, monkeypatch):
-    """The other direction of the same independence."""
     from app.config import get_settings
 
     monkeypatch.setenv("LIVE_SUGGESTIONS", "false")
@@ -202,12 +347,13 @@ def test_the_questions_rail_switches_off_without_taking_the_map(client, monkeypa
         cfg = client.get("/live/config", headers=AUTH).json()
         assert cfg["enabled"] is False
         assert cfg["map"]["enabled"] is True
-
-        assert (
-            client.post("/live/questions", json=_payload(), headers=AUTH).status_code
-            == 503
-        )
+        assert client.post(
+            "/live/questions",
+            json={"transcriptWindow": WINDOW, "attendees": [], "alreadyFlagged": []},
+            headers=AUTH,
+        ).status_code == 503
         assert client.post("/live/map", json=_payload(), headers=AUTH).status_code == 200
+        assert client.post("/live/now", json=_now_payload(), headers=AUTH).status_code == 200
     finally:
         get_settings.cache_clear()
 
@@ -221,6 +367,9 @@ def test_ollama_unreachable_is_a_502(client, monkeypatch):
         resp = client.post("/live/map", json=_payload(), headers=AUTH)
         assert resp.status_code == 502
         assert "Meeting map failed" in resp.json()["detail"]
+        resp = client.post("/live/now", json=_now_payload(), headers=AUTH)
+        assert resp.status_code == 502
+        assert "Now line failed" in resp.json()["detail"]
     finally:
         get_settings.cache_clear()
 
@@ -234,22 +383,375 @@ def test_a_busy_gpu_is_a_409_not_a_failure(client):
     try:
         for busy in (JobState.transcribing, JobState.summarizing):
             store.update(job, state=busy)
-            resp = client.post("/live/map", json=_payload(), headers=AUTH)
-            assert resp.status_code == 409
-            assert "busy" in resp.json()["detail"]
+            for path, body in (("/live/map", _payload()), ("/live/now", _now_payload())):
+                resp = client.post(path, json=body, headers=AUTH)
+                assert resp.status_code == 409
+                assert "busy" in resp.json()["detail"]
     finally:
         store.update(job, state=JobState.failed)
 
 
-def test_config_tells_the_laptop_how_to_run_the_map_loop(client):
-    cfg = client.get("/live/config", headers=AUTH).json()["map"]
+def test_config_tells_the_laptop_how_to_run_the_map(client):
+    from app.config import get_settings
+    from app.pipeline import livemap
+
+    top = client.get("/live/config", headers=AUTH).json()
+    cfg = top["map"]
     assert cfg["enabled"] is True
-    assert cfg["intervalSec"] >= 20
-    assert cfg["windowChars"] >= 500
-    assert cfg["digestChars"] >= 500
-    # The laptop must always be the MORE patient of the two, exactly as on the
-    # questions path — a client that gives up first turns a slow but working
-    # server into a permanent failure.
-    assert cfg["clientTimeoutSec"] > client.get(
-        "/live/config", headers=AUTH
-    ).json()["timeoutSec"]
+    # A laptop that does not know this word must not draw what comes back.
+    assert cfg["style"] == "rebuild"
+    assert cfg["intervalSec"] == 600, "a rebuild every ten minutes by default"
+    assert cfg["nowIntervalSec"] == 120
+    assert cfg["windowChars"] >= 9000, "ten minutes of speech fits"
+    assert 0 < cfg["nowWindowChars"] <= 4000
+    # The laptop must always be the MORE patient of the two, and a rebuild
+    # waits longer than a questions ask.
+    assert cfg["clientTimeoutSec"] > livemap.map_timeout_sec(get_settings())
+    assert cfg["clientTimeoutSec"] > top["clientTimeoutSec"]
+    assert cfg["nowClientTimeoutSec"] > top["timeoutSec"]
+
+
+# ---- reconcile_map: one test per rule ----------------------------------------
+
+def test_rule1_a_forgotten_subject_comes_back_whole():
+    prev = _map(
+        _subj("s1", "Holiday coverage", [0], _pt("open", "3 night shifts still open", 3)),
+        _subj("s2", "Vacation requests", [8], _pt("point", "14 requests waiting", 10)),
+    )
+    report = {}
+    out = _reconcile(prev, [_subj("s2", "Vacation requests", [8])], report=report)
+    ids = _by_id(out)
+    assert list(ids) == ["s1", "s2"], "timeline order, by first visit"
+    assert ids["s1"].points[0].text == "3 night shifts still open"
+    assert report["restored"] == ["s1"]
+
+
+def test_rule1_merged_folds_one_subject_into_another():
+    prev = _map(
+        _subj("s1", "Agency spend", [0], _pt("decided", "No new agency contracts", 2)),
+        _subj("s2", "Agency costs", [8], _pt("action", "Send the cost breakdown", 9, who="Dev")),
+    )
+    out = _reconcile(prev, [{**_subj("s1", "Agency spend", [0]), "merged": ["s2"]}])
+    ids = _by_id(out)
+    assert list(ids) == ["s1"], "s2 is folded in, not restored"
+    assert ids["s1"].visits == [0], "and its visit right after s1's is the same chapter"
+    assert {p.text for p in ids["s1"].points} == {
+        "No new agency contracts", "Send the cost breakdown",
+    }
+
+
+def test_rule2_a_reused_id_for_something_new_gets_a_fresh_id():
+    prev = _map(_subj("s1", "Holiday coverage", [0], _pt("decided", "Tom takes Dec 25", 2)))
+    report = {}
+    out = _reconcile(prev, [_subj("s1", "Patient transport", [14])], report=report)
+    ids = _by_id(out)
+    assert ids["s1"].title == "Holiday coverage" and ids["s1"].visits == [0]
+    assert ids["s2"].title == "Patient transport" and ids["s2"].visits == [14]
+    assert report["renumbered"] == ["s1"]
+
+
+def test_rule2_a_better_title_is_allowed():
+    prev = _map(
+        _subj("s1", "Holiday coverage", [0]),
+        _subj("s2", "Badge thing", [5]),
+    )
+    out = _reconcile(prev, [
+        _subj("s1", "Holiday shift coverage", [0]),         # shares a word
+        _subj("s2", "New door access system", [5]),          # shares its visit
+    ])
+    ids = _by_id(out)
+    assert ids["s1"].title == "Holiday shift coverage"
+    assert ids["s2"].title == "New door access system"
+    assert set(ids) == {"s1", "s2"}
+
+
+def test_rule3_a_new_id_for_an_existing_title_is_that_subject():
+    prev = _map(_subj("s1", "Vacation requests", [0]), _subj("s2", "Agency spend", [5]))
+    out = _reconcile(prev, [
+        _subj("s1", "Vacation requests", [0]),
+        _subj("s2", "Agency spend", [5]),
+        _subj("s7", "Vacation request", [14], _pt("decided", "Backlog cleared by Friday", 15)),
+    ])
+    ids = _by_id(out)
+    assert set(ids) == {"s1", "s2"}
+    assert ids["s1"].visits == [0, 14], "coming back to it is a second chapter"
+    assert ids["s1"].points[0].text == "Backlog cleared by Friday"
+
+
+def test_rule4_visits_never_unhappen_and_new_ones_are_not_in_the_past():
+    from app.pipeline import livemap
+
+    prev = _map(
+        _subj("s1", "Holiday coverage", [0]),
+        _subj("s2", "Vacation requests", [8]),
+        up_to=20,
+    )
+    out = _reconcile(prev, [
+        _subj("s1", "Holiday coverage", [3]),           # moved: 0 stays, 3 is dropped
+        _subj("s2", "Vacation requests", [8, 19, 24]),  # 19 is inside the overlap
+        _subj("s3", "Agency spend", [4, 22]),           # new: 4 is before the mark
+    ], up_to=30)
+    # s2 at 19 directly follows s2 at 8, so it is the same chapter; 24 comes
+    # after s3 and is a genuine return.
+    assert livemap.chapters(out.subjects) == [(0, "s1"), (8, "s2"), (22, "s3"), (24, "s2")]
+    ids = _by_id(out)
+    assert ids["s1"].visits == [0]
+    assert ids["s2"].visits == [8, 24]
+    assert ids["s3"].visits == [22]
+
+
+def test_rule4_a_new_subject_with_only_past_visits_lands_at_the_mark():
+    prev = _map(_subj("s1", "Holiday coverage", [0]), up_to=20)
+    out = _reconcile(prev, [
+        _subj("s1", "Holiday coverage", [0]),
+        _subj("s2", "Agency spend", [3], _pt("point", "12% over budget", 23)),
+        _subj("s3", "Badge-in system", [4]),
+    ], up_to=30)
+    ids = _by_id(out)
+    assert ids["s2"].visits == [23], "the earliest point said since the mark"
+    assert ids["s3"].visits == [20], "or the mark itself"
+
+
+def test_rule5_decisions_and_actions_are_sticky_questions_are_not():
+    prev = _map(_subj(
+        "s1", "Holiday coverage", [0],
+        _pt("decided", "Per-diem covers Dec 24 and 26", 4),
+        _pt("action", "ask the per-diem pool", 6, who="Maria"),
+        _pt("open", "3 night shifts still open", 3),
+    ))
+    out = _reconcile(prev, [_subj("s1", "Holiday coverage", [0])])
+    kinds = sorted(p.kind for p in _by_id(out)["s1"].points)
+    assert kinds == ["action", "decided"], "the answered question may go"
+
+
+def test_rule5_points_the_model_never_saw_stay_put():
+    prev = _map(_subj("s1", "Holiday coverage", [0], _pt("open", "3 night shifts still open", 3)))
+    out = _reconcile(prev, [_subj("s1", "Holiday coverage", [0])], shown=set())
+    assert _by_id(out)["s1"].points[0].text == "3 night shifts still open"
+
+
+def test_rule6_rewordings_collapse_and_the_more_important_kind_wins():
+    prev = _map(_subj(
+        "s1", "Badge-in system", [0],
+        _pt("open", "Training for the night shift?", 3),
+        _pt("decided", "Goes live January 12", 2),
+    ))
+    out = _reconcile(prev, [_subj(
+        "s1", "Badge-in system", [0],
+        _pt("decided", "Night shift training starts in January", 14),
+        _pt("decided", "Go-live January 12", 2),
+    )])
+    texts = [p.text for p in _by_id(out)["s1"].points]
+    assert texts == ["Go-live January 12", "Night shift training starts in January"]
+
+
+def test_rule6_at_most_three_points_most_important_first():
+    out = _reconcile(_map(), [_subj(
+        "s1", "Patient transport", [0],
+        _pt("point", "ED-to-floor waits up to 3 hours", 1),
+        _pt("open", "Short of beds, or of porters?", 2),
+        _pt("action", "track ED-to-floor times", 3, who="Priya"),
+        _pt("decided", "Add a night porter", 4),
+        _pt("point", "Porters cover two floors", 5),
+    )])
+    points = _by_id(out)["s1"].points
+    assert [p.kind for p in points] == ["open", "action", "decided"]
+    assert [p.at for p in points] == [2, 3, 4], "back in the order they were said"
+
+
+def test_rule7_a_link_must_name_another_subject():
+    prev = _map(_subj("s1", "Holiday coverage", [0]), _subj("s2", "Badge-in system", [5]))
+    out = _reconcile(prev, [
+        _subj("s1", "Holiday coverage", [0]),
+        _subj("s2", "Badge-in system", [5]),
+        _subj(
+            "s3", "Agency spend", [14],
+            _pt("decided", "No new agency contracts", 15, link="s1"),
+            _pt("action", "Linked by title", 16, link="Badge-in system"),
+            _pt("open", "Linked to itself", 17, link="s3"),
+        ),
+        _subj("s4", "Patient transport", [18], _pt("point", "Linked to nothing", 18, link="s99")),
+    ])
+    ids = _by_id(out)
+    links = {p.text: p.link for p in ids["s3"].points}
+    assert links == {
+        "No new agency contracts": "s1",
+        "Linked by title": "s2",
+        "Linked to itself": "",
+    }
+    assert ids["s4"].points[0].link == ""
+
+
+def test_rule7_links_follow_the_models_renumbering():
+    prev = _map(_subj("s1", "Holiday coverage", [0]))
+    out = _reconcile(prev, [
+        _subj("s1", "Patient transport", [14]),        # becomes s2
+        _subj("s5", "Bed capacity", [16], _pt("point", "Ties to transport", 16, link="s1")),
+    ])
+    ids = _by_id(out)
+    transport = next(s for s in out.subjects if s.title == "Patient transport")
+    assert ids["s5"].points[0].link == transport.id != "s1"
+
+
+def test_rule8_adjacent_visits_to_one_subject_are_one_chapter():
+    out = _reconcile(_map(), [
+        _subj("s1", "Holiday coverage", [0, 4]),
+        _subj("s2", "Vacation requests", [8]),
+        _subj("s3", "Holiday coverage extras", [9]),
+    ])
+    ids = _by_id(out)
+    assert ids["s1"].visits == [0]
+
+
+def test_rule8_the_chapter_count_is_capped_oldest_returns_first():
+    from app.pipeline import livemap
+
+    # Two subjects alternating every minute: 60 chapters.
+    out = _reconcile(_map(), [
+        _subj("s1", "Holiday coverage", range(0, 60, 2)),
+        _subj("s2", "Vacation requests", range(1, 60, 2)),
+    ], up_to=60)
+    chs = livemap.chapters(out.subjects)
+    assert len(chs) <= livemap.MAX_CHAPTERS
+    assert chs[-1] == (59, "s2"), "the latest chapters survive"
+
+
+def test_rule8_the_subject_count_is_capped_keeping_decisions():
+    from app.pipeline import livemap
+
+    proposed = [_subj(f"s{i}", f"Subject {i} title", [i]) for i in range(1, 25)]
+    proposed[0]["points"] = [_pt("decided", "An early decision", 1)]
+    out = _reconcile(_map(), proposed, up_to=30)
+    ids = _by_id(out)
+    assert len(ids) == livemap.MAX_SUBJECTS
+    assert "s1" in ids, "a subject with a decision outlives newer ones without"
+    assert "s24" in ids and "s2" not in ids
+
+
+def test_garbage_leaves_the_previous_map_standing():
+    from app.pipeline import livemap
+
+    prev = _map(_subj("s1", "Holiday coverage", [0], _pt("decided", "Tom takes Dec 25", 2)))
+    for parsed in (None, [], "text", {"subjects": "nope"}, {"other": 1}, [1, 2]):
+        out = livemap.reconcile_map(prev, parsed, 20)
+        assert [s.id for s in out.subjects] == ["s1"]
+        assert out.subjects[0].points[0].text == "Tom takes Dec 25"
+        assert out.upTo == 20
+
+
+def test_sanitize_cleans_what_the_laptop_sends_back():
+    m = _map(
+        _subj("S1!", "Holiday   coverage", [999, -4], _pt("weird", "a point", 3, link="s2")),
+        _subj("s1", "Duplicate id", [5]),
+        _subj("s2", "", [6]),
+        _subj("s3", "Badge-in system", []),
+        up_to=10,
+    )
+    from app.pipeline import livemap
+
+    m = livemap.sanitize_map(m, 10)
+    ids = _by_id(m)
+    assert set(ids) == {"s1", "s3"}
+    assert ids["s1"].title == "Holiday coverage"
+    assert ids["s1"].points[0].kind == "point"
+    assert ids["s1"].points[0].link == "", "s2 is not on the map"
+
+
+def test_render_previous_lists_every_subject_and_points_within_budget():
+    from app.pipeline import livemap
+
+    prev = _map(
+        _subj("s1", "Old subject", [0], _pt("decided", "x " * 30, 1)),
+        _subj("s2", "New subject", [9], _pt("decided", "y " * 30, 9)),
+    )
+    text, shown = livemap.render_previous(prev, 260)
+    assert "Old subject" in text and "New subject" in text
+    assert shown == {"s2"}, "the most recent subject gets the budget first"
+    text, shown = livemap.render_previous(prev, 10000)
+    assert shown == {"s1", "s2"}
+
+
+# ---- Settings ----------------------------------------------------------------
+
+def test_save_map_params_clamps_and_retires_the_old_keys(client):
+    """The v0.22-era keys meant something else; a server.env that still holds
+    them must not steer the rebuild, and the next save drops them."""
+    from fastapi.testclient import TestClient
+
+    from app import config as app_config
+    from app.main import app
+
+    app_config.ENV_FILE.parent.mkdir(parents=True, exist_ok=True)
+    existing = (
+        app_config.ENV_FILE.read_text(encoding="utf-8")
+        if app_config.ENV_FILE.exists() else ""
+    )
+    app_config.ENV_FILE.write_text(
+        existing + "LIVE_MAP_INTERVAL_SEC=90\nLIVE_MAP_NUM_PREDICT=900\n", encoding="utf-8"
+    )
+    _clear_all_settings_caches()
+
+    local = TestClient(app, base_url="http://127.0.0.1:8080", client=("127.0.0.1", 40031))
+    before = local.get("/setup/state").json()
+    assert before["liveParams"]["liveMapRebuildSec"] == 600
+
+    resp = local.post("/setup/save", json={
+        "recipients": before.get("recipients") or [],
+        "emailTemplate": before.get("emailTemplate") or "",
+        "liveMapRebuildSec": 30,             # clamped up to 120
+        "liveMapExcerptChars": 999999,       # clamped down to 24000
+        "liveMapRebuildNumPredict": 100,     # clamped up to 512
+        "liveMapPreviousChars": 5000,
+        "liveNowIntervalSec": 5,             # clamped up to 30
+    })
+    assert resp.status_code == 200, resp.text
+    env_text = app_config.ENV_FILE.read_text(encoding="utf-8")
+    assert "LIVE_MAP_INTERVAL_SEC" not in env_text
+    assert "LIVE_MAP_NUM_PREDICT=" not in env_text
+
+    _clear_all_settings_caches()
+    after = local.get("/setup/state").json()["liveParams"]
+    assert after["liveMapRebuildSec"] == 120
+    assert after["liveMapExcerptChars"] == 24000
+    assert after["liveMapRebuildNumPredict"] == 512
+    assert after["liveMapPreviousChars"] == 5000
+    assert after["liveNowIntervalSec"] == 30
+
+    cfg = client.get("/live/config", headers=AUTH).json()["map"]
+    assert cfg["intervalSec"] == 120 and cfg["nowIntervalSec"] == 30
+
+    # Put the defaults back for the tests that follow.
+    local.post("/setup/save", json={
+        "recipients": before.get("recipients") or [],
+        "emailTemplate": before.get("emailTemplate") or "",
+        "liveMapRebuildSec": 600, "liveMapExcerptChars": 14000,
+        "liveMapRebuildNumPredict": 1600, "liveMapPreviousChars": 6000,
+        "liveNowIntervalSec": 120,
+    })
+    _clear_all_settings_caches()
+
+
+def test_live_map_test_endpoint_reports_what_it_had_to_repair(client):
+    """The dashboard's "Test live map" runs the REAL rebuild over a fixed map
+    and excerpt, never raises, and says what the server had to repair. The
+    canned model returns a map without the sample's subject, so the server
+    must report putting it back."""
+    from fastapi.testclient import TestClient
+
+    from app.main import app
+
+    local = TestClient(app, base_url="http://127.0.0.1:8080", client=("127.0.0.1", 40032))
+    result = local.post("/setup/live-map-test", json={}).json()
+    assert set(result) >= {
+        "ok", "enabled", "model", "latencyMs", "intervalSec", "slowerThanInterval",
+        "subjects", "proposed", "restored", "renumbered", "answeredQuestion", "error",
+    }
+    assert result["ok"] is True and result["error"] is None
+    assert result["proposed"] == 1
+    # The canned answer's s1 is "Renewal quote" — it shares a word with the
+    # sample's "Vendor renewal", so it is the same subject, better named.
+    assert result["restored"] == [] and result["renumbered"] == []
+    assert result["answeredQuestion"] is True
+
+    remote = TestClient(app, client=("203.0.113.9", 40033))
+    assert remote.post("/setup/live-map-test", json={}).status_code == 403
