@@ -306,3 +306,36 @@ test('the map window opens inside the display it is on, whatever size was saved'
   const d = placement(null, scr);
   assert.equal(d.x + d.width, laptop.width - 24);
 });
+
+test('closing the map window stops the Now asks', () => {
+  // Run, with a fake BrowserWindow: the window's own "closed" must reach the
+  // caller's onClosed …
+  const Module = require('module');
+  const real = Module._load;
+  const handlers = {};
+  class FakeWindow {
+    constructor() { this.webContents = {}; }
+    loadFile() {}
+    on(ev, fn) { handlers[ev] = fn; }
+    isDestroyed() { return false; }
+  }
+  const scr = { getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 1920, height: 1080 } }), getDisplayMatching: () => ({ workArea: { x: 0, y: 0, width: 1920, height: 1080 } }) };
+  Module._load = function (req, ...rest) {
+    if (req === 'electron') return { BrowserWindow: FakeWindow, screen: scr };
+    return real.call(this, req, ...rest);
+  };
+  let mod;
+  try {
+    delete require.cache[require.resolve('../../src/main/mapWindow')];
+    mod = require('../../src/main/mapWindow');
+  } finally {
+    Module._load = real;
+  }
+  let closed = 0;
+  mod.open({ onClosed: () => { closed += 1; } });
+  assert.equal(typeof handlers.closed, 'function');
+  handlers.closed();
+  assert.equal(closed, 1);
+  // … and the caller's onClosed is the one that stops the asks.
+  assert.match(read('src/main/ipc.js'), /onClosed: \(\) => liveMap\.setNowWanted\(false\)/);
+});

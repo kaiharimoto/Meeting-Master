@@ -20,9 +20,10 @@
 // Then it FITS the column to the screen, because a TV cannot scroll (drawMap
 // has the order and the reasons): older points are written shorter; then
 // what matters least is left out, and the oldest chapters fold into one line
-// as soon as they show nothing but a title; decisions and open questions go
-// last. Only a current chapter taller than the screen loses points of its
-// own, and it keeps one. Then what fits is given back, most important first
+// as soon as they show nothing but a title; the current chapter's plain
+// points go before older decisions (it always keeps one point), and
+// decisions and open questions go last. Then what fits is given back, most
+// important first
 // — and while a decision or open question is still out, nothing lesser comes
 // back, even if it would fit: an action shown where its decision is not says
 // nothing was decided there. What stays out is counted on a line of its own.
@@ -408,8 +409,9 @@ function drawMap(map, held = null) {
       draw();
     }
   }
-  // 2 and 3. Points, then actions and open questions; a bare chapter at the
-  // top folds before the next of these goes.
+  // 2 and 3. Older plain points, then older actions; a bare chapter at the
+  // top folds before the next of these goes. (Open questions rank with
+  // decisions, step 4.)
   const foldBare = () => {
     while (!fits() && folded < cur && ptsFor(folded).length === 0) {
       folded += 1;
@@ -693,13 +695,21 @@ function renderNow() {
   // The map highlights its newest chapter. When the talk has gone back to an
   // earlier subject the map has not caught up with yet, say so: otherwise
   // the line and the highlight name two different subjects with no reason.
+  // Only when the line is NEWER than what it is compared with: a line from
+  // minute 81 under a map whose last chapter starts at 82 is not the room
+  // going back, just a line older than the rebuild (the Now ask can be
+  // skipped while a rebuild holds the GPU).
   const { chapters } = chaptersOf(current.map);
   const last = chapters[chapters.length - 1];
-  const back = now.subject && last && last.s.id !== now.subject && chapters.some((c) => c.s.id === now.subject);
+  const back = now.subject && last && at >= last.m && last.s.id !== now.subject &&
+    chapters.some((c) => c.s.id === now.subject);
   // A subject the map has not caught up with yet (the server names no map
   // subject for it): say it is new, or the line and the highlighted chapter
-  // name two different subjects for up to ten minutes with no reason.
+  // name two different subjects for up to ten minutes with no reason. Not
+  // when the map was built after the line: it has caught up, perhaps under
+  // another title.
   const fresh = !now.subject && chapters.length > 0 && !stale &&
+    at >= (Number(current.map.upTo) || 0) &&
     !chapters.some((c) => c.s.title.toLowerCase() === String(now.title || '').toLowerCase());
   let title = now.title || '';
   if (title && back) title = `back to ${title}`;

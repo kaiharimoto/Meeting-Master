@@ -229,8 +229,12 @@ class Settings(BaseSettings):
     # minutes of speech is roughly 9,000 characters.
     LIVE_MAP_EXCERPT_CHARS: int = 14000
     # Output budget for one rebuild. A whole map is long, and a reply cut off
-    # mid-object parses to nothing at all — the map would simply stop changing.
-    LIVE_MAP_REBUILD_NUM_PREDICT: int = 1600
+    # mid-object parses to nothing at all — the map would simply stop changing,
+    # and since the next rebuild carries the same map, stay stopped. Sized for
+    # a map at every cap (16 subjects of 3 points) at three characters a
+    # token; test_live_map checks it still covers one. It was 1600, which held
+    # about seven full subjects: the second hour of a long meeting.
+    LIVE_MAP_REBUILD_NUM_PREDICT: int = 4096
     # How much of the previous map may ride in the prompt with its points.
     # Every subject's title and minutes always go; points go for the most
     # recent subjects first, as many as fit.

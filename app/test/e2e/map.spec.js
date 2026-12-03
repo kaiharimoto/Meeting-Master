@@ -854,6 +854,21 @@ test('the Now line says "back to" when the talk returned to a subject the map ha
   await expect(page.locator('#map-now-title')).toHaveText('Now · new: Parking');
 });
 
+test('"back to" and "new:" only for a Now line newer than the map it sits under', async ({ page }) => {
+  // The last chapter (Next steps) starts at minute 82 and the map is as of 90.
+  // A line from minute 81 about transport is older than both: the room did not
+  // go back, the line is just older than the rebuild (the Now ask is skipped
+  // while a rebuild holds the GPU).
+  await page.clock.install({ time: NINE + 83 * 60000 });
+  await boot(page, state({ now: { subject: 'trn', title: 'Patient transport', gist: 'Porter rota', atMin: 81 } }));
+  await expect(page.locator('.ch.cur .ttl')).toHaveText('Next steps');
+  await expect(page.locator('#map-now-title')).toHaveText('Now · Patient transport');
+  // A subject the map does not name, from before the map was built: the map
+  // has caught up with it, perhaps under another title. Not "new".
+  await push(page, state({ now: { subject: '', title: 'Parking', gist: 'Staff lot closes', atMin: 85 } }));
+  await expect(page.locator('#map-now-title')).toHaveText('Now · Parking');
+});
+
 test('a failed save before the first map still says so', async ({ page }) => {
   await boot(page, state({ map: null, now: null }));
   await page.evaluate(() => {

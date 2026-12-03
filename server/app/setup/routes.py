@@ -504,7 +504,7 @@ async def apply_save(body: SaveBody, *, allow_token: bool = True, redact: bool =
         )
     if body.liveMapRebuildNumPredict is not None:
         values["LIVE_MAP_REBUILD_NUM_PREDICT"] = _clamp(
-            int(body.liveMapRebuildNumPredict), 512, 4096
+            int(body.liveMapRebuildNumPredict), 512, 8192
         )
     if body.liveMapPreviousChars is not None:
         values["LIVE_MAP_PREVIOUS_CHARS"] = _clamp(
@@ -550,16 +550,22 @@ def _reject_impossible_context(values: dict, saved) -> None:
             int(values.get("LIVE_EXTRACT_NUM_PREDICT", saved.LIVE_EXTRACT_NUM_PREDICT)),
             None,
         ),
-        (
-            "meeting map",
-            int(
-                values.get(
-                    "LIVE_MAP_REBUILD_NUM_PREDICT", saved.LIVE_MAP_REBUILD_NUM_PREDICT
-                )
-            ),
-            map_input,
-        ),
     )
+    # The map only reserves its (large) answer when it is on: a small GPU can
+    # turn it off rather than shrink its answer below a full map.
+    map_on = str(values.get("LIVE_MAP", saved.LIVE_MAP)).strip().lower() in ("1", "true", "yes", "on")
+    if map_on:
+        stages += (
+            (
+                "meeting map",
+                int(
+                    values.get(
+                        "LIVE_MAP_REBUILD_NUM_PREDICT", saved.LIVE_MAP_REBUILD_NUM_PREDICT
+                    )
+                ),
+                map_input,
+            ),
+        )
     for stage, num_predict, input_tokens in stages:
         needed = (
             num_predict
@@ -573,7 +579,14 @@ def _reject_impossible_context(values: dict, saved) -> None:
                     f"A context window of {num_ctx} tokens is too small for the "
                     f"{stage} stage, which reserves {num_predict} tokens for its "
                     f"answer. Use at least {needed}, or lower that stage's max "
-                    f"output tokens. ('Fit to your GPU' below suggests a context "
+                    f"output tokens"
+                    + (
+                        f" (below {livemap.full_map_answer_tokens()} a long "
+                        "meeting's map can stop updating), or turn the meeting "
+                        "map off"
+                        if stage == "meeting map" else ""
+                    )
+                    + ". ('Fit to your GPU' below suggests a context "
                     f"window that works on your card.)"
                 ),
             )
