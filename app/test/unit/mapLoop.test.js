@@ -49,9 +49,18 @@ const MAP_B = {
   upTo: 15,
 };
 
-const httpError = (status) => {
-  const err = new Error(`Home server returned ${status}`);
+// The error homeClient.throwHttpError really throws: its message carries the
+// HTTP status and the route's JSON body, `detail` the route's own words. The
+// 409 body is the route's (server/app/routes/live.py _require_gpu_free).
+const DETAIL = {
+  409: "The home server's GPU is busy processing another meeting (transcribing) — live suggestions resume when it finishes.",
+  503: 'The meeting map is turned off on this server.',
+};
+const httpError = (status, what = 'asking for the meeting map') => {
+  const detail = DETAIL[status] || 'Internal Server Error';
+  const err = new Error(`Home server returned ${status} while ${what} — ${JSON.stringify({ detail })}`);
   err.status = status;
+  err.detail = detail;
   return err;
 };
 
@@ -97,7 +106,7 @@ function load({ config = CONFIG } = {}) {
     getTextLength: () => draft.text.length,
     getStartedAt: () => draft.startedAt,
     elapsedMin,
-    getTimedText: (from, max) => timedSlice(draft.text, draft.marks, from, max, elapsedMin()),
+    getTimedText: (from, max, atLeast) => timedSlice(draft.text, draft.marks, from, max, elapsedMin(), atLeast),
   });
   delete require.cache[LIVE_MAP];
   const liveMap = require(LIVE_MAP);
@@ -190,6 +199,27 @@ test('a rebuild waits for enough new speech to be worth one', async (t) => {
   assert.equal(h.calls.map.length, 0);
 });
 
+test('a quiet start looks again every minute, not every ten', async (t) => {
+  // A meeting that opens slowly would otherwise wait a whole interval for its
+  // first map after the talking had started.
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const h = load();
+  await startLoops(h);
+  h.say(100);
+  await advance(t, 5 * MIN);
+  assert.equal(h.calls.map.length, 0);
+  h.say(900);
+  await advance(t, MIN);
+  assert.equal(h.calls.map.length, 1, 'the map comes a minute after the talk, not ten');
+  // Once there is a map, a quiet stretch waits out the full interval again.
+  await advance(t, 2 * MIN);
+  h.say(100);
+  await advance(t, 10 * MIN);
+  h.say(900, 'vacation');
+  await advance(t, 2 * MIN);
+  assert.equal(h.calls.map.length, 1, 'no minute-by-minute asking once a map is up');
+});
+
 test('a failed rebuild keeps the map, retries in two minutes, and says so', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
   const h = load();
@@ -202,6 +232,12 @@ test('a failed rebuild keeps the map, retries in two minutes, and says so', asyn
   assert.equal(h.calls.map.length, 2);
   assert.deepEqual(h.last().map, MAP_A, 'the previous map stays up');
   assert.equal(h.last().status.state, 'error');
+  // Said in the room's words, with the kind of failure; the detail goes to
+  // the log, not the TV.
+  assert.equal(
+    h.last().status.message,
+    'Map not updated — trying again in two minutes (home server error 502).'
+  );
   await advance(t, 2 * MIN);
   assert.equal(h.calls.map.length, 3, 'retried sooner than the interval');
   assert.deepEqual(
@@ -220,6 +256,8 @@ test('a busy GPU is retried in thirty seconds; a switched-off map stops', async 
   h.replies.map.push(httpError(409));
   await advance(t, 5 * MIN);
   assert.equal(h.last().status.state, 'waiting');
+  // In the room's words: no HTTP, no JSON, no server-side jargon on the wall.
+  assert.equal(h.last().status.message, 'The home server is busy with other work — the map will start when it is free.');
   await advance(t, 30000);
   assert.equal(h.calls.map.length, 2);
 
@@ -438,4 +476,202 @@ test('nothing new is an empty slice, not an error', () => {
     text: '', end: d.text.length, endMin: 7,
   });
   assert.deepEqual(timedSlice('', [], 0, 100, 0), { text: '', end: 0, endMin: 0 });
+});
+
+test('failures are named by kind, never by their raw text', () => {
+  const { liveMap } = load();
+  const kind = liveMap.__test.failureKind;
+  assert.equal(kind(httpError(500)), 'home server error 500');
+  assert.equal(kind(new Error('Google Drive answered 403')), 'Google Drive relay');
+  const timeout = new Error('timed out');
+  timeout.name = 'TimeoutError';
+  assert.equal(kind(timeout), 'the home server was too slow');
+  assert.equal(kind(new TypeError('fetch failed')), 'home server not reachable');
+  assert.equal(kind(new Error('Cannot read properties of undefined')), 'unexpected error');
+});
+
+test('live transcription stopping on its own stops the map and says so', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const h = load();
+  await startLoops(h);
+  h.say(900);
+  await advance(t, 5 * MIN);
+  assert.deepEqual(h.last().map, MAP_A);
+
+  h.draft.active = false;
+  h.liveMap.transcriptionLost(); // what liveTranscriber's self-stop hook calls
+  assert.equal(h.last().live, false);
+  assert.equal(h.last().status.state, 'lost');
+  assert.match(h.last().status.message, /^Live transcription stopped/);
+  assert.deepEqual(h.last().map, MAP_A, 'the last map stays up');
+  h.say(900, 'vacation');
+  await advance(t, 20 * MIN);
+  assert.equal(h.calls.map.length, 1, 'and nothing more is asked');
+  assert.equal(h.calls.now.length, 0);
+});
+
+test('a loop that finds the transcriber gone stops too, hook or no hook', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const h = load();
+  await startLoops(h);
+  h.say(900);
+  await advance(t, 5 * MIN);
+  h.draft.active = false; // stopped without telling anyone
+  h.say(900, 'vacation');
+  await advance(t, 10 * MIN);
+  assert.equal(h.calls.map.length, 1);
+  assert.equal(h.last().status.state, 'lost');
+  assert.equal(h.last().live, false);
+});
+
+test('a switched-off map stops both loops and stops promising a next map', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const h = load();
+  await startLoops(h);
+  h.liveMap.setNowWanted(true);
+  h.say(900);
+  await advance(t, 5 * MIN);
+  h.say(900);
+  h.replies.map.push(httpError(503));
+  await advance(t, 10 * MIN);
+  assert.equal(h.last().status.state, 'off');
+  assert.equal(h.last().nextRebuildAt, 0, 'no "next about …" beside "switched off"');
+  const nowAsks = h.calls.now.length;
+  h.say(900);
+  await advance(t, 20 * MIN);
+  assert.equal(h.calls.now.length, nowAsks, 'the Now line stops too');
+});
+
+test('a first rebuild that fails says the map is not built yet, not that it was not updated', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const h = load();
+  await startLoops(h);
+  h.say(900);
+  h.replies.map.push(httpError(500));
+  await advance(t, 5 * MIN);
+  assert.equal(h.last().status.message, 'Map not built yet — trying again in two minutes (home server error 500).');
+});
+
+test('three failures in a row back off to the full interval, and say so', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const h = load();
+  await startLoops(h);
+  h.say(900);
+  await advance(t, 5 * MIN); // the first map
+  h.replies.map.push(httpError(500), httpError(500), httpError(500));
+  h.say(900, 'vacation');
+  await advance(t, 10 * MIN); // failure 1
+  await advance(t, 2 * MIN); // failure 2
+  await advance(t, 2 * MIN); // failure 3
+  assert.equal(h.calls.map.length, 4);
+  assert.equal(h.last().status.message, 'Map not updated — trying again at the next rebuild (home server error 500).');
+  await advance(t, 2 * MIN);
+  assert.equal(h.calls.map.length, 4, 'not two minutes after the third');
+  await advance(t, 8 * MIN);
+  assert.equal(h.calls.map.length, 5, 'but at the full interval');
+  assert.equal(h.last().status.state, 'listening', 'and a success clears it');
+});
+
+test('the excerpt size comes from /live/config, and more speech is caught up in order', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const h = load({ config: { map: { ...CONFIG.map, windowChars: 1000 } } });
+  await startLoops(h);
+  for (let i = 0; i < 6; i += 1) h.say(400, `part${i}`);
+  await advance(t, 5 * MIN);
+  const first = h.calls.map[0].payload.transcriptWindow;
+  assert.ok(first.length <= 1000, `the server's size, not the default (${first.length})`);
+  assert.match(first, /part0/);
+  assert.doesNotMatch(first, /part5/);
+  await advance(t, 20000);
+  assert.equal(h.calls.map.length, 2, 'the rest comes 20 s later');
+  assert.match(h.calls.map[1].payload.transcriptWindow, /part2|part3/);
+});
+
+test('the Now ask takes the GPU lock, and skips while the questions loop has it', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const h = load();
+  await startLoops(h);
+  h.liveMap.setNowWanted(true);
+  const held = gpuLock.tryAcquire('questions');
+  h.say(300);
+  await advance(t, 6000);
+  assert.equal(h.calls.now.length, 0, 'never two asks at once');
+  gpuLock.release(held);
+  let resolve;
+  h.replies.now.push(() => new Promise((r) => { resolve = r; }));
+  await advance(t, 30000);
+  assert.equal(h.calls.now.length, 1);
+  assert.equal(gpuLock.heldBy(), 'map-now', 'held for the length of the ask');
+  resolve({ subject: 's1', title: 'Holiday coverage', gist: 'Nights' });
+  await settle();
+  assert.equal(gpuLock.heldBy(), null);
+});
+
+test('a busy server is retried for the Now line in thirty seconds, with no status line', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const h = load();
+  await startLoops(h);
+  h.liveMap.setNowWanted(true);
+  h.say(300);
+  h.replies.now.push(httpError(409, 'asking what the meeting is discussing now'));
+  await advance(t, 6000);
+  assert.equal(h.calls.now.length, 1);
+  assert.notEqual(h.last().status.state, 'waiting', 'the lesser half does not take the status line');
+  h.say(300);
+  await advance(t, 30000);
+  assert.equal(h.calls.now.length, 2, 'thirty seconds, not the two-minute interval');
+});
+
+test('a Now answer that arrives after stop() does not land', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const h = load();
+  await startLoops(h);
+  h.liveMap.setNowWanted(true);
+  h.say(300);
+  let resolve;
+  h.replies.now.push(() => new Promise((r) => { resolve = r; }));
+  await advance(t, 6000);
+  h.liveMap.stop();
+  resolve({ subject: 's1', title: 'Holiday coverage', gist: 'Should not appear' });
+  await settle();
+  assert.equal(h.liveMap.getState().now, null);
+});
+
+test('a slice is measured as the server counts it, and always moves past the mark', () => {
+  const { units } = require('../../src/main/timedText');
+  assert.equal(units('abc'), 3);
+  assert.equal(units('会議'), 6);
+  // Ten segments of Japanese: 60 characters are 180 units.
+  const seg = '会議の議題について話す'; // 11 characters, 33 units
+  let text = '';
+  const marks = [];
+  for (let i = 0; i < 10; i += 1) {
+    if (text) text += ' ';
+    marks.push({ pos: text.length, min: i });
+    text += seg;
+  }
+  const slice = timedSlice(text, marks, 0, 100, 10);
+  assert.ok(units(slice.text) <= 100, `within the budget in units (${units(slice.text)})`);
+  assert.equal(slice.text.split(' [').length, 2, 'two segments of 33 units plus markers, not nine');
+  // One segment longer than the whole window, right after the overlap: the
+  // slice still reaches past the mark instead of stopping in the overlap.
+  const long = 'x'.repeat(50) + ' ' + 'y'.repeat(500);
+  const lm = [{ pos: 0, min: 0 }, { pos: 51, min: 1 }];
+  const stuck = timedSlice(long, lm, 20, 200, 2, 51);
+  assert.ok(stuck.end > 51, 'progress past the mark');
+  assert.equal(stuck.end, long.length);
+});
+
+test('settings that cannot be read are said in the room\'s words, and the map still runs', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const err = new TypeError('fetch failed');
+  err.cause = new Error('connect ECONNREFUSED 100.64.0.2:8080');
+  const h = load({ config: err });
+  await startLoops(h);
+  const said = h.events.map((e) => e.status && e.status.message);
+  assert.ok(said.includes('The map is using its default settings (home server not reachable).'), said.join(' / '));
+  assert.ok(!said.some((m) => /ECONNREFUSED|fetch failed/.test(m || '')), 'the raw error is for the log');
+  h.say(900);
+  await advance(t, 5 * MIN);
+  assert.equal(h.calls.map.length, 1, 'with the defaults');
 });

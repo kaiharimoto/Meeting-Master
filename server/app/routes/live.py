@@ -273,10 +273,11 @@ async def live_map(request: Request, body: LiveMapRequest) -> TimelineMap:
     window = body.transcriptWindow.strip()
     if not window:
         raise HTTPException(status_code=422, detail="transcriptWindow is empty.")
-    # The OLDEST speech goes first when there is too much: the previous map
-    # already holds what came before it.
+    # A laptop that sent more than fits loses the OLDEST of it: the previous
+    # map already holds what came before. Measured in livemap.units, so a
+    # meeting in another script cannot overflow the context window.
     settings = get_settings()
-    window = window[-livemap.prompt_budget(settings, _MAX_MAP_WINDOW_CHARS)[0]:]
+    window = livemap.tail_within(window, livemap.prompt_budget(settings, _MAX_MAP_WINDOW_CHARS)[0])
     attendees = [a.strip() for a in body.attendees[:_MAX_LIST_ITEMS] if a and a.strip()]
 
     try:

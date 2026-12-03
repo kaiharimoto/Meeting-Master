@@ -83,7 +83,8 @@ const CHANNELS = Object.freeze({
   // Meeting progress map (v0.22.0). Its own event channel rather than riding
   // LIVE_EVENT: that one carries a push per transcript SEGMENT, at speech rate,
   // so the map window would wake on every few words and filter almost all of
-  // them out. MAP_STATE fires only when the map actually changes.
+  // them out. MAP_STATE fires when the map, its Now line or the loop's status
+  // changes: a few times a minute at most.
   MAP_OPEN: 'map:open',
   MAP_CLOSE: 'map:close',
   MAP_PIN: 'map:pin', // toggle always-on-top from inside the map window

@@ -6,6 +6,17 @@
 // liveTranscriber.js requires Electron and cannot be loaded under node:test.
 
 /**
+ * How much of the home server's context window `text` takes, in ASCII
+ * characters: a non-ASCII character is about a token on its own, three ASCII
+ * characters' worth (server: livemap.units, which this must match).
+ */
+function units(text) {
+  let n = 0;
+  for (const ch of String(text)) n += ch.charCodeAt(0) < 128 ? 1 : 3;
+  return n;
+}
+
+/**
  * `text` from offset `from`, as whole segments with a [mm] marker wherever the
  * minute changes.
  *
@@ -15,8 +26,12 @@
  * than one rebuild may carry, the map catches up in order rather than skipping
  * the middle of the meeting. `end` is the offset to resume from, and `endMin`
  * the minute the returned text runs to (`fallbackMin` when there are no marks).
+ * `maxChars` is counted in `units`. The slice always reaches past `atLeastTo`
+ * (the caller's mark, when `from` starts in an overlap before it), even if
+ * that takes one segment over the limit: otherwise a long segment after the
+ * overlap would stop every slice short of new speech for good.
  */
-function timedSlice(text, marks, from = 0, maxChars = Infinity, fallbackMin = 0) {
+function timedSlice(text, marks, from = 0, maxChars = Infinity, fallbackMin = 0, atLeastTo = from) {
   const all = String(text || '');
   const list = Array.isArray(marks) ? marks : [];
   if (from >= all.length || list.length === 0) {
@@ -36,9 +51,10 @@ function timedSlice(text, marks, from = 0, maxChars = Infinity, fallbackMin = 0)
     const piece = all.slice(start, stop).trim();
     if (!piece) continue;
     const marker = list[i].min !== lastMin ? `[${String(list[i].min).padStart(2, '0')}] ` : '';
-    if (parts.length && used + marker.length + piece.length > maxChars) break;
+    const cost = units(marker + piece);
+    if (parts.length && end > atLeastTo && used + cost > maxChars) break;
     parts.push(marker + piece);
-    used += marker.length + piece.length + 1;
+    used += cost + 1;
     lastMin = list[i].min;
     end = stop;
     endMin = list[i].min;
@@ -46,4 +62,4 @@ function timedSlice(text, marks, from = 0, maxChars = Infinity, fallbackMin = 0)
   return { text: parts.join(' '), end, endMin };
 }
 
-module.exports = { timedSlice };
+module.exports = { timedSlice, units };

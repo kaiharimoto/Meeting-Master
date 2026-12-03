@@ -124,9 +124,11 @@ class NowLine(BaseModel):
 
     The live part of the map: asked every couple of minutes over the last few
     minutes of speech, between rebuilds. ``subject`` is the id of a subject
-    already on the map, or empty for one that is not on it yet; ``title`` is
-    always set when ``gist`` is. An empty ``gist`` is a correct answer while
-    nothing substantive is being said.
+    already on the map, or empty for one that is not on it yet. ``title`` is
+    the map's own title when ``subject`` is set; otherwise it is whatever the
+    model called the subject, which may be empty (the laptop then shows the
+    gist under a bare "Now"). An empty ``gist`` is a correct answer while
+    nothing substantive is being said, and then everything is empty.
     """
 
     model_config = ConfigDict(extra="ignore")

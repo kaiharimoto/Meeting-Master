@@ -36,14 +36,16 @@
       <h1 class="vh">Meeting map</h1>
       <!-- A permanent live region: only its text changes (map.js). Empty, it
            takes no room. -->
-      <p id="map-status" class="mstat" role="status" aria-live="polite"></p>
+      <p id="map-status" class="mstat" role="status" aria-live="polite"><span id="map-status-text"></span></p>
 
       <!-- aria-live off: this changes every few minutes beside a live meeting,
            and a screen reader narrating each change would talk over the room.
            The status line carries anything that actually needs saying. -->
       <main id="map-body" class="mbody" aria-label="Meeting map">
         <div id="map-inner" class="inner"></div>
-        <p id="map-empty" class="mempty" hidden></p>
+        <!-- Before the first map, this is where a failure is said: the status
+             line above only speaks once there is a map to keep showing. -->
+        <p id="map-empty" class="mempty" role="status" hidden></p>
       </main>
 
       <div id="map-legend" class="legend" aria-hidden="true"></div>
@@ -57,7 +59,7 @@
 
   <!-- Window controls. They stay out of sight on the TV and appear when the
        pointer is over the window or a control has focus. -->
-  <div class="map-ctl" role="toolbar" aria-label="Map window">
+  <div class="map-ctl" role="group" aria-label="Map window">
     <button id="map-now-toggle" type="button" class="map-icon-btn is-on"
             aria-pressed="true" aria-label="Show the Now line"
             title="Show what the meeting is discussing now, between rebuilds">

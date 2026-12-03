@@ -128,7 +128,9 @@ the code, not the test.
      merge, or swap an answered question for its decision. The price is that a
      small model copying a map forward forgets subjects, reuses `s1` for
      something new, moves visits into the past and drops decisions. The eight
-     rules undo each of those; history on the TV is history. Without rule 2
+     rules undo each of those; history on the TV is history — within the
+     caps: a subject keeps its three most important points, newest first, so
+     a fourth decision (or two subjects merging) does retire the oldest. Without rule 2
      (a reused id on an unrelated subject is a NEW subject), a new subject
      overwrites an old one, the map stops growing, and it looks like it is
      working the whole time.

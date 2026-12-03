@@ -88,7 +88,7 @@ _KIND_ALIASES = {
 _STICKY = frozenset({"decided", "action"})
 
 _ID_RE = re.compile(r"[^a-z0-9_-]")
-_WORD_RE = re.compile(r"[a-z0-9]+")
+_WORD_RE = re.compile(r"[A-Za-z0-9]+")
 _STOP = frozenset(
     "the and for with from that this these those into onto about over under "
     "what when where which who whom whose how why are was were will would "
@@ -174,8 +174,35 @@ MIN_EXCERPT_CHARS = 2000
 MIN_PREVIOUS_CHARS = 1000
 
 
+def units(text: str) -> int:
+    """How much of the context window ``text`` takes, in ASCII characters.
+
+    The budget below is counted in ASCII characters (three to a token), but a
+    non-ASCII character is about a token on its own (``_ollama.estimate_tokens``)
+    — so it counts three here. Counting characters instead let a meeting held
+    in French or Chinese overflow the window, and Ollama drops the START of an
+    overlong prompt: the instructions and the map to keep."""
+    return len(text) + 2 * sum(1 for ch in text if ord(ch) >= 128)
+
+
+def tail_within(text: str, budget: int) -> str:
+    """The END of ``text``, as much of it as fits ``budget`` units."""
+    if units(text) <= budget:
+        return text
+    used = 0
+    start = len(text)
+    while start > 0:
+        cost = 1 if ord(text[start - 1]) < 128 else 3
+        if used + cost > budget:
+            break
+        used += cost
+        start -= 1
+    return text[start:]
+
+
 def prompt_budget(settings: Settings, max_excerpt: int | None = None) -> tuple[int, int]:
-    """(excerpt chars, previous-map chars) that fit the context window.
+    """(excerpt, previous map) budgets that fit the context window, in
+    ``units`` — ASCII characters, with a non-ASCII character counting three.
 
     ``max_excerpt`` replaces LIVE_MAP_EXCERPT_CHARS as the excerpt's ceiling
     (the route's tolerance for a laptop sending more than it was told).
@@ -236,10 +263,19 @@ def _minute(value, hi: int):
 
 
 def _words(text: str) -> set[str]:
-    """The significant words of a title or point, roughly singularised."""
+    """The significant words of a title or point, roughly singularised.
+
+    Short words are noise ("of", "to") EXCEPT two-letter capitals and anything
+    with a digit in it: "ED staffing" and "OR staffing" are two subjects, and
+    "Ward 4B" and "Ward 5B", or Q1 and Q2, two different things. Dropping them
+    made each pair one subject and merged their decisions.
+    """
     out = set()
-    for w in _WORD_RE.findall(text.casefold()):
-        if w in _STOP or (len(w) < 3 and not w.isdigit()):
+    for token in _WORD_RE.findall(text):
+        w = token.casefold()
+        acronym = len(token) == 2 and token.isupper()
+        has_digit = any(ch.isdigit() for ch in w)
+        if not acronym and not has_digit and (w in _STOP or len(w) < 3):
             continue
         if len(w) > 3 and w.endswith("s") and not w.endswith("ss"):
             w = w[:-1]
@@ -248,17 +284,32 @@ def _words(text: str) -> set[str]:
 
 
 def _same_title(a: str, b: str) -> bool:
-    """Do two titles share a significant word? Loose on purpose: it decides
-    whether a reused id may keep its subject, and a retitle that keeps no word
-    at all is far more often a new subject than a better name for the old."""
-    return bool(_words(a) & _words(b))
+    """Do two titles name the same subject? They must share MORE than half of
+    the shorter title's significant words. One shared word is not enough:
+    "Coverage review" and "Pharmacy review" share "review" and are two
+    subjects, and calling them one would let a reused id carry a new subject
+    over an old one (rule 2). A genuine rename usually keeps the subject's
+    visits as well, and a shared visit is the other way a reused id keeps its
+    subject."""
+    wa, wb = _words(a), _words(b)
+    if not wa or not wb:
+        return False
+    return len(wa & wb) * 2 > min(len(wa), len(wb))
+
+
+def _numbers(words: set[str]) -> set[str]:
+    return {w for w in words if any(ch.isdigit() for ch in w)}
 
 
 def _same_point(a: str, b: str) -> bool:
-    """Are two points the same point, reworded?"""
+    """Are two points the same point, reworded? Never when their numbers
+    differ: "covers Dec 24" and "covers Dec 26" are two decisions, however
+    many other words they share."""
     wa, wb = _words(a), _words(b)
     if not wa or not wb:
         return a.casefold().strip() == b.casefold().strip()
+    if _numbers(wa) != _numbers(wb):
+        return False
     shared = wa & wb
     if len(shared) / len(wa | wb) >= 0.6:
         return True
@@ -397,9 +448,9 @@ def reconcile_map(
     1. Every previous subject survives. One the model left out comes back as
        it was; one the model named in another subject's ``merged`` is folded
        into that subject.
-    2. A previous id reused for something unrelated (no shared title word and
-       no shared visit) is a NEW subject and gets a fresh id. Small models
-       reach for ``s1`` every time.
+    2. A previous id reused for something unrelated (titles sharing no more
+       than half of the shorter one's words, and no shared visit) is a NEW
+       subject and gets a fresh id. Small models reach for ``s1`` every time.
     3. A subject whose title matches another's word for word is that subject,
        whatever id the model gave it.
     4. Visits never un-happen, and new ones cannot be in the past: a new visit
@@ -407,7 +458,8 @@ def reconcile_map(
        dropped, because the model had no new speech from then.
     5. Decisions and actions are sticky: one the model dropped comes back. An
        open question or a plain point may go — answered or superseded.
-    6. Reworded duplicates collapse to one, the more important kind winning,
+    6. Reworded duplicates collapse to one, the more important kind winning
+       (never two whose numbers differ, nor two owners' decisions or actions),
        and a subject keeps at most three points, most important first.
     7. A link must name another subject on the map.
     8. Adjacent visits to the same subject are one chapter, and the chapter and
@@ -567,8 +619,14 @@ def _dedupe_points(points: list[MapPoint]) -> list[MapPoint]:
     """Rule 6: collapse rewordings, keep the three that matter most, then put
     them back in the order they were said."""
     kept: list[MapPoint] = []
+    owned = ("decided", "action")
     for pt in points:
         for i, k in enumerate(kept):
+            if (
+                pt.kind in owned and k.kind in owned and pt.who and k.who
+                and pt.who.casefold() != k.who.casefold()
+            ):
+                continue  # Dev's action and Maria's action are two actions
             if _same_point(pt.text, k.text):
                 if _PRIORITY[pt.kind] < _PRIORITY[k.kind]:
                     kept[i] = pt
@@ -581,8 +639,15 @@ def _dedupe_points(points: list[MapPoint]) -> list[MapPoint]:
 
 def chapters(subjects: list[MapSubject]) -> list[tuple[int, str]]:
     """The timeline: one (minute, subject id) per visit, in order, with a
-    visit that directly follows a visit to the same subject folded into it."""
-    order = {s.id: i for i, s in enumerate(subjects)}
+    visit that directly follows a visit to the same subject folded into it.
+
+    Two visits in the same minute are ordered by their subjects' first visit,
+    then id — never by the order the subjects happen to be listed in. A model
+    that only listed the same subjects in another order could otherwise put
+    two visits to one subject side by side, and the return visit between them
+    would fold away (rule 4: visits never un-happen)."""
+    stable = sorted(subjects, key=lambda s: (min(s.visits) if s.visits else 0, s.id))
+    order = {s.id: i for i, s in enumerate(stable)}
     visits = sorted((m, order[s.id], s.id) for s in subjects for m in s.visits)
     out: list[tuple[int, str]] = []
     for m, _, sid in visits:
@@ -677,7 +742,7 @@ def render_previous(previous: TimelineMap, budget: int) -> tuple[str, set[str]]:
         s.id: json.dumps({"id": s.id, "title": s.title, "visits": s.visits}, ensure_ascii=False)
         for s in previous.subjects
     }
-    total = sum(len(line) + 1 for line in bare.values())
+    total = sum(units(line) + 1 for line in bare.values())
     lines = dict(bare)
     shown: set[str] = set()
     for s in recency:
@@ -686,7 +751,7 @@ def render_previous(previous: TimelineMap, budget: int) -> tuple[str, set[str]]:
              "points": [_point_json(p) for p in s.points]},
             ensure_ascii=False,
         )
-        extra = len(full) - len(bare[s.id])
+        extra = units(full) - units(bare[s.id])
         if total + extra > budget:
             continue
         lines[s.id] = full
