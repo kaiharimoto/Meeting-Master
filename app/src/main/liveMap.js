@@ -332,6 +332,7 @@ function driveFailureKind(err, text) {
     return 'the home PC has not picked it up from Google Drive — it may be asleep or off';
   }
   if (err && err.relay === 'unanswered') return 'the home server was too slow';
+  if (err && err.relay === 'unreadable') return 'Google Drive kept failing from this network';
   if (cause.name === 'DriveAuthError' || /signed this laptop out of Drive/i.test(text)) {
     return 'Google signed this laptop out of Drive — connect it again in Settings';
   }

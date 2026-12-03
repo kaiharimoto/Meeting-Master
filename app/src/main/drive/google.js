@@ -53,6 +53,21 @@ const PIECE_TIMEOUT_MS = 5 * 60 * 1000;
 // put in the bin is replaced instead of swallowing every file sent into it
 // (a file made in a binned folder is binned too, and nobody finds it).
 const ROOT_TTL_MS = 5 * 60 * 1000;
+// Every other call to Google: how often a passing error (5xx, 429, 408, a
+// 403 rate limit, a lost connection) is tried again, with backoff, before it
+// counts — Google's handle-errors page asks for exactly this. One 503 on the
+// small request file after a whole recording had gone up used to end the
+// upload and strand the recording in Drive.
+const CALL_TRIES = 6;
+// And how long one may take: a call that never answers held the meeting's
+// follower, and the window's polling, for the rest of the session.
+const CALL_TIMEOUT_MS = 5 * 60 * 1000;
+
+/** Google's documented passing errors. */
+function passing(status, text = '') {
+  return status >= 500 || status === 429 || status === 408 ||
+    (status === 403 && /rateLimitExceeded|userRateLimitExceeded/i.test(text));
+}
 
 class DriveError extends Error {
   constructor(message, status = 0) {
@@ -196,6 +211,7 @@ class Drive {
   constructor({
     fetch: fetchImpl, client, refreshToken, now = () => Date.now(), chunk = CHUNK,
     sleep = (ms) => new Promise((r) => setTimeout(r, ms)), pieceTimeoutMs = PIECE_TIMEOUT_MS,
+    callTimeoutMs = CALL_TIMEOUT_MS,
   }) {
     if (chunk % (256 * 1024) !== 0) throw new Error('Upload pieces must be a multiple of 256 KiB.');
     this.chunk = chunk;
@@ -205,6 +221,7 @@ class Drive {
     this.now = now;
     this.sleep = sleep;
     this.pieceTimeoutMs = pieceTimeoutMs;
+    this.callTimeoutMs = callTimeoutMs;
     this.access = '';
     this.expires = 0;
     this.rootId = null;
@@ -252,30 +269,67 @@ class Drive {
     return this.access;
   }
 
-  async call(method, url, { headers = {}, body, retryAuth = true } = {}) {
-    const auth = { ...headers, Authorization: `Bearer ${await this.bearer()}` };
-    let res;
-    try {
-      res = await this.fetch(url, { method, headers: auth, body });
-    } catch (err) {
-      throw new DriveError(`Google Drive did not answer (${err.message}).`);
-    }
-    if (res.status === 401 && retryAuth) {
-      this.access = '';
-      return this.call(method, url, { headers, body, retryAuth: false });
-    }
-    if (res.status >= 400) {
-      const text = await res.text().catch(() => '');
-      let message = text.slice(0, 200);
+  /**
+   * One request to Google, passing errors tried again with backoff.
+   *
+   * A POST whose answer never came may still have happened, and asking again
+   * would make a second file; it is tried again only when Google ANSWERED
+   * with a passing error, unless the caller says repeating it is harmless
+   * (`repeatable`: an upload session's start, which only opens a session).
+   */
+  async call(method, url, { headers = {}, body, retryAuth = true, repeatable = method !== 'POST' } = {}) {
+    let failures = 0;
+    const again = async () => {
+      failures += 1;
+      if (failures >= CALL_TRIES) return false;
+      await this.sleep(Math.min(BACKOFF_MAX_MS, 1000 * 2 ** (failures - 1)));
+      return true;
+    };
+    for (;;) {
+      const auth = { ...headers, Authorization: `Bearer ${await this.bearer()}` };
+      const stall = new AbortController();
+      const timer = setTimeout(() => stall.abort(), this.callTimeoutMs);
+      let res;
       try {
-        const err = JSON.parse(text).error;
-        if (err && err.message) message = err.message;
-      } catch {
-        // not JSON — the snippet will do
+        res = await this.fetch(url, { method, headers: auth, body, signal: stall.signal });
+        // Left running once Google has answered, so a body that stalls while
+        // it is read is cut off too — unref'd from here, so a finished call's
+        // timer never keeps anything alive.
+        if (timer && typeof timer.unref === 'function') timer.unref();
+      } catch (err) {
+        clearTimeout(timer);
+        const why = stall.signal.aborted
+          ? `no answer in ${Math.round(this.callTimeoutMs / 60000)} minutes`
+          : err.message;
+        if (repeatable && (await again())) continue;
+        throw new DriveError(`Google Drive did not answer (${why}).`);
       }
-      throw new DriveError(`Google Drive returned ${res.status}: ${message}`, res.status);
+      if (res.status === 401 && retryAuth) {
+        clearTimeout(timer);
+        this.access = '';
+        return this.call(method, url, { headers, body, retryAuth: false, repeatable });
+      }
+      if (res.status >= 400) {
+        clearTimeout(timer);
+        const text = await res.text().catch(() => '');
+        let message = text.slice(0, 200);
+        try {
+          const err = JSON.parse(text).error;
+          if (err && err.message) message = err.message;
+        } catch {
+          // not JSON — the snippet will do
+        }
+        if (passing(res.status, text)) {
+          if (await again()) continue;
+          throw new DriveError(
+            `Google Drive kept failing (${res.status}: ${message}), ${CALL_TRIES} tries over about half a minute.`,
+            res.status
+          );
+        }
+        throw new DriveError(`Google Drive returned ${res.status}: ${message}`, res.status);
+      }
+      return res;
     }
-    return res;
   }
 
   async find(props, { fields = 'id,name,appProperties,createdTime', limit = 100 } = {}) {
@@ -364,7 +418,10 @@ class Drive {
     const total = fs.statSync(filePath).size;
     const session = await this.inRoot(async (parent) => {
       const meta = { name, parents: [parent], appProperties: props };
+      // Repeatable: a start whose answer was lost only leaves an unused
+      // session, which Google closes after a week.
       const start = await this.call('POST', `${UPLOAD_API}/files?uploadType=resumable&fields=id`, {
+        repeatable: true,
         headers: {
           'Content-Type': 'application/json; charset=UTF-8',
           'X-Upload-Content-Type': mime,
@@ -515,6 +572,7 @@ module.exports = {
   CHUNK,
   UPLOAD_TRIES,
   DROP_TRIES,
+  CALL_TRIES,
   ROOT_TTL_MS,
   Drive,
   DriveError,

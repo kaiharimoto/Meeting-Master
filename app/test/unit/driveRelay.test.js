@@ -212,3 +212,116 @@ test('a cancelled wait takes its request back', async () => {
   );
   assert.deepEqual(fake.byKind('req'), []);
 });
+
+// ---- Google's passing errors (round 6) ---------------------------------------
+
+/** A relay whose Drive waits for nothing between tries. */
+function quick({ callTimeoutMs } = {}) {
+  const fake = new FakeGoogle();
+  const waits = [];
+  const drive = new google.Drive({
+    fetch: fake.fetch, client: CLIENT, refreshToken: 'fake-refresh', chunk: 256 * 1024,
+    sleep: async (ms) => { waits.push(ms); }, ...(callTimeoutMs ? { callTimeoutMs } : {}),
+  });
+  let clock = 1_000_000;
+  const relay = new Relay({ drive, now: () => clock, sleep: async (ms) => { clock += ms; } });
+  return { fake, drive, relay, waits };
+}
+
+function wavFile(bytes = 300 * 1024) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mm-relay-'));
+  const file = path.join(dir, 'meeting.wav');
+  fs.writeFileSync(file, Buffer.alloc(bytes, 1));
+  return file;
+}
+
+test('one 503 on the request file after a whole recording went up is tried again, not the end of the upload', async () => {
+  // Found by review: the recording was stranded in Drive and the upload failed.
+  const { fake, relay, waits } = quick();
+  fake.fail('POST', /uploadType=multipart/, 503);
+  const rid = await relay.submit({ method: 'POST', path: '/jobs', files: { audio: { path: wavFile() } }, deadline: 9e15 });
+  assert.equal(fake.byKind('req').length, 1);
+  assert.equal(fake.byKind('blob').length, 1);
+  assert.equal(readJson(fake, 'req')[0].rid, rid);
+  assert.deepEqual(waits, [1000]);
+});
+
+for (const [status, reason] of [[429, 'rateLimitExceeded'], [403, 'userRateLimitExceeded'], [500, 'backendError']]) {
+  test(`a ${status} (${reason}) is waited out with backoff`, async () => {
+    const { fake, drive, waits } = quick();
+    fake.fail('GET', /\/drive\/v3\/files\?q=/, status, 3, reason);
+    assert.deepEqual(await drive.find({ notation: 'req' }), []);
+    assert.deepEqual(waits, [1000, 2000, 4000]);
+  });
+}
+
+test('a 403 that is not a rate limit is refused at once', async () => {
+  const { fake, drive, waits } = quick();
+  fake.fail('GET', /\/drive\/v3\/files\?q=/, 403, 1, 'insufficientFilePermissions');
+  await assert.rejects(drive.find({ notation: 'req' }), (err) => err.status === 403);
+  assert.deepEqual(waits, []);
+});
+
+test('passing errors that never pass end after a bounded number of tries, saying so', async () => {
+  const { fake, drive, waits } = quick();
+  fake.fail('GET', /\/drive\/v3\/files\?q=/, 503, 100);
+  await assert.rejects(drive.find({ notation: 'req' }), /Google Drive kept failing \(503/);
+  assert.equal(waits.length, google.CALL_TRIES - 1);
+});
+
+test('a lost connection is tried again for a look, but never for a POST that may have happened', async () => {
+  const { fake, drive, waits } = quick();
+  fake.fail('GET', /\/drive\/v3\/files\?q=/, 0, 2);
+  assert.deepEqual(await drive.find({ notation: 'req' }), []);
+  assert.equal(waits.length, 2);
+  fake.fail('POST', /uploadType=multipart/, 0, 1);
+  await assert.rejects(drive.create('x.json', '{}', { notation: 'req', rid: 'r' }), /did not answer/);
+  assert.equal(fake.byKind('req').length, 0, 'and it made no second file');
+});
+
+test('a call that never answers ends at its time limit instead of holding everything for ever', async () => {
+  const { fake, drive } = quick({ callTimeoutMs: 50 });
+  fake.fail('POST', /uploadType=multipart/, 'hang', 1);
+  await assert.rejects(drive.create('x.json', '{}', { notation: 'req', rid: 'r' }), /no answer in/);
+});
+
+test('a request file that cannot be written takes its recording back out of Drive', async () => {
+  const { fake, relay } = quick();
+  fake.fail('POST', /uploadType=multipart/, 400, 1);
+  await assert.rejects(relay.submit({ method: 'POST', path: '/jobs', files: { audio: { path: wavFile() } }, deadline: 9e15 }));
+  assert.equal(fake.byKind('blob').length, 0, 'no orphan left for nobody to collect');
+});
+
+test('a look at Drive that fails while waiting is looked at again, not a reason to ask twice', async () => {
+  // Found by review: one blip made send() throw while the home PC was running
+  // the request, and the caller's retry ran it twice.
+  const { fake, drive } = quick();
+  let clock = 1_000_000;
+  let looks = 0;
+  const relay = new Relay({
+    drive,
+    now: () => clock,
+    sleep: async (ms) => {
+      clock += ms;
+      looks += 1;
+      if (looks === 3) fake.serve(() => ({ status: 200, body: { ok: true } })); // the home PC answers
+    },
+  });
+  await drive.root(); // found before the trouble starts: the request goes in
+  fake.fail('GET', /\/drive\/v3\/files\?q=/, 0, 2 * google.CALL_TRIES); // two whole looks fail
+  const res = await relay.send({ method: 'GET', path: '/health' }, { timeoutMs: 10 * 60000 });
+  assert.equal(res.status, 200);
+  assert.equal(fake.byKind('req').length, 0, 'asked once, answered once');
+});
+
+test('looks that keep failing to the deadline say Drive failed, not that the home PC was slow', async () => {
+  const { fake, drive } = quick();
+  let clock = 1_000_000;
+  const relay = new Relay({ drive, now: () => clock, sleep: async (ms) => { clock += ms; } });
+  await drive.root();
+  fake.fail('GET', /\/drive\/v3\/files\?q=/, 503, 10_000); // every look, and the withdraw's own look
+  await assert.rejects(
+    relay.send({ method: 'GET', path: '/health' }, { timeoutMs: 3 * 60000 }),
+    (err) => err.relay === 'unreadable' && /Google Drive kept failing while this laptop waited/.test(err.message)
+  );
+});

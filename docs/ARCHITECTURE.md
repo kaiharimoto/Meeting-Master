@@ -684,10 +684,10 @@ memory before the answer is written; an answer that cannot be written is
 retried (three tries, then again every cycle), and the request is deleted only
 after its answer exists, so a Drive hiccup never runs a meeting twice and
 never leaves the laptop waiting on nothing. A request whose `rid` is not the
-laptop's shape (`<base36 time>-<12 hex>`) is deleted unanswered — the rid
-names files and folders on the home PC, so it is checked before anything is
-made from it — and a request with an attachment has its token checked before
-the attachment is downloaded. Attachment names are reduced to a safe base
+laptop's shape (`<base36 time>-<12 hex>`) is deleted unanswered — no
+Notation laptop made it, and the rid is copied into the answer it would get —
+and a request with an attachment has its token checked before the attachment
+is downloaded into a folder of its own (a random name, never the rid). Attachment names are reduced to a safe base
 name; file ids are URL-quoted. Both ends look the Notation folder up again
 every few minutes, so a folder put in the bin is replaced instead of
 swallowing what is sent into it.
@@ -719,11 +719,26 @@ through Google's resumable-upload session. A piece that breaks off, gets a
 growing wait (capped at 30 s) and a status check, and the upload goes on from
 the byte Google says it has. Only a try that gains nothing counts against it —
 a 308 from the status check does not reset the count — so six such tries end
-it (twelve when the connection itself drops, about three and a half minutes,
-since a workplace uplink comes back), as does a closed session (404). The
-laptop also gives a piece five minutes before treating it as broken off; the
-server's calls time out after 30 s. When the laptop gives up, nothing has been
-sent to the home PC and the message says to upload again.
+it, as does a closed session (404). On the laptop a dropped connection gets
+twelve (about three and a half minutes, since a workplace uplink comes back);
+the server, on a home network, stops at six. The laptop also gives a piece
+five minutes before treating it as broken off; the server's calls time out
+after 60 s (15 s to connect). When the laptop gives up, nothing has been sent
+to the home PC and the message says to upload again.
+
+**Every other call to Drive is tried again too.** Making the request file,
+listing the folder, reading an answer, deleting: a 5xx, 429, 408 or
+rate-limit 403 is followed by the same growing wait, six tries in all (about
+half a minute), before it counts as a failure. A dropped connection is tried
+again only where a second try cannot make a second file — every call but a
+plain create, whose first try may have landed. Each call gets five minutes. A
+request whose file cannot be made has its uploaded recording deleted again,
+so nothing is left in Drive for no one. And while the laptop waits for an
+answer, a look that fails is only a look that failed: the home PC may be
+running the request that minute, and giving up there made the caller ask
+again and run it twice. It looks again until the deadline; only a lost
+sign-in ends the wait early, and a wait that ends with Drive still failing
+says so (`relay: 'unreadable'`), not that the home PC was slow.
 
 The home PC's download of a recording resumes the same way, from the byte it
 reached (`Range`, `206`), and six tries that get no further hand it on: a

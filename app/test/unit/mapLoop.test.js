@@ -574,6 +574,10 @@ test('failures are named by kind, never by their raw text', () => {
     kind(Object.assign(new Error('The home server took the request from Google Drive but did not answer in time. (while asking for the meeting map, through Google Drive)'), { relay: 'unanswered' })),
     'the home server was too slow'
   );
+  assert.equal(
+    kind(Object.assign(new Error("Google Drive kept failing while this laptop waited for the home server's answer (Google Drive kept failing (503: backendError), 6 tries over about half a minute.) (while asking for the meeting map, through Google Drive)"), { relay: 'unreadable' })),
+    'Google Drive kept failing from this network'
+  );
   const signedOut = Object.assign(new Error('Google signed this laptop out of Drive (Token has been expired or revoked.).'), { name: 'DriveAuthError' });
   assert.equal(kind(relayed(signedOut)), 'Google signed this laptop out of Drive — connect it again in Settings');
   assert.equal(

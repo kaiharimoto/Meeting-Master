@@ -36,9 +36,12 @@ class FakeGoogle {
   }
 
   /** The next `times` calls matching `method` and `path` fail: with `status`,
-   *  or with a dropped connection when `status` is 0. */
-  fail(method, path, status, times = 1) {
-    this.failures.push({ method, path, status, times });
+   *  or with a dropped connection when `status` is 0, or never answering
+   *  when `status` is 'hang'. `reason` goes in errors[0].reason, the shape
+   *  Google's handle-errors page documents ("userRateLimitExceeded" on a
+   *  403 is a rate limit; anything else on a 403 is not). */
+  fail(method, path, status, times = 1, reason = 'backendError') {
+    this.failures.push({ method, path, status, times, reason });
   }
 
   /** What the owner does with the folder in the Drive web page: into the bin,
@@ -79,8 +82,15 @@ class FakeGoogle {
     const failure = this.failures.find((f) => f.times > 0 && f.method === method && f.path.test(`${u.pathname}${u.search}`));
     if (failure) {
       failure.times -= 1;
+      if (failure.status === 'hang') {
+        return new Promise((resolve, reject) => {
+          if (init.signal) init.signal.addEventListener('abort', () => reject(new Error('This operation was aborted')));
+        });
+      }
       if (!failure.status) throw new TypeError('fetch failed', { cause: new Error('ECONNRESET') });
-      return json(failure.status, { error: { code: failure.status, message: 'Backend Error' } });
+      return json(failure.status, {
+        error: { code: failure.status, message: 'Backend Error', errors: [{ reason: failure.reason }] },
+      });
     }
     const headers = new Headers(init.headers || {});
     const body = init.body === undefined || init.body === null ? Buffer.alloc(0) : Buffer.from(

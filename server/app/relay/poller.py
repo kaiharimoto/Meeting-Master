@@ -226,7 +226,7 @@ class Relay:
             if fid in self.inflight or fid in self.finished:
                 continue
             if not _RID.fullmatch(rid):
-                # Not made by a laptop of ours; its id must never name a folder.
+                # Not made by a laptop of ours: never run it, and never copy its id into an answer.
                 log.warning("Drive relay: dropped a request with a malformed id")
                 try:
                     await self.drive.delete(fid)

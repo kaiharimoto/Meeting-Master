@@ -139,8 +139,9 @@ Set it back to **Automatically** and press **Save** afterwards.
   - A recording waits for the home PC for up to a week. If the home PC has
     not collected it by then, the laptop takes it back out of Drive and the
     meeting says to upload it again. (Only while Notation is open on the
-    laptop: if it stays shut, the recording stays in Drive until it is next
-    opened.)
+    laptop. If it stays shut, the recording stays in Drive until Notation is
+    next opened, or, if that is more than eight days later, until you open
+    that meeting.)
 - **Don't move or delete files in the Notation folder by hand.** A file that
   is half-read when it disappears just gets an error, and you send it again.
 

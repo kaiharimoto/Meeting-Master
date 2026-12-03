@@ -129,7 +129,14 @@ class Relay {
     } else if (req.form) {
       doc.form = req.form;
     }
-    await this.drive.create(`req-${rid}.json`, JSON.stringify(doc), { [KIND]: 'req', rid });
+    try {
+      await this.drive.create(`req-${rid}.json`, JSON.stringify(doc), { [KIND]: 'req', rid });
+    } catch (err) {
+      // Without its request the recording is an orphan nobody will collect:
+      // take it back out of Drive (best effort) before saying so.
+      for (const f of Object.values(doc.files || {})) await this.drive.delete(f.id).catch(() => {});
+      throw err;
+    }
     return rid;
   }
 
@@ -189,12 +196,23 @@ class Relay {
   async send(req, { timeoutMs, signal, onProgress } = {}) {
     const deadline = this.now() + timeoutMs;
     const rid = await this.submit({ ...req, deadline }, { signal, onProgress });
+    let lastLookError = null;
     for (;;) {
       if (signal && signal.aborted) {
         await this.withdraw(rid).catch(() => {});
         throw new DriveError('The request was cancelled.');
       }
-      const res = await this.collect(rid);
+      // A look at Drive that fails is not an answer: the home PC may be
+      // running the request this minute, and giving up here made the caller
+      // ask again — running it twice. Look again until the deadline; only a
+      // lost sign-in, which no waiting fixes, ends it early.
+      let res = null;
+      try {
+        res = await this.collect(rid);
+      } catch (err) {
+        if (err && err.name === 'DriveAuthError') throw err;
+        lastLookError = err;
+      }
       if (res) {
         if (res.headers.get('x-notation-relay') && res.status >= 500) throw await relayFailure(res);
         return res;
@@ -202,12 +220,14 @@ class Relay {
       if (this.now() >= deadline) {
         const withdrawn = await this.withdraw(rid).catch(() => false);
         const err = new Error(
-          withdrawn
-            ? 'The home server did not collect the request from Google Drive in time — it may be asleep or off.'
-            : 'The home server took the request from Google Drive but did not answer in time.'
+          lastLookError && !withdrawn
+            ? `Google Drive kept failing while this laptop waited for the home server's answer (${lastLookError.message})`
+            : withdrawn
+              ? 'The home server did not collect the request from Google Drive in time — it may be asleep or off.'
+              : 'The home server took the request from Google Drive but did not answer in time.'
         );
         err.name = 'TimeoutError';
-        err.relay = withdrawn ? 'uncollected' : 'unanswered';
+        err.relay = withdrawn ? 'uncollected' : lastLookError ? 'unreadable' : 'unanswered';
         throw err;
       }
       await this.sleep(Math.min(this.pollMs, Math.max(0, deadline - this.now())));
