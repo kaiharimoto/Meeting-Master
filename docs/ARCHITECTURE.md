@@ -402,13 +402,29 @@ every answer against the previous map before it leaves, deterministically:
 1. Every previous subject survives. One the model left out comes back as it
    was, less any point the model moved into another subject (a merge it did
    not declare); one the model names as merged into another is folded into
-   that one.
-2. **A previous id reused for something unrelated is a new subject** (titles
-   sharing no more than half of the shorter one's words — "Coverage review"
-   and "Pharmacy review" are two subjects — and no shared visit), with a fresh
-   id. Small models reach for
-   `s1` every time, and without this rule a new subject overwrites an old one
-   and the map stops growing while looking as if it works.
+   that one. A point counts as moved only when it reappears elsewhere as the
+   same kind, with the same owner, at the minute it was said (give or take
+   the rebuild's overlap), in the same words or, at that very minute,
+   reworded ("Maria covers Dec 26" → "Maria takes the Dec 26 shift"). A
+   point that is only alike — an open question asking the decision again,
+   another person's action in the same words, "Budget approved" decided
+   about another budget at another time — moved nowhere, and stays. A
+   subject the model listed is not given back a point it moved either, so a
+   moved decision shows once, where the model put it.
+2. **A previous id reused for something unrelated is a new subject**, with a
+   fresh id. Small models reach for `s1` every time, and without this rule a
+   new subject overwrites an old one and the map stops growing while looking
+   as if it works. When the reused id brings new speech (a visit or a point
+   after the previous mark), it keeps its subject only if its title is the
+   old one or just adds to it — each having a word the other lacks makes two
+   ("Pharmacy budget review" / "Nursing budget review") — or if it shares a
+   visit or a point with it, or claims its past (rule 3). With no new speech
+   it can only be the old subject copied forward, so sharing more than half
+   of the shorter title's words is enough ("Contract labor costs" → "Agency
+   and contract labor", even with the minute a little out or the visits left
+   out); one shared word is not ("Coverage review" and "Pharmacy review" are
+   two subjects). Titles naming different wards, units or quarters ("Ward 4B"
+   / "Ward 5B", "ED" / "OR", Q1 / Q2) are never one subject.
 3. A subject whose title matches another's word for word is that subject,
    whatever id the model gave it. So is a newly-titled subject that shares a
    visit (to the minute, give or take one) with a previous subject the answer
@@ -425,9 +441,14 @@ every answer against the previous map before it leaves, deterministically:
 4. Visits never un-happen, and a new visit earlier than the previous rebuild's
    mark (less a little overlap) is dropped: the model had no new speech from
    then. Nor can one be later than the newest minute marker: a made-up minute
-   is dropped, not drawn as a return happening now. A new subject left with nothing after the mark lands at the mark —
-   small models get minutes wrong — unless its title is mostly an old
-   subject's: then it is a copy, and is dropped.
+   is dropped, not drawn as a return happening now. A new subject left with
+   nothing after the mark lands at the mark — small models get minutes wrong
+   — unless its title is mostly an old subject's and it says nothing that
+   subject did not: then it is a copy, and is dropped. (A new "Nursing
+   budget review" with a decision of its own is news with the minute wrong,
+   not a copy of "Pharmacy budget review".) If it restates one of that
+   subject's points since the mark, it is that subject come up again, and the
+   point goes there.
 5. Decisions and actions are sticky: one the model dropped comes back, within
    rule 6's three points per subject — unless the model put a new one of the
    same kind in that subject about the same thing (the same figures, more than
@@ -459,13 +480,20 @@ every answer against the previous map before it leaves, deterministically:
    lacks are two ("on weekdays" / "on weekends", "Tom covers" / "Maria
    covers"), and they are one only when one says everything the other does
    (allowing "approve" / "approved"), the later one kept. Plain
-   points merge at 60 % of their words in common. A subject keeps at most
+   points merge at 60 % of their words in common, or when one's words are all
+   in the other. A decision or action and the very same words with a "not"
+   ("Tom covers the Dec 25 night" / "Tom will not cover the Dec 25 night"),
+   said at a later minute, are the first taken back, and only the later
+   stands, as it does when the model drops the first (rule 5); with anything
+   else changed ("Approve overtime for weekdays" / "Do not approve overtime
+   for weekends"), or said in the same minute, they are two. A subject keeps at most
    three points: decisions, then actions, then open questions, then plain
    points, the newest of each kind first.
 7. A link must name another subject on the map.
 8. Adjacent visits to the same subject are one chapter, and chapters are
-   capped at 24 and subjects at 16. The cap drops the subject whose latest
-   visit is oldest, an undecided one before a decided one — but never the
+   capped at 24 and subjects at 16. The cap drops a subject with nothing
+   decided or owed before one with, however recent; among those, the one
+   whose latest visit is oldest — but never the
    subject being discussed now, nor one visited in the speech this rebuild
    read, while anything older is left to drop.
 
@@ -487,8 +515,8 @@ names it leaves out, in the Now ask as well.
 to nothing, and the next rebuild, carrying the same map, is cut off in the same
 place: the map would freeze for the rest of the meeting. So
 `LIVE_MAP_REBUILD_NUM_PREDICT` (4096) is sized for a map at every cap, 16
-subjects of three points with every field as long as the prompt allows
-(`livemap.full_map_answer`, which the suite checks against the default), and
+subjects of three points with every field as long as the prompt allows, and
+a name as long as the server keeps (`livemap.full_map_answer`, which the suite checks against the default), and
 the prompt asks for one subject per line with empty keys left out. A cut-off
 answer is logged as cut off, with the setting to raise. The dashboard's
 context-window check counts this reserve only while the map is on, so a small
@@ -586,9 +614,11 @@ last: older points are written in their short form (only where the short
 form is shorter); plain points are left out, oldest first; then actions — but
 a chapter at the top that shows only its title folds away before any of them
 goes, because a grey title line is worth less than who is doing what; then the
-current chapter's plain points, all but one (the board said the part being
-discussed now is never cut; giving up its plain points for older decisions is
-a change from that, for the owner to confirm); then decisions and open
+current chapter's plain points, though it always keeps its most important
+point (so all of them go when it holds a decision, action or open question).
+The board said the part being discussed now is never cut; giving up its plain
+points for older decisions is a change from that, for the owner to confirm.
+Then decisions and open
 questions, which rank together, oldest first, each chapter folding once it is
 bare. (Ranked below decisions, an open question reached the TV in one
 90-minute meeting in six of a twelve-meeting simulation; level with them, in

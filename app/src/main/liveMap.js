@@ -141,8 +141,8 @@ function getState() {
   return snapshot();
 }
 
-function status(state, message) {
-  loopStatus = { state, message: message || '' };
+function status(state, message, extra) {
+  loopStatus = { state, message: message || '', ...(extra || {}) };
   push();
 }
 
@@ -217,11 +217,14 @@ function stop() {
     // Transcription was lost earlier in this meeting and the recording has
     // now stopped: keep saying why there is no new map, rather than falling
     // back to "appears during a recording with Live transcript on" — it was on.
+    // `early`: the window says the map stopped before the meeting did, over
+    // the map too, rather than a plain "Ended" that reads as complete.
     status(
       'stopped',
       map && map.subjects && map.subjects.length
         ? 'The meeting has ended. Live transcription had stopped during it, so the map stopped updating then.'
-        : 'The meeting ended with no map: live transcription stopped during it.'
+        : 'The meeting ended with no map: live transcription stopped during it.',
+      { early: true }
     );
   } else if (map && map.subjects && map.subjects.length > 0) {
     status('stopped', 'The meeting has ended.');

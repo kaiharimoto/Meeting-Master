@@ -314,7 +314,8 @@ function fullLegendHTML() {
  *   3. Actions, oldest first — but a chapter at the top that shows nothing
  *      but its title folds away before any of them goes. A grey line of title
  *      is worth less than who is doing what. Then the current chapter's
- *      plain points, all but one.
+ *      plain points, keeping its most important point (a plain one only when
+ *      it has nothing weightier).
  *   4. Decisions and open questions, oldest first, and with them the
  *      chapters they leave bare.
  *   5. Only if the current chapter alone is taller than the screen: first its
@@ -625,9 +626,16 @@ function hasMap() {
   return Boolean(m && Array.isArray(m.subjects) && m.subjects.length);
 }
 
+// Live transcription gave up during the meeting: now, or before the meeting
+// ended. Either way the map is not the whole meeting.
+function stoppedEarly() {
+  const status = current.status || {};
+  return status.state === 'lost' || (status.state === 'stopped' && Boolean(status.early));
+}
+
 function renderHeader() {
   const { live, startedAt, map, nextRebuildAt, now } = current;
-  const lost = (current.status || {}).state === 'lost';
+  const lost = stoppedEarly();
   if (live && startedAt) {
     els.elapsed.textContent = `${Math.max(0, Math.floor((Date.now() - startedAt) / 60000))} min`;
   } else if (hasMap()) {
@@ -659,7 +667,10 @@ function renderStatus() {
   // Quiet by default: this hangs in a meeting room. Only the states that mean
   // "this is not working" get a line — and only once there is a map to keep
   // showing; before that, the body says it.
-  const loud = ['error', 'off', 'waiting', 'lost'].includes(status.state);
+  // So is a meeting that ended after the map had stopped: "Ended" alone would
+  // read as a map of the whole meeting.
+  const loud = ['error', 'off', 'waiting', 'lost'].includes(status.state) ||
+    (status.state === 'stopped' && Boolean(status.early));
   // The element is a permanent live region (map.html) and only its text
   // changes: unhiding a region and filling it in the same task is not
   // reliably announced. Empty, CSS takes it out of the layout.
@@ -706,7 +717,7 @@ function renderNow() {
   const elapsed = current.startedAt ? (Date.now() - current.startedAt) / 60000 : at;
   // Live transcription stopping is not the meeting ending: the meeting goes
   // on, and this is only the last thing the map heard.
-  const lost = (current.status || {}).state === 'lost';
+  const lost = stoppedEarly();
   const ended = !current.live && !lost;
   const stale = ended || lost || elapsed - at > STALE_NOW_MIN;
   // "Last heard", not "Earlier": the folded line at the top of the map

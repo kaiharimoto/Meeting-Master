@@ -533,6 +533,22 @@ test('when live transcription stops on its own, the map says it stopped', async 
   await expect(page.locator('#map-now')).toHaveAttribute('data-stale', 'old');
 });
 
+test('a meeting that ends after the map stopped says so over the map, not a plain "Ended"', async ({ page }) => {
+  // Found by review: the loop's message was built and never shown; the TV
+  // read "Ended" and "Last discussed", as if the map covered the meeting.
+  await boot(page, state());
+  const message = 'The meeting has ended. Live transcription had stopped during it, so the map stopped updating then.';
+  await push(page, state({ live: false, status: { state: 'stopped', message, early: true } }));
+  await expect(page.locator('#map-elapsed')).toHaveText('Map stopped');
+  await expect(page.locator('#map-status')).toHaveText(message);
+  await expect(page.locator('#map-now-title')).toHaveText('Last heard · Next steps');
+  // An ordinary end stays quiet: the header says it.
+  await push(page, state({ live: false, status: { state: 'stopped', message: 'The meeting has ended.' } }));
+  await expect(page.locator('#map-elapsed')).toHaveText('Ended');
+  await expect(page.locator('#map-status')).toHaveText('');
+  await expect(page.locator('#map-now-title')).toHaveText('Last discussed · Next steps');
+});
+
 test('before any map, a failure is said in a live region', async ({ page }) => {
   await boot(page, state({ map: null, now: null }));
   const empty = page.locator('#map-empty');

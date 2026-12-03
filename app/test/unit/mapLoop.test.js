@@ -665,6 +665,7 @@ test('losing transcription over a map goes straight to "stopped updating", with 
   h.liveMap.stop();
   assert.equal(h.last().status.state, 'stopped');
   assert.match(h.last().status.message, /Live transcription had stopped during it/);
+  assert.equal(h.last().status.early, true, 'the window shows it over the map, not a plain "Ended"');
 });
 
 test('an empty first answer is not a map: the next try comes at the quiet cadence, not ten minutes on', async (t) => {

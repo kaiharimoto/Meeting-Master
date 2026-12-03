@@ -1322,7 +1322,10 @@ _TWO_DECISIONS = (
     ("Night porter added on weekdays", "Night porter added on weekends"),
     ("Per-diem nurses cover Christmas Eve", "Per-diem nurses cover Christmas night"),
     ("Tom covers the Christmas Eve night shift", "Maria covers the Christmas Eve night shift"),
-    ("Approve overtime for the ED", "Do not approve overtime for the ED"),
+    # A reversal with anything else changed is a second decision, not the
+    # first taken back.
+    ("Approve overtime for weekdays", "Do not approve overtime for weekends"),
+    ("Approve overtime for the ED", "Do not approve overtime for the ED on weekends"),
 )
 
 
@@ -1706,24 +1709,33 @@ def test_rule2_a_title_that_only_adds_a_word_is_still_the_same_subject():
     assert [p.text for p in out.subjects[0].points] == ["Tom covers Dec 24"]
 
 
-def test_rule2_listed_twice_under_one_id_for_two_wards_is_two_subjects():
-    prev = _map(_subj("s1", "Ward 4B staffing", [2], _pt("decided", "Add two night nurses to Ward 4B", 8)),
-                up_to=20)
+@pytest.mark.parametrize("old_title,new_title", [
+    ("Ward 4B staffing", "Ward 5B staffing"),
+    # No ward, unit or quarter to tell them apart: only the strict title test.
+    ("Pharmacy budget review", "Nursing budget review"),
+])
+def test_rule2_listed_twice_under_one_id_for_two_wards_is_two_subjects(old_title, new_title):
+    prev = _map(_subj("s1", old_title, [2], _pt("decided", "Add two night nurses", 8)), up_to=20)
     out = _reconcile(prev, [
-        _subj("s1", "Ward 4B staffing", [2]),
-        _subj("s1", "Ward 5B staffing", [24], _pt("open", "Can Ward 5B borrow float pool nurses?", 25)),
+        _subj("s1", old_title, [2]),
+        _subj("s1", new_title, [24], _pt("open", "Can it borrow float pool nurses?", 25)),
     ], up_to=30)
-    assert sorted(s.title for s in out.subjects) == ["Ward 4B staffing", "Ward 5B staffing"]
+    assert sorted(s.title for s in out.subjects) == sorted([old_title, new_title])
 
 
-def test_the_now_line_does_not_put_talk_about_the_or_under_the_ed():
+@pytest.mark.parametrize("old_title,new_title", [
+    ("ED nurse staffing", "OR nurse staffing"),
+    ("Pharmacy budget review", "Nursing budget review"),
+])
+def test_the_now_line_does_not_put_talk_about_the_or_under_the_ed(old_title, new_title):
     from app.pipeline import livemap
 
-    subjects = [{"id": "s1", "title": "ED nurse staffing"}]
-    now = livemap.reconcile_now({"subject": "s1", "title": "OR nurse staffing", "gist": "a second circulator"},
+    subjects = [{"id": "s1", "title": old_title}]
+    now = livemap.reconcile_now({"subject": "s1", "title": new_title, "gist": "a second circulator"},
                                 subjects)
-    assert (now.subject, now.title) == ("", "OR nurse staffing")
-    same = livemap.reconcile_now({"subject": "s1", "title": "ED staffing", "gist": "night charge nurse"}, subjects)
+    assert (now.subject, now.title) == ("", new_title)
+    shorter = " ".join(old_title.split()[::2])  # "ED staffing", "Pharmacy review"
+    same = livemap.reconcile_now({"subject": "s1", "title": shorter, "gist": "night charge nurse"}, subjects)
     assert same.subject == "s1"
 
 
@@ -1779,3 +1791,151 @@ def test_rule3_a_new_id_for_another_ward_in_the_same_minute_is_not_a_rename():
     prev = _map(_subj("s1", "Ward 4B staffing", [2], _pt("decided", "Add two night nurses to Ward 4B", 8)))
     out = _reconcile(prev, [_subj("s2", "Ward 5B staffing", [2], _pt("open", "Can Ward 5B borrow float nurses?", 3))])
     assert sorted(s.title for s in out.subjects) == ["Ward 4B staffing", "Ward 5B staffing"]
+
+
+# ---- Round 7 ------------------------------------------------------------------
+
+@pytest.mark.parametrize("forgotten,elsewhere", [
+    # An open question asking the same thing is not the decision moved.
+    (_pt("decided", "Pharmacy budget approved", 3), _pt("open", "Is the pharmacy budget approved?", 23)),
+    # Nor is a wider decision said later...
+    (_pt("decided", "Approve overtime", 3), _pt("decided", "Overtime approved for weekends", 23)),
+    # ...a plain point with the words...
+    (_pt("decided", "Approve overtime", 3), _pt("point", "Overtime was approved last year", 23)),
+    # ...another person's action in the same words...
+    (_pt("action", "Send the order list", 3, who="Dev"), _pt("action", "Send the order list", 23, who="Maria")),
+    # ...or the same words decided about another budget at another time.
+    (_pt("decided", "Budget approved", 3), _pt("decided", "Budget approved", 12)),
+    # The same minute is not enough either: not the same kind...
+    (_pt("decided", "Pharmacy budget approved", 3), _pt("open", "Pharmacy budget approved?", 3)),
+    # ...nor the same owner.
+    (_pt("action", "Send the order list", 3, who="Dev"), _pt("action", "Send the order list", 3, who="Maria")),
+])
+def test_rule1_a_forgotten_subject_keeps_what_another_subject_only_resembles(forgotten, elsewhere):
+    """Found by review: restoring a forgotten subject dropped any point that
+    looked like one elsewhere, whatever its kind, owner or minute — silently
+    deleting decisions and actions."""
+    prev = _map(_subj("s1", "Pharmacy budget", [0], forgotten),
+                _subj("s2", "Board agenda", [10], _pt("point", "Board meets in March", 12)), up_to=20)
+    out = _reconcile(prev, [_subj("s2", "Board agenda", [10, 22], elsewhere),
+                            _subj("s3", "Parking", [24], _pt("point", "Level 2 shut", 25))], up_to=30)
+    subjects = _by_id(out)
+    assert [(p.kind, p.text, p.who) for p in subjects["s1"].points] == [
+        (forgotten["kind"], forgotten["text"], forgotten.get("who", ""))
+    ]
+    assert elsewhere["text"] in [p.text for p in subjects["s2"].points]
+
+
+_MOVED_PREV = (
+    _subj("s1", "Holiday coverage", [0], _pt("decided", "Tom covers Dec 24", 3)),
+    _subj("s2", "Christmas rota", [10], _pt("decided", "Maria covers Dec 26", 12),
+          _pt("open", "Who covers New Year?", 13)),
+)
+
+
+@pytest.mark.parametrize("moved,old_subject", [
+    # The old subject listed with what is left, listed bare, or left out.
+    ("Maria covers Dec 26", [_subj("s2", "Christmas rota", [10], _pt("open", "Who covers New Year?", 13))]),
+    ("Maria covers Dec 26", [_subj("s2", "Christmas rota", [10])]),
+    ("Maria covers Dec 26", []),
+    # Moved, and reworded on the way, at the minute it was said.
+    ("Maria takes the Dec 26 shift", []),
+])
+def test_rule1_a_decision_the_model_moved_shows_once_where_it_put_it(moved, old_subject):
+    prev = _map(*_MOVED_PREV, up_to=20)
+    out = _reconcile(prev, [_subj("s1", "Holiday coverage", [0, 24], _pt("decided", "Tom covers Dec 24", 3),
+                                  _pt("decided", moved, 12))] + old_subject, up_to=30)
+    subjects = _by_id(out)
+    assert [p.text for p in subjects["s1"].points] == ["Tom covers Dec 24", moved]
+    assert [p.text for p in subjects["s2"].points] == ["Who covers New Year?"]
+
+
+@pytest.mark.parametrize("visits,points", [
+    ([5], []),                                                   # visit kept
+    ([6], []),                                                   # visit slipped a minute
+    ([], []),                                                    # visits left out
+    ([6], [_pt("decided", "No new agency contracts", 6)]),      # slipped, point copied
+])
+def test_rule2_a_reused_id_that_brings_no_new_speech_is_the_old_subject_renamed(visits, points):
+    """Found by review: the strict title test (for a reused id carrying NEW
+    speech) also caught a plain rename copied forward with its minute slipped
+    or its visits left out, and the TV showed the subject twice or lost the
+    better title."""
+    prev = _map(_subj("s1", "Holiday coverage", [0], _pt("decided", "Tom covers the Dec 25 night", 3)),
+                _subj("s2", "Contract labor costs", [5], _pt("decided", "No new agency contracts", 6)), up_to=20)
+    out = _reconcile(prev, [_subj("s1", "Holiday coverage", [0]),
+                            _subj("s2", "Agency and contract labor", visits, *points)], up_to=30)
+    assert [(s.id, s.title, s.visits) for s in out.subjects] == [
+        ("s1", "Holiday coverage", [0]), ("s2", "Agency and contract labor", [5]),
+    ]
+    assert [p.text for p in _by_id(out)["s2"].points] == ["No new agency contracts"]
+
+
+def test_rule2_a_reused_id_with_new_points_and_no_visits_is_still_a_new_subject():
+    """New speech is a point after the mark as much as a visit after it."""
+    prev = _map(_subj("s1", "Pharmacy budget review", [2], _pt("decided", "Pharmacy cuts 5% of spend", 8)),
+                up_to=20)
+    out = _reconcile(prev, [_subj("s1", "Nursing budget review", [],
+                                  _pt("decided", "Nursing keeps its budget", 25))], up_to=30)
+    assert sorted(s.title for s in out.subjects) == ["Nursing budget review", "Pharmacy budget review"]
+    titles = {s.title: s for s in out.subjects}
+    assert [p.text for p in titles["Pharmacy budget review"].points] == ["Pharmacy cuts 5% of spend"]
+
+
+def test_rule4_a_past_dated_subject_with_a_point_of_its_own_is_news_not_a_copy():
+    """Found by review: a new "Nursing budget review" given a past minute was
+    dropped as a copy of "Pharmacy budget review", taking its decision too."""
+    prev = _map(_subj("s1", "Pharmacy budget review", [3], _pt("decided", "Pharmacy cuts 5% of spend", 5)),
+                up_to=20)
+    out = _reconcile(prev, [_subj("s1", "Pharmacy budget review", [3]),
+                            _subj("s2", "Nursing budget review", [4], _pt("decided", "Nursing keeps its budget", 5))],
+                     up_to=30)
+    titles = {s.title: s for s in out.subjects}
+    assert [p.text for p in titles["Nursing budget review"].points] == ["Nursing keeps its budget"]
+    assert titles["Nursing budget review"].visits == [20], "drawn at the mark"
+    # A copy that says nothing new is still a copy.
+    copy = _reconcile(prev, [_subj("s1", "Pharmacy budget review", [3]),
+                             _subj("s7", "Pharmacy budget", [3], _pt("decided", "Pharmacy cuts 5% of spend", 5))],
+                      up_to=30)
+    assert [s.title for s in copy.subjects] == ["Pharmacy budget review"]
+    # One that restates its point since the mark is that subject come up
+    # again: one subject, the decision once, not a second subject beside it.
+    again = _reconcile(prev, [_subj("s1", "Pharmacy budget review", [3]),
+                              _subj("s7", "Pharmacy budget", [3], _pt("decided", "Pharmacy cuts 5% of spend", 25))],
+                       up_to=30)
+    assert [(s.id, s.title) for s in again.subjects] == [("s1", "Pharmacy budget review")]
+    assert [(p.text, p.at) for p in again.subjects[0].points] == [("Pharmacy cuts 5% of spend", 25)], (
+        "restated since the mark, as a restatement in its own subject would be"
+    )
+
+
+@pytest.mark.parametrize("first,then", [
+    ("Tom covers the Dec 25 night", "Tom will not cover the Dec 25 night"),
+    ("Do not approve overtime for the ED", "Approve overtime for the ED"),
+])
+def test_rule6_a_decision_taken_back_leaves_only_the_later(first, then):
+    """Found by review: with both kept, the TV showed "Tom covers the Dec 25
+    night" right above "Tom will not cover the Dec 25 night"."""
+    prev = _map(_subj("s1", "Holiday coverage", [0], _pt("decided", first, 3, who="Tom")), up_to=20)
+    out = _reconcile(prev, [_subj("s1", "Holiday coverage", [0, 22], _pt("decided", first, 3, who="Tom"),
+                                  _pt("decided", then, 23, who="Tom"))], up_to=30)
+    assert [p.text for p in _by_id(out)["s1"].points] == [then]
+    # Said in the same minute, which came last is unknown: both stay.
+    same = _reconcile(_map(), [_subj("s1", "Holiday coverage", [0], _pt("decided", first, 3),
+                                     _pt("decided", then, 3))])
+    assert len(_by_id(same)["s1"].points) == 2
+
+
+def test_about_same_needs_more_than_half_the_shorter_ones_words():
+    from app.pipeline import livemap
+
+    # Two of four shared: exactly half is not "about the same".
+    assert not livemap._about_same("Agency nurses cover nights", "Agency nurses leave early")
+    assert livemap._about_same("Agency nurses cover nights", "Agency nurses cover weekends")
+
+
+def test_an_exacting_point_of_one_word_is_not_folded_into_a_longer_one():
+    from app.pipeline import livemap
+
+    assert not livemap._same_point("Approved", "Budget approved", exacting=True)
+    assert livemap._same_point("Budget approved", "Budget approved Friday", exacting=True)
