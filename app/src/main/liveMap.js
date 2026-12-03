@@ -287,7 +287,8 @@ function failureKind(err) {
   if (code === 502) return 'the AI on the home server failed — see its log';
   if (code >= 500) return 'the home server failed — see its log';
   if (code) return `home server error ${code}`;
-  if (/Google Drive/i.test(text)) return 'Google Drive relay';
+  const drive = driveFailureKind(err, text);
+  if (drive) return drive;
   if (err && err.name === 'TimeoutError') return 'the home server was too slow';
   // Before the timeout words: a peer that cannot be reached fails with
   // "Connect Timeout Error" inside "Could not reach the home server…".
@@ -297,6 +298,29 @@ function failureKind(err) {
   if (/in time|timed? ?out/i.test(text)) return 'the home server was too slow';
   if (/not configured|not set|connection code/i.test(text)) return 'the home server is not set up in Settings';
   return 'unexpected error';
+}
+
+/** Through Google Drive, the relay knows more than "it failed": whether the
+ *  home PC ever picked the ask up, whether this laptop is still signed in,
+ *  whether Google answered at all. Each is a different thing to do. */
+function driveFailureKind(err, text) {
+  const cause = (err && err.cause) || {};
+  if (err && err.relay === 'uncollected') {
+    return 'the home PC has not picked it up from Google Drive — it may be asleep or off';
+  }
+  if (err && err.relay === 'unanswered') return 'the home server was too slow';
+  if (cause.name === 'DriveAuthError' || /signed this laptop out of Drive/i.test(text)) {
+    return 'Google signed this laptop out of Drive — connect it again in Settings';
+  }
+  if (/not connected to Google Drive/i.test(text)) {
+    return 'this laptop is not connected to Google Drive — connect it in Settings';
+  }
+  if (/Could not reach Google|Google Drive did not answer/i.test(text)) {
+    return 'Google Drive could not be reached from this network';
+  }
+  if (cause.name === 'RelayError') return 'the home server failed — see its log';
+  if (/Google Drive/i.test(text)) return 'Google Drive refused the request — see the log';
+  return '';
 }
 
 /** A 409: the GPU is busy, most often with the last meeting's notes. Said in

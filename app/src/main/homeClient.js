@@ -123,10 +123,16 @@ async function call(what, route, { method = 'GET', query, json, form, files, tim
         { timeoutMs: driveTimeout(timeoutMs) }
       );
     } catch (err) {
-      if (err && err.name === 'TimeoutError') {
-        throw new Error(`${err.message} (while ${what}, through Google Drive)`);
-      }
-      throw new Error(`Google Drive relay failed while ${what}: ${err.message}`);
+      // The words are for people; the original and the relay's own verdict
+      // ride along, so a caller can name the cause (the meeting map's
+      // "it may be asleep or off") without parsing the sentence.
+      const wrapped = err && err.name === 'TimeoutError'
+        ? new Error(`${err.message} (while ${what}, through Google Drive)`)
+        : new Error(`Google Drive relay failed while ${what}: ${err.message}`);
+      wrapped.cause = err;
+      wrapped.via = 'drive';
+      if (err && err.relay) wrapped.relay = err.relay;
+      throw wrapped;
     }
   }
 

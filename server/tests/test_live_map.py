@@ -582,9 +582,86 @@ def test_rule5_decisions_and_actions_are_sticky_questions_are_not():
         _pt("action", "ask the per-diem pool", 6, who="Maria"),
         _pt("open", "3 night shifts still open", 3),
     ))
-    out = _reconcile(prev, [_subj("s1", "Holiday coverage", [0])])
+    out = _reconcile(prev, [_subj("s1", "Holiday coverage", [0],
+                                  _pt("decided", "Per-diem covers Dec 24 and 26", 4))])
     kinds = sorted(p.kind for p in _by_id(out)["s1"].points)
-    assert kinds == ["action", "decided"], "the answered question may go"
+    assert kinds == ["action", "decided"], "the action comes back; the answered question may go"
+
+
+def test_rule5_a_subject_copied_with_no_points_keeps_them():
+    """Found by review: copying a subject forward bare dropped its open
+    question though nothing answered it."""
+    prev = _map(_subj(
+        "s1", "Sepsis bundle compliance", [0],
+        _pt("point", "Compliance fell to 71% in October", 2),
+        _pt("open", "Is the order set the problem?", 6),
+    ))
+    out = _reconcile(prev, [_subj("s1", "Sepsis bundle compliance", [0])])
+    kinds = sorted(p.kind for p in _by_id(out)["s1"].points)
+    assert kinds == ["open", "point"]
+
+
+def test_rule5_a_reworded_decision_replaces_the_old_one():
+    """Found by review: "Agency nurses barred from ICU" came back as "No
+    agency nurses in ICU", the old one was restored beside it, and the pair
+    pushed a third decision off the map."""
+    prev = _map(_subj(
+        "s1", "Holiday coverage", [0],
+        _pt("decided", "Per-diem pool covers Dec 24 nights", 3),
+        _pt("decided", "Agency nurses barred from ICU over holidays", 8),
+    ), up_to=20)
+    out = _reconcile(prev, [_subj(
+        "s1", "Holiday coverage", [0, 24],
+        _pt("decided", "Per-diem pool covers Dec 24 nights", 3),
+        _pt("decided", "No agency nurses in ICU during holidays", 8),
+        _pt("decided", "Overtime capped at 12 hours a week", 26),
+    )], up_to=30)
+    texts = [p.text for p in _by_id(out)["s1"].points]
+    assert texts == [
+        "Per-diem pool covers Dec 24 nights",
+        "No agency nurses in ICU during holidays",
+        "Overtime capped at 12 hours a week",
+    ]
+
+
+def test_rule5_an_overturned_decision_gives_way_to_the_new_one():
+    prev = _map(_subj("s1", "Holiday coverage", [0],
+                      _pt("decided", "Tom covers the Dec 25 night", 3, who="Tom")), up_to=20)
+    out = _reconcile(prev, [_subj("s1", "Holiday coverage", [0, 22],
+                                  _pt("decided", "Tom will not cover Dec 25; Ana will", 23, who="Ana"))],
+                     up_to=30)
+    assert [p.text for p in _by_id(out)["s1"].points] == ["Tom will not cover Dec 25; Ana will"]
+
+
+@pytest.mark.parametrize("new", [
+    "Per-diem pool covers Dec 26 nights",  # other figures: another decision
+    "Overtime capped at 12 hours a week",  # about something else
+])
+def test_rule5_a_different_new_decision_does_not_replace_a_dropped_one(new):
+    prev = _map(_subj("s1", "Holiday coverage", [0],
+                      _pt("decided", "Per-diem pool covers Dec 24 nights", 3)), up_to=20)
+    out = _reconcile(prev, [_subj("s1", "Holiday coverage", [0, 22], _pt("decided", new, 23))], up_to=30)
+    texts = sorted(p.text for p in _by_id(out)["s1"].points)
+    assert texts == sorted(["Per-diem pool covers Dec 24 nights", new])
+
+
+def test_rule5_an_action_does_not_replace_a_dropped_decision():
+    """An action about a decision carries it out; it does not overturn it."""
+    prev = _map(_subj("s1", "Holiday coverage", [0],
+                      _pt("decided", "Agency nurses barred from ICU over holidays", 3)), up_to=20)
+    out = _reconcile(prev, [_subj("s1", "Holiday coverage", [0, 22],
+                                  _pt("action", "Tell agency nurses about ICU over holidays", 23, who="Dev"))],
+                     up_to=30)
+    assert sorted(p.kind for p in _by_id(out)["s1"].points) == ["action", "decided"]
+
+
+def test_rule5_one_new_decision_stands_in_for_one_old_one_at_most():
+    prev = _map(_subj("s1", "Holiday coverage", [0],
+                      _pt("decided", "Agency nurses barred from ICU over holidays", 3),
+                      _pt("decided", "Agency nurses barred from ED over holidays", 5)), up_to=20)
+    out = _reconcile(prev, [_subj("s1", "Holiday coverage", [0, 22],
+                                  _pt("decided", "No agency nurses in ICU over holidays", 23))], up_to=30)
+    assert len(_by_id(out)["s1"].points) == 2
 
 
 def test_rule5_points_the_model_never_saw_stay_put():
@@ -648,6 +725,45 @@ def test_rule6_two_peoples_actions_are_two_actions():
     ])
     owners = sorted(p.who for p in _by_id(out)["s1"].points)
     assert owners == ["Dev", "Maria"]
+
+
+def test_rule6_a_decision_handed_on_folds_into_the_one_it_replaces():
+    """Two owners' decisions stay apart, unless the new one names the old
+    owner: then it is the same decision handed on."""
+    prev = _map(_subj("s1", "Holiday coverage", [0],
+                      _pt("decided", "Tom covers the Dec 25 night", 3, who="Tom")))
+    out = _reconcile(prev, [_subj("s1", "Holiday coverage", [0, 15],
+                                  _pt("decided", "Ana covers the Dec 25 night instead of Tom", 16, who="Ana"))])
+    assert [(p.who, p.text) for p in _by_id(out)["s1"].points] == [
+        ("Ana", "Ana covers the Dec 25 night instead of Tom")]
+
+
+def test_rule3_a_new_id_with_most_of_the_title_and_a_shared_visit_is_a_rename():
+    """Found by review: "Contract labor costs" came back as "Agency and
+    contract labor" under a new id with no points, and the TV showed both,
+    the copy as a chapter at a minute nothing was said."""
+    prev = _map(_subj("s1", "Holiday coverage", [0], _pt("decided", "Tom covers the Dec 25 night", 3)),
+                _subj("s2", "Contract labor costs", [5], _pt("decided", "No new agency contracts", 6)))
+    out = _reconcile(prev, [
+        _subj("s1", "Holiday coverage", [0]),
+        _subj("s3", "Agency and contract labor", [5]),
+        _subj("s4", "Patient transport", [14], _pt("point", "ED waits up to 3 hours", 15)),
+    ])
+    ids = _by_id(out)
+    assert set(ids) == {"s1", "s2", "s4"}
+    assert ids["s2"].title == "Agency and contract labor"
+    assert ids["s2"].visits == [5]
+    assert [p.text for p in ids["s2"].points] == ["No new agency contracts"]
+
+
+def test_rule4_a_past_copy_of_a_subject_still_on_the_map_is_dropped():
+    prev = _map(_subj("s1", "Sepsis bundle compliance", [0], _pt("point", "Compliance fell to 71%", 2)),
+                up_to=20)
+    out = _reconcile(prev, [
+        _subj("s1", "Sepsis bundle compliance", [0]),
+        _subj("s2", "Sepsis bundle", [1]),
+    ], up_to=30)
+    assert [s.title for s in out.subjects] == ["Sepsis bundle compliance"]
 
 
 def test_rule2_one_shared_generic_word_does_not_make_a_rename():
@@ -1347,3 +1463,108 @@ def test_the_now_ask_is_bounded_whatever_the_laptop_sends(client, monkeypatch):
     from app.routes import live as live_route
     assert len(seen["user"]) < live_route._MAX_NOW_WINDOW_CHARS + 1500
     assert "more" in seen["user"], "names past the attendee budget are counted, not listed"
+
+
+# ---- Round 6 ------------------------------------------------------------------
+
+@pytest.mark.parametrize("old_title,new_title", [
+    ("Ward 4B staffing", "Ward 5B staffing"),
+    ("ED nurse staffing", "OR nurse staffing"),
+    ("Pharmacy budget review", "Nursing budget review"),
+    ("Q1 budget review", "Q2 budget review"),
+])
+def test_rule2_a_reused_id_on_another_ward_unit_or_quarter_is_a_new_subject(old_title, new_title):
+    """Found by review: three-word titles sharing two words read as one
+    subject, so the old title vanished and its decision showed under the new
+    one — the overwrite rule 2 exists to stop."""
+    prev = _map(_subj("s1", old_title, [2], _pt("decided", "Add two night nurses", 8)), up_to=20)
+    out = _reconcile(prev, [_subj("s1", new_title, [24], _pt("open", "Can it borrow float pool nurses?", 25))],
+                     up_to=30)
+    titles = {s.title: s for s in out.subjects}
+    assert set(titles) == {old_title, new_title}
+    assert [p.kind for p in titles[old_title].points] == ["decided"]
+    assert titles[old_title].visits == [2]
+    assert [p.kind for p in titles[new_title].points] == ["open"]
+
+
+def test_rule2_a_title_that_only_adds_a_word_is_still_the_same_subject():
+    prev = _map(_subj("s1", "Holiday coverage", [0], _pt("decided", "Tom covers Dec 24", 3)), up_to=20)
+    out = _reconcile(prev, [_subj("s1", "Holiday coverage plan", [24])], up_to=30)
+    # One subject, renamed; its two visits with nothing between are one chapter.
+    assert [(s.id, s.title) for s in out.subjects] == [("s1", "Holiday coverage plan")]
+    assert [p.text for p in out.subjects[0].points] == ["Tom covers Dec 24"]
+
+
+def test_rule2_listed_twice_under_one_id_for_two_wards_is_two_subjects():
+    prev = _map(_subj("s1", "Ward 4B staffing", [2], _pt("decided", "Add two night nurses to Ward 4B", 8)),
+                up_to=20)
+    out = _reconcile(prev, [
+        _subj("s1", "Ward 4B staffing", [2]),
+        _subj("s1", "Ward 5B staffing", [24], _pt("open", "Can Ward 5B borrow float pool nurses?", 25)),
+    ], up_to=30)
+    assert sorted(s.title for s in out.subjects) == ["Ward 4B staffing", "Ward 5B staffing"]
+
+
+def test_the_now_line_does_not_put_talk_about_the_or_under_the_ed():
+    from app.pipeline import livemap
+
+    subjects = [{"id": "s1", "title": "ED nurse staffing"}]
+    now = livemap.reconcile_now({"subject": "s1", "title": "OR nurse staffing", "gist": "a second circulator"},
+                                subjects)
+    assert (now.subject, now.title) == ("", "OR nurse staffing")
+    same = livemap.reconcile_now({"subject": "s1", "title": "ED staffing", "gist": "night charge nurse"}, subjects)
+    assert same.subject == "s1"
+
+
+def test_rule4_a_made_up_minute_is_dropped_not_drawn_as_a_return_now():
+    prev = _map(_subj("s1", "Holiday coverage", [0]), _subj("s2", "Supply orders", [12]), up_to=20)
+    out = _reconcile(prev, [_subj("s1", "Holiday coverage", [0, 900]), _subj("s2", "Supply orders", [12])],
+                     up_to=30)
+    from app.pipeline import livemap
+
+    assert livemap.chapters(out.subjects) == [(0, "s1"), (12, "s2")]
+    # A slip of a minute past the newest marker is still now.
+    out = _reconcile(prev, [_subj("s1", "Holiday coverage", [0, 31])], up_to=30)
+    assert _by_id(out)["s1"].visits == [0, 30]
+
+
+def test_rule1_a_point_moved_by_an_undeclared_merge_shows_once():
+    prev = _map(_subj("s1", "Holiday coverage", [0], _pt("decided", "Tom covers Dec 24", 3)),
+                _subj("s2", "Christmas rota", [10], _pt("decided", "Maria covers Dec 26", 12)))
+    out = _reconcile(prev, [_subj("s1", "Holiday coverage", [0],
+                                  _pt("decided", "Tom covers Dec 24", 3),
+                                  _pt("decided", "Maria covers Dec 26", 12))])
+    everywhere = [p.text for s in out.subjects for p in s.points]
+    assert everywhere.count("Maria covers Dec 26") == 1
+    assert "s2" in _by_id(out), "the subject itself is history, and stays"
+
+
+def test_rule6_plain_points_whose_figures_differ_are_two_points():
+    prev = _map(_subj("s1", "ED flow", [0], _pt("point", "ED-to-floor waits up to 3 hours", 2)))
+    out = _reconcile(prev, [_subj("s1", "ED flow", [0],
+                                  _pt("point", "ED-to-floor waits up to 3 hours", 2),
+                                  _pt("point", "ED-to-floor waits up to 5 hours", 4))])
+    assert len(_by_id(out)["s1"].points) == 2
+
+
+def test_rule6_short_words_must_share_five_letters_to_be_one_word():
+    """"staff" and "start" share three letters: two different decisions."""
+    prev = _map(_subj("s1", "Front desk", [0], _pt("decided", "Staff the front desk Monday", 2)))
+    out = _reconcile(prev, [_subj("s1", "Front desk", [0],
+                                  _pt("decided", "Staff the front desk Monday", 2),
+                                  _pt("decided", "Start the front desk Monday", 4))])
+    assert len(_by_id(out)["s1"].points) == 2
+
+
+def test_the_map_prompt_states_the_subject_cap_the_answer_budget_is_sized_for():
+    from app.pipeline import livemap
+
+    assert f"At most {livemap.MAX_SUBJECTS} subjects" in livemap.MAP_SYSTEM_PROMPT
+
+
+def test_rule3_a_new_id_for_another_ward_in_the_same_minute_is_not_a_rename():
+    """Two wards taken together share a minute and most title words; a rename
+    still needs the same ward."""
+    prev = _map(_subj("s1", "Ward 4B staffing", [2], _pt("decided", "Add two night nurses to Ward 4B", 8)))
+    out = _reconcile(prev, [_subj("s2", "Ward 5B staffing", [2], _pt("open", "Can Ward 5B borrow float nurses?", 3))])
+    assert sorted(s.title for s in out.subjects) == ["Ward 4B staffing", "Ward 5B staffing"]

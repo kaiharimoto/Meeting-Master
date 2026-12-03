@@ -528,26 +528,32 @@ function drawMap(map, held = null) {
   const holdsTop = (i) => unitPts[i].some((p) => KEEP[p.k] >= TOP);
   /**
    * When points of a tier did not all fit back: fold the bare titles at the
-   * top of the screen (a bare title is worth less than a decision, an action
-   * or a question, and the fold line still names the last of them) and try
-   * that tier again. If that brings nothing back, the titles stay. True if
+   * top of the screen ONE AT A TIME (a bare title is worth less than a
+   * decision, an action or a question, and the fold line still names the last
+   * of them), trying that tier again after each. Titles folded after the last
+   * one that brought something back come back: they bought nothing. True if
    * something of the tier is still out.
+   *
+   * One at a time because the run of bare titles can reach the very chapter
+   * whose decision is out (it shows nothing, so it is bare): folding the whole
+   * run hid the decision it was meant to bring back, the fold was undone,
+   * and a 90-minute map kept four empty titles over one decision of four.
    */
   const foldBareFor = (tier) => {
-    const from = folded;
-    let to = folded;
-    while (to < cur && ptsFor(to).length === 0) to += 1;
-    if (to === from || !attempt(() => (folded = to), () => (folded = from))) return true;
-    const before = hidden.size;
-    giveBack(hiddenOf(tier));
-    if (hidden.size === before) {
-      folded = from;
+    let kept = folded;
+    while (folded < cur && ptsFor(folded).length === 0 && hiddenOf(tier).length > 0) {
+      folded += 1;
+      draw();
+      const before = hidden.size;
+      giveBack(hiddenOf(tier));
+      if (hidden.size < before) kept = folded;
+    }
+    if (folded !== kept) {
+      folded = kept;
       draw();
     }
-    // Counted after the revert: the fold can take in the very chapter whose
-    // decision is out (it shows nothing, so it is bare), and with it folded
-    // nothing of the tier looked missing — then the fold was undone and that
-    // chapter's actions came back without its decision.
+    // Counted after the revert, so a decision in a chapter the fold took in
+    // and gave back again is still counted as out.
     return hiddenOf(tier).length > 0;
   };
   const restore = () => {

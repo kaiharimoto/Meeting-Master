@@ -400,7 +400,9 @@ may reach the TV, because history is history. `livemap.reconcile_map` checks
 every answer against the previous map before it leaves, deterministically:
 
 1. Every previous subject survives. One the model left out comes back as it
-   was; one the model names as merged into another is folded into that one.
+   was, less any point the model moved into another subject (a merge it did
+   not declare); one the model names as merged into another is folded into
+   that one.
 2. **A previous id reused for something unrelated is a new subject** (titles
    sharing no more than half of the shorter one's words — "Coverage review"
    and "Pharmacy review" are two subjects — and no shared visit), with a fresh
@@ -409,21 +411,31 @@ every answer against the previous map before it leaves, deterministically:
    and the map stops growing while looking as if it works.
 3. A subject whose title matches another's word for word is that subject,
    whatever id the model gave it. So is a newly-titled subject that shares a
-   visit **and** a point with a previous subject the answer otherwise left
-   out: the model renamed it and handed it a new id too, and without this the
-   TV showed its decisions twice.
+   visit with a previous subject the answer otherwise left out, **and** either
+   a point or most of its title ("Contract labor costs" → "Agency and contract
+   labor"): the model renamed it and handed it a new id too, and without this
+   the TV showed it twice, the copy as a chapter at a minute nothing was said.
 4. Visits never un-happen, and a new visit earlier than the previous rebuild's
    mark (less a little overlap) is dropped: the model had no new speech from
-   then.
+   then. Nor can one be later than the newest minute marker: a made-up minute
+   is dropped, not drawn as a return happening now. A new subject left with nothing after the mark lands at the mark —
+   small models get minutes wrong — unless its title is mostly an old
+   subject's: then it is a copy, and is dropped.
 5. Decisions and actions are sticky: one the model dropped comes back, within
-   rule 6's three points per subject. A subject with more than three keeps
-   the newest three — as when two subjects merge and their decisions add up —
-   and the oldest goes. An open question or a plain point may go, answered or
-   superseded.
+   rule 6's three points per subject — unless the model put a new one of the
+   same kind in that subject about the same thing (the same figures, more than
+   half the words): that is the old one reworded ("Agency nurses barred from
+   ICU" → "No agency nurses in ICU") or overturned ("Tom will not cover Dec
+   25; Ana will"), and the new one stands, one for one. A subject with more
+   than three keeps the newest three — as when two subjects merge and their
+   decisions add up — and the oldest goes. An open question or a plain point
+   may go, answered or superseded; a subject copied forward with no points at
+   all keeps the ones it had, because nothing answered them.
 6. Reworded duplicates collapse to one, the more important kind winning — but
    never two whose numbers differ ("Dec 24" and "Dec 26" are two decisions),
    nor one that says "not" and one that does not, nor two owners' decisions
-   or actions. Decisions, actions and open questions are held to more than
+   or actions (unless one names the other's owner: "Ana covers the Dec 25
+   night instead of Tom" is Tom's decision handed on). Decisions, actions and open questions are held to more than
    "mostly the same words": two that each have a significant word the other
    lacks are two ("on weekdays" / "on weekends", "Tom covers" / "Maria
    covers"), and they are one only when one says everything the other does

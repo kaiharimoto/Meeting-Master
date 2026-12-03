@@ -140,7 +140,11 @@ MAP_SYSTEM_PROMPT = (
     "minute each time it came BACK to it after other subjects. Take minutes "
     "from the [mm] markers.\n"
     "- A new subject gets a new id: the next unused s-number. Never give a new "
-    "subject an id that is already on the map.\n\n"
+    "subject an id that is already on the map.\n"
+    # The answer budget is sized for this many (full_map_answer): a map at
+    # the cap that grew past it was cut off at every rebuild.
+    f"- At most {MAX_SUBJECTS} subjects. If there would be more, leave out the "
+    "oldest ones with nothing decided.\n\n"
     "Points, at most 3 per subject, the ones someone walking in would most "
     "need:\n"
     "- decided: something the meeting agreed.\n"
@@ -321,13 +325,22 @@ def _clean_id(value) -> str:
     return _ID_RE.sub("", str(value).strip().casefold())[:_ID_CHARS]
 
 
-def _minute(value, hi: int):
-    """A minute of the meeting, clamped to [0, hi], or None if not a number."""
+# A visit this far past the newest minute marker is not a rounding slip but
+# a number the model made up: clamped to "now" it drew a chapter — a "back
+# to" mark on the current line — that nobody spoke.
+_FUTURE_SLACK_MIN = 1
+
+
+def _minute(value, hi: int, *, drop_future: bool = False):
+    """A minute of the meeting, clamped to [0, hi], or None if not a number
+    (or, with ``drop_future``, if it is past ``hi`` by more than a slip)."""
     if isinstance(value, bool):
         return None
     try:
         m = int(round(float(value)))
     except (TypeError, ValueError, OverflowError):
+        return None
+    if drop_future and m > hi + _FUTURE_SLACK_MIN:
         return None
     return max(0, min(hi, m))
 
@@ -353,16 +366,38 @@ def _words(text: str) -> set[str]:
     return out
 
 
-def _same_title(a: str, b: str) -> bool:
+def _labels(text: str) -> set[str]:
+    """What tells two wards, units or quarters apart: words with a digit in
+    them ("4B", "Q1") and two-letter capitals ("ED", "OR")."""
+    out = set()
+    for token in _WORD_RE.findall(text):
+        if any(ch.isdigit() for ch in token) or (len(token) == 2 and token.isupper()):
+            out.add(token.casefold())
+    return out
+
+
+def _same_title(a: str, b: str, *, strict: bool = False) -> bool:
     """Do two titles name the same subject? They must share MORE than half of
     the shorter title's significant words. One shared word is not enough:
     "Coverage review" and "Pharmacy review" share "review" and are two
     subjects, and calling them one would let a reused id carry a new subject
-    over an old one (rule 2). A genuine rename usually keeps the subject's
-    visits as well, and a shared visit is the other way a reused id keeps its
-    subject."""
+    over an old one (rule 2). Nor is any amount when both name a ward, a unit
+    or a quarter and not the same one: "Ward 4B staffing" and "Ward 5B
+    staffing", "ED nurse staffing" and "OR nurse staffing".
+
+    ``strict`` is for a title that is the only sign: a reused id with no
+    shared visit, or a Now line. Then each having a word the other lacks
+    makes them two ("Pharmacy budget review" / "Nursing budget review"); one
+    that only adds to the other ("Holiday coverage plan") is still the same. A
+    genuine rename usually keeps the subject's visits as well, and a shared
+    visit is the other way a reused id keeps its subject."""
     wa, wb = _words(a), _words(b)
     if not wa or not wb:
+        return False
+    la, lb = _labels(a), _labels(b)
+    if la and lb and la != lb:
+        return False
+    if strict and _unmatched(wa, wb) and _unmatched(wb, wa):
         return False
     return len(wa & wb) * 2 > min(len(wa), len(wb))
 
@@ -489,7 +524,7 @@ def _coerce_proposals(parsed, hi: int) -> list[dict]:
         if not isinstance(item, dict):
             continue
         visits = sorted(
-            {m for m in (_minute(v, hi) for v in _as_list(item.get("visits"))) if m is not None}
+            {m for m in (_minute(v, hi, drop_future=True) for v in _as_list(item.get("visits"))) if m is not None}
         )
         default_at = visits[-1] if visits else hi
         points = [
@@ -573,23 +608,32 @@ def reconcile_map(
     plainly could:
 
     1. Every previous subject survives. One the model left out comes back as
-       it was; one the model named in another subject's ``merged`` is folded
-       into that subject.
+       it was, less any point the model moved into another subject; one the
+       model named in another subject's ``merged`` is folded into that
+       subject.
     2. A previous id reused for something unrelated (titles sharing no more
        than half of the shorter one's words, and no shared visit) is a NEW
        subject and gets a fresh id. Small models reach for ``s1`` every time.
     3. A subject whose title matches another's word for word is that subject,
        whatever id the model gave it. So is a newly-titled one that shares a
-       visit and a point with a previous subject the answer otherwise left
-       out: the model renamed it and gave it a new id as well.
+       visit with a previous subject the answer otherwise left out, and a
+       point or most of its title as well: the model renamed it and gave it a
+       new id too.
     4. Visits never un-happen, and new ones cannot be in the past: a new visit
        earlier than the previous rebuild's mark (less a little overlap) is
-       dropped, because the model had no new speech from then.
-    5. Decisions and actions are sticky: one the model dropped comes back. An
-       open question or a plain point may go — answered or superseded.
+       dropped, because the model had no new speech from then. A new subject
+       with nothing after that mark lands at the mark, unless its title is
+       mostly an old subject's: then it is a copy, not news, and is dropped.
+    5. Decisions and actions are sticky: one the model dropped comes back,
+       unless the model put a new one of the same kind in that subject about
+       the same thing (the same figures, most of the words): that is the old
+       one reworded or overturned, and the new one stands. An open question
+       or a plain point may go — answered or superseded — but a subject the
+       model copied forward with no points at all keeps the ones it had.
     6. Reworded duplicates collapse to one, the more important kind winning
        — never two whose numbers differ, nor one with "not" and one without,
-       nor two owners' decisions or actions. Two decisions, actions or open
+       nor two owners' decisions or actions (unless one names the other's
+       owner: then it was handed on). Two decisions, actions or open
        questions that each have a word the other lacks are two ("weekdays" /
        "weekends", "Tom covers" / "Maria covers"); one that only adds detail
        to the other is the same, and keeps the detail. A subject keeps at most
@@ -644,16 +688,28 @@ def reconcile_map(
         elif (
             old is not None
             and pid not in result
-            and (not title or _same_title(old.title, title) or set(old.visits) & set(p["visits"]))
+            and (not title or _same_title(old.title, title, strict=True) or set(old.visits) & set(p["visits"]))
         ):
             sid = pid  # the same subject, perhaps better named
-        elif pid in result and title and _same_title(result[pid]["title"], title):
+        elif pid in result and title and _same_title(result[pid]["title"], title, strict=True):
             sid = pid  # listed twice; the two halves are combined below
         elif (renamed := _renamed_from(p, prev, left_out, result)) is not None:
             sid = renamed  # rule 3, second half
         else:
             if not title:
                 continue  # a new subject with no title cannot be drawn
+            if (
+                since and p["visits"] and all(v < floor for v in p["visits"])
+                and not any(pt.at >= floor for pt in p["points"])
+                and any(_same_title(o.title, title) for o in prev.values())
+            ):
+                # Rule 4, second half: nothing in it is from the new speech
+                # and its title is mostly an old subject's, so it is a copy
+                # of something already on the map. (One that matches nothing
+                # may be new speech with the minute wrong: it lands at the
+                # mark below.)
+                report.setdefault("past", []).append(title)
+                continue
             if pid and pid not in used:
                 sid = pid
                 used.add(sid)
@@ -688,6 +744,10 @@ def reconcile_map(
             folded[gone] = into
     absorbed = list(folded)
     restored = []
+    # What the model put on the map, by subject: a restored subject's point
+    # that the model moved into another subject (a merge it did not declare)
+    # stays where the model put it, rather than showing twice.
+    given = [(sid, pt) for sid, e in result.items() for pt in e["points"]]
     for sid, old in prev.items():
         if sid in result or sid in folded:
             continue
@@ -695,9 +755,16 @@ def reconcile_map(
             "title": old.title,
             "visits": set(old.visits),
             "points": [],
-            "pinned": list(old.points),
+            "pinned": [
+                pt for pt in old.points
+                if not any(
+                    _same_point(pt.text, g.text, exacting=pt.kind in _EXACTING or g.kind in _EXACTING)
+                    for other, g in given if other != sid
+                )
+            ],
         }
         restored.append(sid)
+    restored_ids = set(restored)
 
     subjects: list[MapSubject] = []
     for sid, entry in result.items():
@@ -709,11 +776,19 @@ def reconcile_map(
         if not visits:
             ats = [pt.at for pt in entry["points"] if pt.at >= floor]
             visits = [min(ats) if ats else max(floor, min(since, up_to))]
-        # Rule 5: the sticky points of what the model saw, after its own.
-        sticky = [
-            pt for pt in (old.points if old is not None and sid in shown else [])
-            if pt.kind in _STICKY
-        ]
+        # A restored subject already holds what it keeps (rule 1).
+        seen = old is not None and sid in shown and sid not in restored_ids
+        if seen and not entry["points"] and not entry["pinned"]:
+            # Rule 5, last half: copied forward with no points at all is a
+            # model that skipped them, not one that answered every question.
+            entry["pinned"] = list(old.points)
+        # Rule 5: the sticky points of what the model saw, after its own,
+        # less any the model reworded or overturned.
+        sticky = _superseded_out(
+            [pt for pt in (old.points if seen else []) if pt.kind in _STICKY],
+            entry["points"],
+            old.points if seen else [],
+        )
         points = _dedupe_points(entry["points"] + entry["pinned"] + sticky)
         subjects.append(MapSubject(id=sid, title=title, visits=visits, points=points))
 
@@ -757,25 +832,71 @@ def _by_exact_title(title: str, prev: dict, result: dict):
 
 def _renamed_from(p: dict, prev: dict, left_out: list[str], result: dict):
     """The previous subject a newly-titled proposal is, renamed: one the
-    answer otherwise left out, that it shares a visit AND a point with.
+    answer otherwise left out, that it shares a visit with AND either a point
+    or most of its title.
 
     A small model asked to "improve a title" sometimes hands the subject a new
     id as well ("Holiday coverage" s1 coming back as "Christmas staffing plan"
-    s3, same minute, same decision). Without this, rule 1 restores s1 beside
-    s3 and the TV shows the decision twice. Either alone is weak — two
-    subjects can start in the same minute, and two can share a figure — so it
-    takes both."""
+    s3, same minute, same decision; "Contract labor costs" coming back as
+    "Agency and contract labor" with no points at all). Without this, rule 1
+    restores the old subject beside the new one, and the TV shows it twice.
+    A shared minute alone is weak — two subjects can start in the same
+    minute — so it takes a second sign."""
     visits = set(p["visits"])
     for sid in left_out:
         old = prev[sid]
         if sid in result or not visits & set(old.visits):
             continue
+        if _same_title(old.title, p["title"]):
+            return sid
         for pt in p["points"]:
             for op in old.points:
                 exacting = pt.kind in _EXACTING or op.kind in _EXACTING
                 if _same_point(pt.text, op.text, exacting=exacting):
                     return sid
     return None
+
+
+def _about_same(a: str, b: str) -> bool:
+    """Is ``b`` the model's new word on what ``a`` recorded: the same decision
+    reworded, or overturned? The same figures, and more than half of the
+    shorter's significant words in common. "Not" is not counted either way,
+    because it is the whole of an overturn ("Tom covers the Dec 25 night" →
+    "Tom will not cover Dec 25; Ana will")."""
+    wa, wb = _words(a), _words(b)
+    if not wa or not wb or _numbers(wa) != _numbers(wb):
+        return False
+    shared = min(len(wa - _unmatched(wa, wb)), len(wb - _unmatched(wb, wa)))
+    return shared * 2 > min(len(wa), len(wb))
+
+
+def _superseded_out(sticky: list[MapPoint], given: list[MapPoint], old_points: list[MapPoint]) -> list[MapPoint]:
+    """Rule 5's exception: the sticky points that still come back.
+
+    A sticky point the model left out is dropped when the model put, in the
+    same subject, a NEW point of the same kind (one that is none of the old
+    points reworded) about the same thing. Otherwise a decision restated in
+    other words showed twice, an overturned one stood beside the decision
+    that replaced it, and either pushed a third decision off the map. Each
+    new point stands in for one old point at most."""
+    def restated(pt: MapPoint, others: list[MapPoint]) -> bool:
+        return any(
+            _same_point(pt.text, o.text, exacting=pt.kind in _EXACTING or o.kind in _EXACTING)
+            for o in others
+        )
+
+    new = [g for g in given if g.kind in _STICKY and not restated(g, old_points)]
+    keep = []
+    for pt in sticky:
+        if restated(pt, given):
+            keep.append(pt)  # the model kept it; rule 6 folds the two
+            continue
+        match = next((g for g in new if g.kind == pt.kind and _about_same(pt.text, g.text)), None)
+        if match is None:
+            keep.append(pt)
+        else:
+            new.remove(match)
+    return keep
 
 
 def _resolve_link(raw: str, own: str, alias: dict, final_ids: set, by_title: dict) -> str:
@@ -798,6 +919,10 @@ def _dedupe_points(points: list[MapPoint]) -> list[MapPoint]:
             if (
                 pt.kind in owned and k.kind in owned and pt.who and k.who
                 and pt.who.casefold() != k.who.casefold()
+                # ...unless one names the other's owner: "Ana covers the Dec
+                # 25 night instead of Tom" is Tom's decision handed on.
+                and not _words(k.who) & _words(pt.text)
+                and not _words(pt.who) & _words(k.text)
             ):
                 continue  # Dev's action and Maria's action are two actions
             exacting = pt.kind in _EXACTING or k.kind in _EXACTING
@@ -1034,7 +1159,7 @@ def reconcile_now(parsed, subjects: list[dict]) -> NowLine:
     exact = next((k for k, t in known.items() if words and _words(t) == words), None)
     if exact is not None:
         return NowLine(subject=exact, title=known[exact], gist=gist)
-    if sid in known and (not title or _same_title(known[sid], title)):
+    if sid in known and (not title or _same_title(known[sid], title, strict=True)):
         return NowLine(subject=sid, title=known[sid], gist=gist)
     # An unknown id, or a known one reused for an unrelated title (the same
     # small-model habit reconcile_map guards against): not on the map yet.

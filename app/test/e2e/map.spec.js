@@ -1179,3 +1179,45 @@ test('a meeting that ended with no map says why, not to turn on Live transcript'
   }));
   await expect(page.locator('#map-empty')).toHaveText('The meeting ended before a map could be built (home server not reachable).');
 });
+
+// ---- Round 6 ------------------------------------------------------------------
+
+test('empty titles fold one at a time to bring a decision back, never the whole run at once', async ({ page }) => {
+  // Found by review: a 90-minute meeting that ends with the chair recapping
+  // each subject. At the largest Text size the run of title-only chapters
+  // under the fold reached the chapter whose decision was out; folding the
+  // whole run hid that decision too, so the fold was undone, and the room saw
+  // four empty titles over one decision of four.
+  const S = (id, title, visits, ...points) => ({ id, title, visits, points });
+  const P = (kind, text, at, x = {}) => ({ kind, text, at, short: '', who: '', link: '', ...x });
+  const recap = { upTo: 90, subjects: [
+    S('s1', 'Holiday coverage', [0, 80], P('decided', 'Per-diem pool covers Dec 24 nights', 9, { short: 'Per-diem: Dec 24' }), P('action', 'Post the holiday grid by Friday', 12, { who: 'Kim', short: 'Grid by Friday' })),
+    S('s2', 'Vacation approvals', [15, 82], P('decided', 'Deputies approve when the manager is out', 20, { short: 'Deputies approve' })),
+    S('s3', 'Agency spend', [28, 84], P('point', 'Agency spend 12% over budget', 30, { short: '12% over' }), P('decided', 'No new agency contracts this quarter', 36, { short: 'No new contracts' })),
+    S('s4', 'Patient transport', [42, 86], P('decided', 'Hire two night porters', 50, { short: 'Two night porters' }), P('action', 'Track ED-to-floor times weekly', 52, { who: 'Priya', short: 'Track waits' })),
+    S('s5', 'Sepsis bundle compliance', [58], P('point', 'Compliance fell to 71% in October', 60, { short: '71% in Oct' }), P('open', 'Is the order set the problem?', 66, { short: 'Order set?' })),
+    S('s6', 'Next steps', [72, 88], P('point', 'Next meeting December 10', 74, { short: 'Next: Dec 10' })),
+  ] };
+  await page.addInitScript(() => localStorage.setItem('meetingmaster.textscale.v1', '1.25'));
+  await page.clock.install({ time: NINE + 92 * 60000 });
+  await boot(page, state({
+    map: recap,
+    now: { subject: 's6', title: 'Next steps', gist: 'Owners and dates for each item', atMin: 89 },
+  }));
+  const seen = await page.evaluate(() => {
+    const inner = document.getElementById('map-inner');
+    const shown = [...document.querySelectorAll('.ch:not(.old)')];
+    const firstShown = shown.find((li) => !li.classList.contains('cur'));
+    return {
+      fits: inner.offsetHeight <= document.getElementById('map-body').clientHeight,
+      decided: inner.querySelectorAll('.pt > .mk-d').length,
+      unshown: (document.querySelector('.unshown > span[aria-hidden="true"]') || {}).textContent || '',
+      topIsBare: !!firstShown && !firstShown.querySelector('.pt'),
+    };
+  });
+  expect(seen.fits).toBe(true);
+  expect(seen.decided).toBeGreaterThanOrEqual(3);
+  // While a decision is out, the line under the fold is not an empty title:
+  // that title is worth less than the decision, so it folds first.
+  if (/decided/.test(seen.unshown)) expect(seen.topIsBare).toBe(false);
+});

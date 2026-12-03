@@ -554,7 +554,35 @@ test('failures are named by kind, never by their raw text', () => {
   );
   assert.equal(kind(new Error('The home server did not respond in time while asking for the meeting map.')), 'the home server was too slow');
   assert.equal(kind(new Error('HOME_SERVER_URL is not set.')), 'the home server is not set up in Settings');
-  assert.equal(kind(new Error('Google Drive answered 403')), 'Google Drive relay');
+  assert.equal(kind(new Error('Google Drive answered 403')), 'Google Drive refused the request — see the log');
+  // Through Google Drive the room is told which of these it is: found by
+  // review, every one of them used to read "(Google Drive relay)".
+  const relayed = (cause, extra = {}) => Object.assign(
+    new Error(`Google Drive relay failed while asking for the meeting map: ${cause.message}`),
+    { cause, via: 'drive' }, extra
+  );
+  assert.equal(
+    kind(Object.assign(new Error('The home server did not collect the request from Google Drive in time — it may be asleep or off. (while asking for the meeting map, through Google Drive)'), { relay: 'uncollected' })),
+    'the home PC has not picked it up from Google Drive — it may be asleep or off'
+  );
+  assert.equal(
+    kind(Object.assign(new Error('The home server took the request from Google Drive but did not answer in time. (while asking for the meeting map, through Google Drive)'), { relay: 'unanswered' })),
+    'the home server was too slow'
+  );
+  const signedOut = Object.assign(new Error('Google signed this laptop out of Drive (Token has been expired or revoked.).'), { name: 'DriveAuthError' });
+  assert.equal(kind(relayed(signedOut)), 'Google signed this laptop out of Drive — connect it again in Settings');
+  assert.equal(
+    kind(new Error('Settings say to reach the home server through Google Drive, but this laptop is not connected to Google Drive. Connect it in Settings, or switch back to Automatic.')),
+    'this laptop is not connected to Google Drive — connect it in Settings'
+  );
+  assert.equal(
+    kind(relayed(Object.assign(new Error('Google Drive did not answer (getaddrinfo ENOTFOUND www.googleapis.com).'), { name: 'DriveError' }))),
+    'Google Drive could not be reached from this network'
+  );
+  assert.equal(
+    kind(relayed(Object.assign(new Error('the home server restarted while handling this'), { name: 'RelayError', relayStatus: 503 }))),
+    'the home server failed — see its log'
+  );
   const timeout = new Error('timed out');
   timeout.name = 'TimeoutError';
   assert.equal(kind(timeout), 'the home server was too slow');

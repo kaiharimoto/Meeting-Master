@@ -307,7 +307,9 @@ test("a relay failure on an ordinary call is an error, never the route's 503", a
     server: () => ({ status: 503, relay: true, body: { detail: 'The home server restarted while handling this. Try again.' } }),
   });
   await assert.rejects(homeClient.getLiveConfig(), (err) =>
-    err.status === undefined && /Google Drive relay failed while .*restarted while handling this/.test(err.message));
+    err.status === undefined && /Google Drive relay failed while .*restarted while handling this/.test(err.message) &&
+    // The cause rides along, so the meeting map can name it for the room.
+    err.via === 'drive' && err.cause && err.cause.name === 'RelayError');
 });
 
 test('a recording nobody collects within a week is taken back and the meeting says so', async () => {
