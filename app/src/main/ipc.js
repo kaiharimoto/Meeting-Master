@@ -7,6 +7,7 @@ const { app, ipcMain, dialog, shell, Notification } = require('electron');
 const { CHANNELS } = require('../shared/schema');
 const config = require('./config');
 const homeClient = require('./homeClient');
+const uploads = require('./uploads');
 const pdf = require('./pdf');
 const emailer = require('./emailer');
 const sseClient = require('./sseClient');
@@ -110,6 +111,7 @@ function registerIpcHandlers(getMainWindow, hooks = {}) {
       state: 'uploading',
       message: 'Uploading the recording to the home server… (large files take a while)',
     });
+    const done = uploads.begin(); // main.js asks before closing on it
     try {
       let lastPct = -1;
       const jobId = await homeClient.uploadMeeting(meeting, wavFilePath, {
@@ -137,6 +139,8 @@ function registerIpcHandlers(getMainWindow, hooks = {}) {
     } catch (err) {
       sendProgress({ jobId: null, state: 'failed', message: err.message });
       throw err;
+    } finally {
+      done();
     }
   });
 

@@ -150,6 +150,8 @@ test('a failed job says which way on: Retry AI with a transcript, upload again w
   assert.match(withTranscript.body, /transcript is safe.*Retry AI/);
   const lost = noteFor({ state: 'failed', handover: true, lost: true, error: 'The home PC collected the recording, but…' });
   assert.equal(lost.title, 'The home PC took the recording, but its answer went missing');
+  assert.match(lost.body, /under Jobs.*press Upload again\.$/, 'what to do, whole');
+  assert.ok(lost.body.length <= 180);
   const refused = noteFor({ state: 'failed', handover: true, error: 'Set aside.' });
   assert.equal(refused.title, 'The recording did not reach the home PC');
 });

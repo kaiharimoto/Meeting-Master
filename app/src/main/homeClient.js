@@ -364,7 +364,7 @@ async function followDriveJob(jobId) {
       id: jobId,
       state: 'drive_waiting',
       relayNote: state === 'claimed' || state === 'gone'
-        ? 'The home PC has collected the recording from Google Drive and is taking it in.'
+        ? await takenNote(relay)
         : await waitingNote(relay),
     };
   }
@@ -434,25 +434,48 @@ function agoText(ms) {
   return `${Math.round(hours / 24)} days ago`;
 }
 
-/** "…it last checked Drive 2 min ago." — the difference between waiting and
- *  waiting for nothing. */
-async function waitingNote(relay) {
+async function lastBeat(relay) {
   if (!heartbeatCache || Date.now() - heartbeatCache.at > 60000) {
     heartbeatCache = { at: Date.now(), value: await relay.heartbeat().catch(() => null) };
   }
-  const beat = heartbeatCache.value;
+  return heartbeatCache.value;
+}
+
+/** "Tue 3:05 PM" within the week; past it, the date too ("Nov 24, 3:05 PM"),
+ *  since a weekday a week back names the wrong day. */
+function beatTime(at) {
+  const old = Date.now() - at > 6 * 24 * 60 * 60 * 1000;
+  return new Date(at).toLocaleString([], old
+    ? { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }
+    : { weekday: 'short', hour: 'numeric', minute: '2-digit' });
+}
+
+/** Collected: taking it in, unless the home PC has since gone quiet. Found by
+ *  review: a home PC that claimed a recording and then slept or restarted
+ *  left the meeting saying "taking it in" for good. */
+async function takenNote(relay) {
+  const beat = await lastBeat(relay);
+  if (beat && beat.at && Date.now() - Number(beat.at) > HEARTBEAT_STALE_MS) {
+    return `The home PC collected the recording from Google Drive, but has not checked Drive since ${beatTime(Number(beat.at))} ` +
+      '— it may be asleep or off. When it is back, it carries on or says what went wrong.';
+  }
+  return 'The home PC has collected the recording from Google Drive and is taking it in.';
+}
+
+/** "…it last checked Drive 2 min ago." — the difference between waiting and
+ *  waiting for nothing. */
+async function waitingNote(relay) {
+  const beat = await lastBeat(relay);
   const lead = 'The recording is in Google Drive, waiting for the home PC to collect it';
   if (!beat || !beat.at) {
-    return `${lead}. The home PC has never checked Drive: connect Google Drive on its dashboard too, ` +
+    return `${lead}. The home PC has never checked Drive: connect Google Drive on its dashboard (Overview) too, ` +
       'with the same client file and Google account as this laptop.';
   }
   const ago = Date.now() - Number(beat.at);
   if (ago > HEARTBEAT_STALE_MS) {
-    const when = new Date(Number(beat.at)).toLocaleString([], {
-      weekday: 'short', hour: 'numeric', minute: '2-digit',
-    });
+    const when = beatTime(Number(beat.at));
     return `${lead}. It last checked Drive ${when} — it may be asleep or off, or signed out of Drive ` +
-      '(its dashboard says). The recording waits safely.';
+      '(the Google Drive relay card on its dashboard says). The recording waits safely.';
   }
   return `${lead} (it checks every half minute).`;
 }
@@ -484,7 +507,7 @@ async function health() {
     const beat = await requireRelay().heartbeat();
     if (!beat || !beat.at) {
       throw new Error(
-        'The home server has never checked Google Drive — connect Drive on its dashboard, with the same ' +
+        'The home server has never checked Google Drive — connect Drive on its dashboard (Overview), with the same ' +
           'client file and Google account as this laptop.'
       );
     }
@@ -492,7 +515,7 @@ async function health() {
     if (ago > HEARTBEAT_STALE_MS) {
       throw new Error(
         `The home server last checked Google Drive ${agoText(ago)} — it may be asleep or off, ` +
-          'or signed out of Drive (its dashboard says).'
+          'or signed out of Drive (the Google Drive relay card on its dashboard says).'
       );
     }
     return { ok: true, configured: true, version: beat.version || null, via: 'drive', checkedAt: beat.at };

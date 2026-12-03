@@ -52,7 +52,7 @@ async function route() {
     if (!driveReady()) {
       throw new Error(
         'Settings say to reach the home server through Google Drive, but this laptop is not ' +
-          'connected to Google Drive. Connect it in Settings, or switch back to Automatic.'
+          'connected to Google Drive. Connect it in Settings, or set Reach the home server back to Automatically.'
       );
     }
     return 'drive';

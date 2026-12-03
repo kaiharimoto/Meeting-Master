@@ -98,19 +98,46 @@ test('until the home PC collects it, the job says it is waiting, and why', async
   let job = await homeClient.getJob(id);
   assert.equal(job.state, 'drive_waiting');
   assert.equal(job.id, id);
-  assert.match(job.relayNote, /never checked Drive: connect Google Drive on its dashboard too, with the same client file and Google account/);
+  assert.match(job.relayNote, /never checked Drive: connect Google Drive on its dashboard \(Overview\) too, with the same client file and Google account/);
 
   fake.heartbeat(Date.now() - 20 * 60 * 1000);
   homeClient.__test.recentChecks.clear();
   homeClient.__test.resetHeartbeat();
   job = await homeClient.getJob(id);
-  assert.match(job.relayNote, /may be asleep or off, or signed out of Drive \(its dashboard says\)\. The recording waits safely/);
+  assert.match(job.relayNote, /may be asleep or off, or signed out of Drive \(the Google Drive relay card on its dashboard says\)\. The recording waits safely/);
 
   fake.heartbeat(Date.now());
   homeClient.__test.recentChecks.clear();
   homeClient.__test.resetHeartbeat();
   job = await homeClient.getJob(id);
   assert.match(job.relayNote, /checks every half minute/);
+});
+
+test('a collected recording says when the home PC has gone quiet since, with a date past a week', async () => {
+  // Found by review: a home PC that claimed it and then slept or restarted
+  // left the meeting saying "taking it in" for good.
+  const { fake, homeClient, dir } = load();
+  const id = await homeClient.uploadMeeting({ details: {} }, wav(dir));
+  fake.byKind('req')[0].appProperties.claimed = 'boot-x';
+  fake.heartbeat(Date.now());
+  homeClient.__test.recentChecks.clear();
+  homeClient.__test.resetHeartbeat();
+  let job = await homeClient.getJob(id);
+  assert.match(job.relayNote, /has collected the recording from Google Drive and is taking it in/);
+
+  fake.heartbeat(Date.now() - 20 * 60 * 1000);
+  homeClient.__test.recentChecks.clear();
+  homeClient.__test.resetHeartbeat();
+  job = await homeClient.getJob(id);
+  assert.match(job.relayNote, /collected the recording from Google Drive, but has not checked Drive since .* it may be asleep or off/);
+
+  const eightDays = Date.now() - 8 * 24 * 60 * 60 * 1000;
+  fake.heartbeat(eightDays);
+  homeClient.__test.recentChecks.clear();
+  homeClient.__test.resetHeartbeat();
+  job = await homeClient.getJob(id);
+  const month = new Date(eightDays).toLocaleString([], { month: 'short' });
+  assert.ok(job.relayNote.includes(month), `the date, not only a weekday: ${job.relayNote}`);
 });
 
 test('checks through Drive are spaced out: a repeat within seconds is the last answer', async () => {

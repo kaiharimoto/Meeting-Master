@@ -128,6 +128,8 @@ function computeStage() {
   // recording, so a failure would otherwise read as a fresh meeting, with
   // the card saying what happened folded away inside Generate.
   if (job.id && job.state === 'failed' && !s.transcript) return 'failed';
+  // An upload that never got there (generate.js): same reason, same stage.
+  if (ctx.uploadFailed && ctx.uploadFailed.meetingId === s.meetingId) return 'failed';
   if (s.recording && s.recording.filePath) return 'captured';
   return 'setup';
 }
@@ -141,8 +143,13 @@ function nextStep(stage) {
     case 'captured':
       return ["Recording attached — generate the transcript when you're ready.", 'pick-audio-btn'];
     case 'failed':
+      if (!(s.job && s.job.id)) return ['The recording was not sent — what to do is under Generate.', null];
       return ['The home PC could not finish this recording — what to do is under Generate.', null];
     case 'processing':
+      if (ctx.driveSignedOut && s.job && String(s.job.id).startsWith('drive:')) {
+        // Nobody can tell from here what the home PC is doing.
+        return ['This laptop is signed out of Google Drive, so it cannot follow this meeting — connect it again in Settings.', null];
+      }
       if (s.job && s.job.state === 'drive_waiting') {
         // Not working on it yet: it may be asleep until tonight.
         return ['The recording is in Google Drive, waiting for the home PC to collect it.', null];

@@ -276,7 +276,7 @@ test('an upload that keeps breaking off gives up and says how much got there; a 
   await assert.rejects(
     drive(fake, { fetch: broken, chunk: 256 * 1024, sleep: async (ms) => waits.push(ms) })
       .upload(file, 'b', { notation: 'blob', rid: 'x' }, 'audio/wav'),
-    /kept breaking off \(fetch failed\), so it stopped\. Nothing reached the home PC; press Generate transcript/
+    /kept breaking off \(fetch failed\), so it stopped\. Nothing reached the home PC; press Upload again/
   );
   assert.equal(waits.length, google.DROP_TRIES - 1, 'a dropped connection is waited on longer');
   assert.ok(waits.every((ms, i) => i === 0 || ms >= waits[i - 1]), 'each wait at least as long as the last');
@@ -394,6 +394,8 @@ test('a revoked sign-in says to connect again, and why it might recur weekly', a
     assert.equal(err.name, 'DriveAuthError');
     assert.match(err.message, /Connect Google Drive again in Settings/);
     assert.match(err.message, /In production/);
+    // Google's reason ends in its own full stop: one, not "revoked.)."
+    assert.match(err.message, /\(Token has been expired or revoked\)\. Connect/);
     return true;
   });
 });

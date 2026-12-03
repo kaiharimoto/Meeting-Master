@@ -24,6 +24,7 @@ const {
 } = require('electron');
 const { CHANNELS } = require('../shared/schema');
 const { registerIpcHandlers } = require('./ipc');
+const uploads = require('./uploads');
 const mapWindow = require('./mapWindow');
 const config = require('./config');
 const sseClient = require('./sseClient');
@@ -205,7 +206,27 @@ function createOperatorWindow() {
 
   // Closing mid-recording needs an explicit decision: everything captured so
   // far is already fsynced to disk, but a silent close would still surprise.
+  // So does closing mid-upload, which stops it with nothing sent.
   mainWindow.on('close', (event) => {
+    if ((!recorder.isActive() || forceCloseWithRecording) && uploads.inFlight() && !forceCloseWithUpload) {
+      event.preventDefault();
+      const choice = dialog.showMessageBoxSync(mainWindow, {
+        type: 'warning',
+        buttons: ['Keep Notation open', 'Close and stop the upload'],
+        defaultId: 0,
+        cancelId: 0,
+        title: 'Upload in progress',
+        message: 'A recording is still being sent to the home PC.',
+        detail:
+          'Closing now stops it, and nothing will have reached the home PC. ' +
+          'The recording stays on this laptop; open the meeting and press Upload again.',
+      });
+      if (choice === 1) {
+        forceCloseWithUpload = true;
+        mainWindow.close();
+      }
+      return;
+    }
     if (!recorder.isActive() || forceCloseWithRecording) return;
     event.preventDefault();
     const choice = dialog.showMessageBoxSync(mainWindow, {
@@ -244,6 +265,7 @@ function createOperatorWindow() {
 // ---- Close-while-recording (operator window) --------------------------------
 
 let forceCloseWithRecording = false;
+let forceCloseWithUpload = false;
 let forceCloseTimer = null;
 
 /** IPC hook: the renderer finished (or discarded) a recording session. */

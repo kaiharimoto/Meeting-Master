@@ -257,6 +257,8 @@ async function uploadAudio(filePath) {
   // A fresh upload is a fresh attempt — retire the previous failure cards.
   clearProblem('pipeline');
   clearProblem('email');
+  clearProblem('upload');
+  ctx.uploadFailed = null;
   setStatus('Uploading the recording to the home server…', { busy: true });
   try {
     const { jobId } = await api.uploadMeeting(buildMeetingJson(), filePath);
@@ -291,6 +293,22 @@ async function uploadAudio(filePath) {
     ctx.persist();
     renderExtractPrompt();
     startPolling();
+  } catch (err) {
+    // Nothing was sent. Found by review: for a picked file (no recording
+    // attached) this read as a fresh meeting, "Fill in the details", with
+    // the reason in a status line folded away inside Generate. A card, the
+    // same file one press away, and a stage that unfolds it.
+    if (ctx.state.meetingId !== meetingId) throw err; // that meeting is gone
+    const message = err && err.message ? err.message : String(err);
+    ctx.uploadFailed = { meetingId, filePath };
+    showProblem({
+      id: 'upload',
+      title: 'The recording was not sent',
+      detail: message,
+      actions: [{ label: 'Upload again', primary: true, onClick: () => guarded(() => uploadAudio(filePath)) }],
+    });
+    setStatus('The recording was not sent — what to do is under Generate.');
+    document.dispatchEvent(new CustomEvent('mm:stage'));
   } finally {
     uploading = false;
     updateButtons(ctx);
@@ -352,6 +370,10 @@ async function pollOnce() {
     // Signed out of Drive: polling goes on (the recording waits safely), but
     // this one will not heal by itself, so the fix gets a button.
     if (/signed this laptop out of Drive/.test(err.message)) {
+      if (!ctx.driveSignedOut) {
+        ctx.driveSignedOut = true; // the banner must not say the home PC is on it
+        document.dispatchEvent(new CustomEvent('mm:stage'));
+      }
       showProblem({
         id: 'drive-signed-out',
         title: 'This laptop is signed out of Google Drive',
@@ -371,6 +393,7 @@ async function pollOnce() {
   if (gen !== pollGeneration) return; // stale response — a newer one already won
   if (ctx.state.job !== jobRef) return; // meeting was replaced mid-flight
   clearProblem('drive-signed-out');
+  ctx.driveSignedOut = false;
 
   ctx.state.job.state = job.state;
   ctx.state.job.progress = typeof job.progress === 'number' ? job.progress : null;

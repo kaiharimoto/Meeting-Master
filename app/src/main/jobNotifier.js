@@ -28,7 +28,9 @@ function noteFor(job) {
   if (job.state === 'failed' && job.handover && job.lost) {
     return {
       title: 'The home PC took the recording, but its answer went missing',
-      body: job.error ? clip(job.error, 180) : 'Open Notation to see what to do.',
+      // The title says what happened; the body is what to do. The full
+      // message, clipped, ran out before it got there (found by review).
+      body: "The notes are probably on the home PC's dashboard, under Jobs. To have them in this meeting, open it and press Upload again.",
     };
   }
   if (job.state === 'failed' && job.handover) {

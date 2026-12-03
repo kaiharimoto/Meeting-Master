@@ -255,7 +255,7 @@ class Drive {
         // consent screen is in "Testing" — documented, and the likeliest
         // cause if this recurs weekly.
         throw new DriveAuthError(
-          `Google signed this laptop out of Drive (${body.error_description || body.error}). ` +
+          `Google signed this laptop out of Drive (${String(body.error_description || body.error).replace(/\.+$/, '')}). ` +
             'Connect Google Drive again in Settings. If it happens every week, the ' +
             "Google Cloud project's consent screen is still in Testing: set it to In production.",
           res.status
@@ -496,7 +496,7 @@ class Drive {
           // upload afresh: saying how much Google had suggested it was kept.
           throw new DriveError(
             `The upload to Google Drive kept breaking off (${out.reason}), so it stopped. ` +
-              'Nothing reached the home PC; press Generate transcript to send it again.',
+              'Nothing reached the home PC; press Upload again to send it again.',
             out.status
           );
         }

@@ -21,7 +21,11 @@ function apiStub() {
     onRecEvent: () => () => {},
     onLiveEvent: () => () => {},
     onLiveModelEvent: () => () => {},
-    uploadMeeting: () => new Promise((resolve) => { window.__finishUpload = () => resolve({ jobId: 'drive:abc' }); }),
+    uploadMeeting: (_meeting, file) => new Promise((resolve, reject) => {
+      (window.__uploads = window.__uploads || []).push(file);
+      window.__finishUpload = () => resolve({ jobId: 'drive:abc' });
+      window.__failUpload = (message) => reject(new Error(message));
+    }),
     getJobStatus: async () => {
       if (window.__jobError) throw new Error(window.__jobError);
       return window.__job;
@@ -115,6 +119,25 @@ test('an untitled meeting holding a job is kept on New meeting, and can be undon
   await expect(page.getByRole('button', { name: 'Undo' })).toBeVisible();
 });
 
+test('an upload of a picked file that never got there says so, with the same file one press away', async ({ page }) => {
+  // Found by review: no recording attached, so the screen read as a fresh
+  // meeting ("Fill in the details") with the reason folded inside Generate.
+  await page.locator('#pick-audio-btn').dispatchEvent('click'); // in a later step of the page
+  await page.waitForFunction(() => typeof window.__failUpload === 'function');
+  await page.evaluate(() => window.__failUpload(
+    'Could not put the recording in Google Drive: The upload to Google Drive kept breaking off (fetch failed), so it stopped. ' +
+    'Nothing reached the home PC; press Upload again to send it again.'));
+  const card = problem(page, 'upload');
+  await expect(card).toContainText('The recording was not sent');
+  await expect(card).toContainText('kept breaking off');
+  await expect(page.locator('#next-step-text')).toContainText('The recording was not sent');
+  await card.getByRole('button', { name: 'Upload again' }).click();
+  await expect.poll(() => page.evaluate(() => window.__uploads)).toEqual(['/tmp/meeting.wav', '/tmp/meeting.wav']);
+  await expect(card).toHaveCount(0);
+  await page.evaluate(() => window.__finishUpload());
+  await expect(page.locator('#next-step-text')).toContainText('waiting for the home PC');
+});
+
 test('a job that failed before its transcript offers Upload again, not Retry AI', async ({ page }) => {
   await page.evaluate(() => {
     window.__job = { id: 'drive:abc', state: 'failed', error: 'The home server restarted before the recording was transcribed. Upload it again.' };
@@ -162,11 +185,14 @@ test('signed out of Drive while a meeting waits: the fix is one button away', as
   await page.evaluate(() => window.__finishUpload());
   const card = problem(page, 'drive-signed-out');
   await expect(card).toBeVisible();
+  // Not "the home server is working on it": from here nobody can tell.
+  await expect(page.locator('#next-step-text')).toContainText('signed out of Google Drive');
   await card.getByRole('button', { name: 'Open Settings' }).click();
   await expect(page.locator('#settings-modal')).toBeVisible();
   // Signed in again: the card goes with the next good check.
   await page.evaluate(() => { window.__jobError = null; });
   await expect(card).toHaveCount(0, { timeout: 10000 });
+  await expect(page.locator('#next-step-text')).not.toContainText('signed out');
 });
 
 test('on the home PC, Settings sends Drive to the dashboard instead of offering the laptop\'s controls', async ({ page }) => {

@@ -69,7 +69,8 @@ relay** card.
 2. *Connect Google Drive*. Google's sign-in opens **in your web browser**,
    not in Notation. Sign in with the account → allow. If no browser tab
    opens, use the *Open Google's sign-in page* link that appears.
-3. The card now says the relay is running and names the account.
+3. The card now says *Signed in as* your account, and when it last checked
+   Drive (every half minute).
 
 If your account is a Google Workspace one, its admin may block apps they
 have not approved; the sign-in page then says the app is blocked. Ask the
