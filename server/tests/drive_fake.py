@@ -1,0 +1,173 @@
+"""A stand-in for the slice of Google's REST API the Drive relay uses.
+
+It answers at the HTTP level (an httpx MockTransport), so the real
+app.relay.gdrive.Drive is what gets exercised: its query strings, its
+multipart/related and resumable uploads, its property updates.
+
+DOCUMENTED, NOT OBSERVED. Every shape below is taken from Google's Drive v3
+and OAuth 2.0 documentation; nobody has yet run this relay against the real
+service. Where Google's docs leave something open, the fake picks the
+behaviour the relay must survive, and says so. When the first real run
+disagrees with anything here, change this file to what was OBSERVED and mark
+it with the date — the lesson of tests/stubs/fake_claude.py in CLAUDE.md.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import uuid
+from datetime import datetime, timedelta, timezone
+from urllib.parse import parse_qs
+
+import httpx
+
+ACCESS = "fake-access-token"
+_PROP = re.compile(r"appProperties has \{ key='((?:[^'\\]|\\.)*)' and value='((?:[^'\\]|\\.)*)' \}")
+
+
+class FakeGoogle:
+    def __init__(self, refresh_token: str = "fake-refresh"):
+        self.refresh_tokens = {refresh_token}
+        self.files: dict[str, dict] = {}
+        self.sessions: dict[str, dict] = {}
+        self.calls: list[tuple[str, str]] = []
+        self._clock = datetime.now(timezone.utc)
+
+    # ---- helpers the tests use ------------------------------------------------
+
+    def transport(self) -> httpx.MockTransport:
+        return httpx.MockTransport(self.handle)
+
+    def tick(self, seconds: float = 1) -> None:
+        self._clock += timedelta(seconds=seconds)
+
+    def add(self, name: str, content: bytes, props: dict, *, mime="application/json",
+            created: datetime | None = None) -> str:
+        fid = uuid.uuid4().hex[:16]
+        self.files[fid] = {
+            "id": fid,
+            "name": name,
+            "mimeType": mime,
+            "parents": [],
+            "appProperties": dict(props),
+            "createdTime": (created or self._clock).isoformat().replace("+00:00", "Z"),
+            "content": content,
+            "trashed": False,
+        }
+        self.tick()
+        return fid
+
+    def by_kind(self, kind: str) -> list[dict]:
+        return [f for f in self.files.values() if f["appProperties"].get("notation") == kind]
+
+    # ---- the API ---------------------------------------------------------------
+
+    def handle(self, request: httpx.Request) -> httpx.Response:
+        url = request.url
+        self.calls.append((request.method, url.path))
+        if url.host == "oauth2.googleapis.com" and url.path == "/token":
+            return self._token(request)
+        q = parse_qs(url.query.decode())
+        path = url.path
+        # Documented: the resumable session URI is itself the credential; the
+        # examples send its chunks with no Authorization header.
+        if path.startswith("/upload/drive/v3/files") and "upload_id" in q:
+            return self._resume(request, q["upload_id"][0])
+        if request.headers.get("authorization") != f"Bearer {ACCESS}":
+            return httpx.Response(401, json={"error": {"code": 401, "message": "Invalid Credentials"}})
+        m = re.fullmatch(r"/(upload/)?drive/v3/files(?:/([^/]+))?", path)
+        if not m:
+            return httpx.Response(404, json={"error": {"message": f"no route {path}"}})
+        upload, fid = bool(m.group(1)), m.group(2)
+
+        if request.method == "GET" and fid is None:
+            return self._list(q)
+        if request.method == "POST" and fid is None:
+            kind = (q.get("uploadType") or [""])[0]
+            if upload and kind == "multipart":
+                return self._multipart(request)
+            if upload and kind == "resumable":
+                sid = uuid.uuid4().hex
+                self.sessions[sid] = {"meta": json.loads(request.content), "buf": b""}
+                return httpx.Response(200, headers={
+                    "location": f"https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&upload_id={sid}"
+                })
+            meta = json.loads(request.content)
+            return httpx.Response(200, json={"id": self._create(meta, b"")})
+        f = self.files.get(fid or "")
+        if f is None or f["trashed"]:
+            return httpx.Response(404, json={"error": {"code": 404, "message": "File not found"}})
+        if request.method == "GET" and q.get("alt") == ["media"]:
+            return httpx.Response(200, content=f["content"])
+        if request.method == "PATCH" and upload:
+            f["content"] = request.content
+            return httpx.Response(200, json={"id": fid})
+        if request.method == "PATCH":
+            # Documented: appProperties in an update MERGE; a null value clears a key.
+            for k, v in (json.loads(request.content).get("appProperties") or {}).items():
+                if v is None:
+                    f["appProperties"].pop(k, None)
+                else:
+                    f["appProperties"][k] = v
+            return httpx.Response(200, json={"id": fid})
+        if request.method == "DELETE":
+            del self.files[fid]
+            return httpx.Response(204)
+        return httpx.Response(405)
+
+    def _token(self, request: httpx.Request) -> httpx.Response:
+        form = parse_qs(request.content.decode())
+        if form.get("grant_type") == ["refresh_token"]:
+            if form.get("refresh_token", [""])[0] in self.refresh_tokens:
+                return httpx.Response(200, json={"access_token": ACCESS, "expires_in": 3599})
+            # The OAuth error code is RFC 6749's; the description is the
+            # wording widely reported for a revoked or expired Google token.
+            return httpx.Response(400, json={
+                "error": "invalid_grant",
+                "error_description": "Token has been expired or revoked.",
+            })
+        return httpx.Response(400, json={"error": "unsupported_grant_type"})
+
+    def _create(self, meta: dict, content: bytes) -> str:
+        fid = self.add(meta.get("name", ""), content, meta.get("appProperties") or {},
+                       mime=meta.get("mimeType", "application/octet-stream"))
+        self.files[fid]["parents"] = list(meta.get("parents") or [])
+        return fid
+
+    def _list(self, q: dict) -> httpx.Response:
+        query = (q.get("q") or [""])[0]
+        wanted = [(k.replace("\\'", "'"), v.replace("\\'", "'")) for k, v in _PROP.findall(query)]
+        assert "trashed = false" in query, "every relay query must exclude the bin"
+        hits = [
+            f for f in self.files.values()
+            if not f["trashed"] and all(f["appProperties"].get(k) == v for k, v in wanted)
+        ]
+        hits.sort(key=lambda f: f["createdTime"])
+        limit = int((q.get("pageSize") or ["100"])[0])
+        return httpx.Response(200, json={
+            "files": [{k: v for k, v in f.items() if k != "content"} for f in hits[:limit]]
+        })
+
+    def _multipart(self, request: httpx.Request) -> httpx.Response:
+        ctype = request.headers["content-type"]
+        assert ctype.startswith("multipart/related; boundary=")
+        boundary = ctype.split("boundary=", 1)[1].encode()
+        parts = [p for p in request.content.split(b"--" + boundary) if p.strip() not in (b"", b"--")]
+        meta_part, data_part = parts[0], parts[1]
+        meta = json.loads(meta_part.split(b"\r\n\r\n", 1)[1].rstrip(b"\r\n"))
+        data = data_part.split(b"\r\n\r\n", 1)[1]
+        data = data[:-2] if data.endswith(b"\r\n") else data
+        return httpx.Response(200, json={"id": self._create(meta, data)})
+
+    def _resume(self, request: httpx.Request, sid: str) -> httpx.Response:
+        sess = self.sessions[sid]
+        m = re.fullmatch(r"bytes (\d+)-(\d+)/(\d+)", request.headers["content-range"])
+        start, end, total = (int(x) for x in m.groups())
+        assert start == len(sess["buf"]), "chunks must arrive in order"
+        sess["buf"] += request.content
+        if len(sess["buf"]) < total:
+            return httpx.Response(308, headers={"range": f"bytes=0-{end}"})
+        fid = self._create(sess.pop("meta"), sess.pop("buf"))
+        del self.sessions[sid]
+        return httpx.Response(200, json={"id": fid})

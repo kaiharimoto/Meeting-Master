@@ -19,7 +19,9 @@ from . import updates
 from .config import get_settings
 from .events import EventBroker, RingLogHandler
 from .pipeline import _ollama
+from .relay import poller as drive_relay
 from .routes import admin, health, jobs, live, monitor
+from .setup import drive as setup_drive
 from .setup import routes as setup_routes
 from .store import JobStore
 from .worker import reset_queue, worker_loop
@@ -71,7 +73,9 @@ async def lifespan(app: FastAPI):
     # Bring Ollama up now rather than on the first live tick of a meeting.
     # Everything that calls it also starts it on demand, so this is only a
     # head start — and a no-op when it is already running.
-    background = [worker_task, update_task]
+    # The Google Drive relay idles until it is signed in on the dashboard.
+    relay_task = asyncio.create_task(drive_relay.relay_loop(app))
+    background = [worker_task, update_task, relay_task]
     if (settings.AI_PROVIDER == "ollama" or settings.LIVE_SUGGESTIONS
             or settings.LIVE_MAP):
         background.append(asyncio.create_task(_start_ollama_soon(settings)))
@@ -92,6 +96,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="Meeting Master — Home AI Server", lifespan=lifespan)
 app.include_router(health.router)
 app.include_router(setup_routes.router)
+app.include_router(setup_drive.router)
 app.include_router(jobs.router)
 app.include_router(live.router)
 app.include_router(monitor.router)

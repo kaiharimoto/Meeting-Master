@@ -209,6 +209,32 @@
         <li>Paste this connection code and save.</li>
       </ol>
     </div>
+
+    <!-- Google Drive relay. Loopback only: signing in comes back to this PC. -->
+    <div class="card" id="drive-card">
+      <h2>Google Drive relay</h2>
+      <p class="hint">For networks where the laptop cannot reach this server (Tailscale
+        blocked at work). Both computers use a <strong>Notation</strong> folder in your
+        Google Drive as a mailbox: the laptop leaves a request there, this server
+        answers it, and both files are deleted once read.</p>
+      <ol class="steps">
+        <li>Load the <strong>Desktop app</strong> client file from Google Cloud
+          (the guide is <em>docs/SETUP_DRIVE.md</em>). Use the same file on the laptop.</li>
+        <li>Connect, and sign in with the Google account the laptop will use.</li>
+      </ol>
+      <label for="drive-client">Client file</label>
+      <input id="drive-client-file" type="file" accept=".json,application/json" />
+      <textarea id="drive-client" spellcheck="false" placeholder='or paste it: {"installed":{"client_id":"…"}}'></textarea>
+      <div class="row-actions">
+        <button id="drive-client-save" type="button" class="small">Save client file</button>
+        <span class="st" id="drive-client-st"></span>
+      </div>
+      <div class="row-actions">
+        <button id="drive-connect" type="button">Connect Google Drive</button>
+        <button id="drive-disconnect" type="button" class="ghost small" hidden>Disconnect</button>
+      </div>
+      <div class="st" id="drive-st" role="status" aria-live="polite"></div>
+    </div>
   </section>
 
   <!-- ================= JOBS ================= -->

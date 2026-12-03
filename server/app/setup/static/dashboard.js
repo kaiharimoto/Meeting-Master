@@ -986,6 +986,84 @@
   startEvents();
 
   // First run lands the operator on Settings so the wizard flow still guides.
+  // ---- Google Drive relay (home PC only) -------------------------------------
+  // Loopback-only routes under /setup/drive; the card is hidden on /admin.
+  function clockOf(iso) {
+    if (!iso) return "";
+    var d = new Date(iso);
+    return isNaN(d) ? "" : d.toLocaleTimeString();
+  }
+  function renderDrive(d) {
+    var st = $("#drive-st"), cst = $("#drive-client-st");
+    cst.textContent = d.clientSaved ? "Saved: " + d.clientId : "No client file saved yet.";
+    $("#drive-connect").disabled = !d.clientSaved;
+    $("#drive-connect").textContent = d.signedIn ? "Sign in again" : "Connect Google Drive";
+    $("#drive-disconnect").hidden = !d.signedIn;
+    var r = d.relay || {};
+    var line = "", bad = false;
+    if (d.signingIn) {
+      line = "Waiting for you to finish signing in, in the browser tab that opened…";
+    } else if (d.signInError) {
+      line = d.signInError; bad = true;
+    } else if (!d.clientSaved) {
+      line = "Off.";
+    } else if (!d.signedIn) {
+      line = "Not signed in.";
+    } else if (r.state === "error") {
+      line = r.message; bad = true;
+    } else if (r.state === "running") {
+      line = "Signed in as " + (d.email || "your Google account") +
+        ". Last checked Drive at " + clockOf(r.lastPollAt) +
+        (r.handled ? " · " + r.handled + " request" + (r.handled === 1 ? "" : "s") + " answered" : "") +
+        (r.lastRequestAt ? " · last from the laptop at " + clockOf(r.lastRequestAt) : "") + ".";
+    } else {
+      line = "Signed in as " + (d.email || "your Google account") + ". Starting…";
+    }
+    st.textContent = line;
+    st.classList.toggle("err", bad);
+  }
+  function loadDrive() {
+    if (REMOTE) return;
+    fetch(API + "/drive").then(function (r) { return r.json(); }).then(renderDrive)
+      .catch(function () { /* the next tick tries again */ });
+  }
+  if (!REMOTE) {
+    $("#drive-client-file").addEventListener("change", function (e) {
+      var f = e.target.files && e.target.files[0];
+      if (!f) return;
+      f.text().then(function (t) { $("#drive-client").value = t; });
+    });
+    $("#drive-client-save").addEventListener("click", function () {
+      fetch(API + "/drive/client", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ clientJson: $("#drive-client").value }),
+      }).then(function (r) {
+        return r.json().then(function (b) { return { ok: r.ok, body: b }; });
+      }).then(function (res) {
+        if (!res.ok) { $("#drive-client-st").textContent = res.body.detail || "Not saved."; return; }
+        $("#drive-client").value = "";
+        renderDrive(res.body);
+        toast("Client file saved");
+      });
+    });
+    $("#drive-connect").addEventListener("click", function () {
+      fetch(API + "/drive/connect", { method: "POST" }).then(function (r) {
+        return r.json().then(function (b) { return { ok: r.ok, body: b }; });
+      }).then(function (res) {
+        if (!res.ok) { $("#drive-st").textContent = res.body.detail || "Could not start the sign-in."; return; }
+        window.open(res.body.authUrl, "_blank", "noopener");
+        loadDrive();
+      });
+    });
+    $("#drive-disconnect").addEventListener("click", function () {
+      fetch(API + "/drive/disconnect", { method: "POST" }).then(function (r) { return r.json(); })
+        .then(renderDrive);
+    });
+    loadDrive();
+    setInterval(loadDrive, 5000);
+  }
+
   fetch(API + "/state").then(function (r) { return r.json(); }).then(function (state) {
     if (!state.configured && !fromHash) showTab("settings");
   }).catch(function () {});

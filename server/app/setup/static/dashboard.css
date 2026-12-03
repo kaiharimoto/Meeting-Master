@@ -390,5 +390,13 @@ button.small { padding: 6px 11px; font-size: 13px; }
    The action links are handled by the Electron shell on the home PC and can
    only work there. */
 .remote #code-card,
+.remote #drive-card,
 .remote #open-notes-link,
 .remote #up-app-update-row { display: none !important; }
+
+/* Google Drive relay card */
+#drive-card .row-actions { display: flex; align-items: center; gap: 10px; margin-top: 10px; flex-wrap: wrap; }
+#drive-card textarea { min-height: 60px; font-family: ui-monospace, "Cascadia Code", Consolas, monospace; font-size: 12px; }
+#drive-card #drive-client-file { margin: 4px 0 8px; }
+#drive-st { margin-top: 8px; font-size: 13px; color: var(--ink); }
+#drive-st.err { color: var(--danger); }
