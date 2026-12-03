@@ -150,7 +150,12 @@
   display: none;
 }
 
-/* Only the states that mean "this is not working" are shown here. */
+/* Only the states that mean "this is not working" are shown here. The clamp
+   is on the inner span, not the padded paragraph: a clamped box with padding
+   shows the top of the line it cut off. Empty, the paragraph takes no room
+   but stays in the accessibility tree, so it is a live region from the start
+   (display: none would take it out, and filling it would then be a new
+   region appearing, which is not reliably announced). */
 .mstat {
   flex: none;
   margin: 0;
@@ -160,18 +165,24 @@
   color: var(--tv-ink);
   background: var(--tv-wash);
   border-bottom: 2px solid var(--tv-hair);
+}
+
+.mstat > span {
   display: -webkit-box;
   -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
+  -webkit-line-clamp: 3;
   overflow: hidden;
 }
 
-.mstat:empty {
-  display: none;
+.mstat:not([data-state]),
+.mstat[data-state=""] {
+  padding: 0;
+  border: 0;
 }
 
 .mstat[data-state="error"],
-.mstat[data-state="off"] {
+.mstat[data-state="off"],
+.mstat[data-state="lost"] {
   border-left: 6px solid var(--tv-delft);
 }
 
@@ -215,14 +226,14 @@
 }
 
 .legend svg {
-  width: 24px;
-  height: 24px;
+  width: calc(24px * var(--tv-scale));
+  height: calc(24px * var(--tv-scale));
   flex: none;
 }
 
 .legend .back {
-  width: 24px;
-  height: 24px;
+  width: calc(24px * var(--tv-scale));
+  height: calc(24px * var(--tv-scale));
   margin: 0;
 }
 
@@ -306,17 +317,17 @@
 
 .pt {
   display: grid;
-  grid-template-columns: 28px 1fr;
-  gap: 12px;
+  grid-template-columns: calc(28px * var(--tv-scale)) 1fr;
+  gap: calc(12px * var(--tv-scale));
   align-items: start;
   font-size: var(--fs-tv-m);
   line-height: 1.2;
 }
 
 .pt > .mk {
-  width: 28px;
-  height: 28px;
-  margin-top: 4px;
+  width: calc(28px * var(--tv-scale));
+  height: calc(28px * var(--tv-scale));
+  margin-top: calc(4px * var(--tv-scale));
 }
 
 .pt b {
@@ -340,8 +351,8 @@
 }
 
 .rel svg {
-  width: 24px;
-  height: 24px;
+  width: calc(24px * var(--tv-scale));
+  height: calc(24px * var(--tv-scale));
   flex: none;
 }
 
@@ -428,9 +439,9 @@
 
 .back {
   display: inline-block;
-  width: 32px;
-  height: 32px;
-  margin-right: 12px;
+  width: calc(32px * var(--tv-scale));
+  height: calc(32px * var(--tv-scale));
+  margin-right: calc(12px * var(--tv-scale));
   vertical-align: -2px;
   color: var(--tv-delft);
 }
@@ -457,10 +468,11 @@
   outline: 4px solid var(--tv-rail);
 }
 
-/* The oldest parts, folded away when a long meeting outgrows the screen. */
+/* The oldest parts, folded away when a long meeting outgrows the screen.
+   Margin, not padding: a clamped box shows its cut-off line in its padding. */
 .folded {
-  margin: 0;
-  padding: 0 0 12px calc(var(--tv-when) + 40px);
+  margin: 0 0 12px calc(var(--tv-when) + 40px);
+  padding: 0;
   font-size: var(--fs-tv-xs);
   line-height: 1.2;
   color: var(--tv-muted);
@@ -503,8 +515,8 @@
   top: 8px;
   right: 8px;
   display: flex;
-  gap: 4px;
-  padding: 4px;
+  gap: 6px;
+  padding: 6px;
   background: #ffffff;
   border: 1px solid var(--tv-line, #d6d8dd);
   border-radius: 4px;
@@ -553,9 +565,11 @@
   border-color: #2349a0;
 }
 
+/* Ink, outside the button: the On state is already Delft, so a Delft ring
+   inside it could not be told from the button being on. */
 .map-icon-btn:focus-visible {
-  outline: 2px solid #2349a0;
-  outline-offset: -2px;
+  outline: 3px solid #1a1a18;
+  outline-offset: 2px;
 }
 
 @media (prefers-reduced-motion: reduce) {

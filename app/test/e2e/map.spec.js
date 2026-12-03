@@ -85,7 +85,7 @@ async function boot(page, initial, { now = '' } = {}) {
     ({ seed, nowPref }) => {
       if (nowPref) localStorage.setItem('meetingmaster.map.now.v1', nowPref);
       window.__mapCbs = [];
-      window.__calls = { pin: [], capture: 0, saved: null };
+      window.__calls = { pin: [], nowWanted: [], capture: 0, saved: null };
       window.api = {
         getMap: async () => seed,
         onMapState: (cb) => {
@@ -95,6 +95,10 @@ async function boot(page, initial, { now = '' } = {}) {
         mapPin: async (on) => {
           window.__calls.pin.push(on);
           return { ok: true, pinned: on };
+        },
+        mapNowWanted: async (on) => {
+          window.__calls.nowWanted.push(on);
+          return { ok: true };
         },
         mapClose: async () => ({ ok: true }),
         mapCapture: async () => {
@@ -209,7 +213,23 @@ test('kinds read by shape and name, not colour alone; links name their subject',
   expect(labels).toContain('Action');
   await expect(page.locator('.ch.cur')).toContainText('Tom:');
   await expect(page.locator('.ch.cur .rel')).toHaveText('links to Badge-in system');
-  await expect(page.locator('#map-legend')).toHaveText(/Decided\s*Open\s*Action\s*Again/);
+  // The key names the marks that made it onto the screen, and only those.
+  const [drawn, key] = await page.evaluate(() => [
+    ['d', 'q', 'a'].filter((k) => document.querySelector(`.pt > .mk-${k}`)),
+    document.getElementById('map-legend').textContent,
+  ]);
+  expect(drawn).toEqual(['d', 'a']); // the open question is the first thing the fit lets go
+  expect(key).toBe('DecidedActionBack to');
+});
+
+test('the key lists only the marks on screen', async ({ page }) => {
+  // One subject, decisions only, never revisited: no Open, Action or Back to.
+  const map = { subjects: [subject('a', 'Rota', [0], point('decided', 'Rota agreed', 2))], upTo: 10 };
+  await boot(page, state({ map, now: null }));
+  await expect(page.locator('#map-legend')).toHaveText('Decided');
+  // Plain points need no key, so a map of only points has none at all.
+  await push(page, state({ map: { subjects: [subject('a', 'Rota', [0], point('point', 'A figure', 2))], upTo: 10 }, now: null }));
+  await expect(page.locator('#map-legend')).toBeHidden();
 });
 
 test('a two-hour meeting folds its oldest parts and still fits', async ({ page }) => {
@@ -219,8 +239,30 @@ test('a two-hour meeting folds its oldest parts and still fits', async ({ page }
     return document.getElementById('map-inner').offsetHeight <= body.clientHeight;
   });
   expect(fits).toBe(true);
-  // What was folded is still named, so "did we cover X?" has an answer.
-  await expect(page.locator('.folded')).toContainText(/^Earlier: Subject number 0 · /);
+  // What was folded is still named — the first subject (which idea came
+  // first) and the last (the one leading into what is on screen), with how
+  // many and when — and a screen reader hears every name.
+  const fold = page.locator('.folded > span[aria-hidden="true"]');
+  await expect(fold).toHaveText(/^Earlier, 9:00–\d+:\d\d · \d+ subjects: Subject number 0 … Subject number \d+$/);
+  const [shown, spoken, firstShown] = await page.evaluate(() => [
+    document.querySelector('.folded > span[aria-hidden="true"]').textContent,
+    document.querySelector('.folded > .vh').textContent,
+    document.querySelector('.ch .ttl').textContent.trim(),
+  ]);
+  const n = Number(/(\d+) subjects/.exec(shown)[1]);
+  const last = /… (Subject number \d+)$/.exec(shown)[1];
+  // The last folded subject is the one right before the first on screen.
+  expect(Number(last.split(' ').pop()) + 1).toBe(Number(firstShown.split(' ').pop()));
+  expect(spoken).toContain(Array.from({ length: n }, (_, i) => `Subject number ${i}`).join(', '));
+  // The fold ends where the first chapter on screen begins.
+  const firstTime = await page.locator('.ch .tm').first().textContent();
+  expect(shown).toContain(`–${firstTime.trim()} `);
+  // Clamped boxes have no padding, so a cut line cannot peek out below.
+  const pads = await page.evaluate(() => ['.folded', '.mstat > span'].map((sel) => {
+    const cs = getComputedStyle(document.querySelector(sel));
+    return cs.paddingTop + cs.paddingBottom;
+  }));
+  expect(pads).toEqual(['0px0px', '0px0px']);
   await expect(page.locator('.ch.cur .ttl')).toHaveText('Subject number 23');
   await expect(page.locator('.ch.cur')).toContainText('Decision 23 that was agreed');
 });
@@ -385,12 +427,19 @@ test('a current subject too long for the column keeps its newest points, not its
   const r = await page.evaluate(() => ({
     fits: document.getElementById('map-inner').offsetHeight <= document.getElementById('map-body').clientHeight,
     shown: [...document.querySelectorAll('.ch.cur .pt')].map((el) => el.textContent),
+    tight: document.getElementById('map-inner').classList.contains('tight'),
+    // Under the clamp no point is taller than its one line.
+    tallest: Math.max(...[...document.querySelectorAll('.ch.cur .pt > div')].map((el) => el.getBoundingClientRect().height)),
+    line: parseFloat(getComputedStyle(document.querySelector('.ch.cur .pt')).lineHeight),
   }));
   expect(r.fits).toBe(true);
+  // Never a current subject with nothing under it: the newest decision stays,
+  // and whatever is left out is the oldest.
   expect(r.shown.length).toBeGreaterThan(0);
-  expect(r.shown.length).toBeLessThan(3);
   expect(r.shown.at(-1)).toContain('Decision 3:');
-  expect(r.shown.join('|')).not.toContain('Decision 1:');
+  const nums = r.shown.map((t) => Number(/Decision (\d):/.exec(t)[1]));
+  expect(nums).toEqual([3, 2, 1].slice(0, nums.length).reverse());
+  if (r.tight) expect(r.tallest).toBeLessThanOrEqual(r.line + 1);
   await expect(page.locator('.ch.cur .ttl')).toHaveText('One very long subject');
 });
 
@@ -439,4 +488,42 @@ test('the status line is one permanent live region, empty when all is well', asy
   await expect(status).toHaveText('');
   await expect(status).toBeHidden();
   await expect(page.locator('h1')).toHaveText('Meeting map');
+});
+
+test('when live transcription stops on its own, the map says it stopped', async ({ page }) => {
+  await boot(page, state());
+  const message = 'Live transcription stopped, so the map is no longer updating. The recording goes on.';
+  await push(page, state({ live: false, status: { state: 'lost', message } }));
+  await expect(page.locator('#map-elapsed')).toHaveText('Stopped');
+  await expect(page.locator('#map-status')).toHaveText(message);
+  // The last map stays up, and its Now line no longer claims to be current.
+  await expect(page.locator('.ch.cur .ttl')).toHaveText('Next steps');
+  await expect(page.locator('#map-now-title')).toHaveText('Last discussed · Next steps');
+});
+
+test('before any map, a failure is said in a live region', async ({ page }) => {
+  await boot(page, state({ map: null, now: null }));
+  const empty = page.locator('#map-empty');
+  await expect(empty).toHaveAttribute('role', 'status');
+  await push(page, state({ map: null, now: null, live: false, status: { state: 'lost', message: 'Live transcription stopped.' } }));
+  await expect(empty).toHaveText('Live transcription stopped.');
+});
+
+test('the Now line setting reaches the main process, on load and on every change', async ({ page }) => {
+  // Off is a setting, not a hidden strip: the main process stops asking for it.
+  await boot(page, state());
+  expect(await page.evaluate(() => window.__calls.nowWanted)).toEqual([true]);
+  await page.locator('#map-now-toggle').click();
+  expect(await page.evaluate(() => window.__calls.nowWanted)).toEqual([true, false]);
+});
+
+test('window controls show a focus ring that is not the On colour', async ({ page }) => {
+  await boot(page, state());
+  await page.keyboard.press('Tab');
+  const ring = await page.evaluate(() => {
+    const cs = getComputedStyle(document.activeElement);
+    return { id: document.activeElement.id, style: cs.outlineStyle, width: cs.outlineWidth, color: cs.outlineColor, offset: cs.outlineOffset };
+  });
+  expect(ring.id).toMatch(/^map-/);
+  expect(ring).toMatchObject({ style: 'solid', width: '3px', color: 'rgb(26, 26, 24)', offset: '2px' });
 });

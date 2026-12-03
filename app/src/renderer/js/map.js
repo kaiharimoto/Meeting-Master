@@ -38,6 +38,7 @@ const els = {
   elapsed: document.getElementById('map-elapsed'),
   rebuilt: document.getElementById('map-rebuilt'),
   status: document.getElementById('map-status'),
+  statusText: document.getElementById('map-status-text'),
   body: document.getElementById('map-body'),
   inner: document.getElementById('map-inner'),
   empty: document.getElementById('map-empty'),
@@ -149,13 +150,30 @@ function pointHTML(p, short, byId) {
   }</div></div>`;
 }
 
+/**
+ * The line that stands for the folded chapters. It says how many subjects and
+ * when, and names the first and the last of them: the first is "which idea
+ * came first", the last is the one that leads into what is still on screen.
+ * A plain list was cut off by the two-line clamp from the end, which lost
+ * exactly the names nearest the present. Screen readers get the full list.
+ */
+function foldHTML(chapters, folded) {
+  if (!folded) return '';
+  const titles = [...new Set(chapters.slice(0, folded).map((v) => v.s.title))];
+  const span = `${clock(chapters[0].m)}–${clock(chapters[folded].m)}`;
+  const n = titles.length;
+  const shown =
+    n === 1 ? titles[0] : n === 2 ? `${titles[0]} · ${titles[1]}` : `${titles[0]} … ${titles[n - 1]}`;
+  const count = n === 1 ? '' : ` · ${n} subjects`;
+  const spoken = `Earlier, ${span}, ${n === 1 ? 'one subject' : `${n} subjects`}: ${titles.join(', ')}.`;
+  return (
+    `<p class="folded"><span aria-hidden="true">Earlier, ${esc(span)}${esc(count)}: ${esc(shown)}</span>` +
+    `<span class="vh">${esc(spoken)}</span></p>`
+  );
+}
+
 function timelineHTML(chapters, ptsFor, cur, shortened, folded, byId) {
-  // The folded parts are named, oldest first, so "which ideas came first"
-  // survives even when there is no room for their points.
-  const foldedTitles = [...new Set(chapters.slice(0, folded).map((v) => v.s.title))];
-  const fold = folded
-    ? `<p class="folded">Earlier: ${esc(foldedTitles.join(' · '))}</p>`
-    : '';
+  const fold = foldHTML(chapters, folded);
   const rows = chapters
     .map((v, i) => {
       if (i < folded) return '';
@@ -176,10 +194,29 @@ function timelineHTML(chapters, ptsFor, cur, shortened, folded, byId) {
   return `<div class="A"><div class="rail" aria-hidden="true"></div>${fold}<ol class="chs">${rows}</ol></div>`;
 }
 
-function legendHTML() {
+/**
+ * The key, for the marks actually on screen after the fit: a key entry for a
+ * mark nobody can see sends the eye looking for it. A plain dot is a point
+ * and needs no key. The back arrow's word is the one a screen reader hears
+ * on the map ("back to").
+ */
+function legendHTML(root) {
   const it = (k, t) => `<span>${marker(k, { named: false })}${t}</span>`;
-  // A plain dot is a point and needs no key.
-  return `${it('d', 'Decided')}${it('q', 'Open')}${it('a', 'Action')}<span><svg class="back" viewBox="0 0 32 32" aria-hidden="true">${BACK_PATH}</svg>Again</span>`;
+  const drawn = (sel) => Boolean(root && root.querySelector(sel));
+  let html = '';
+  if (drawn('.pt > .mk-d')) html += it('d', 'Decided');
+  if (drawn('.pt > .mk-q')) html += it('q', 'Open');
+  if (drawn('.pt > .mk-a')) html += it('a', 'Action');
+  if (drawn('.ttl .back')) {
+    html += `<span><svg class="back" viewBox="0 0 32 32" aria-hidden="true">${BACK_PATH}</svg>Back to</span>`;
+  }
+  return html;
+}
+
+/** Every key entry there could be: the room the fit leaves for the key. */
+function fullLegendHTML() {
+  const it = (k, t) => `<span>${marker(k, { named: false })}${t}</span>`;
+  return `${it('d', 'Decided')}${it('q', 'Open')}${it('a', 'Action')}<span><svg class="back" viewBox="0 0 32 32" aria-hidden="true">${BACK_PATH}</svg>Back to</span>`;
 }
 
 /**
@@ -253,10 +290,15 @@ function drawMap(map) {
   // large Text size, long points, a status line): its points go too, least
   // important first, and finally every line is clamped. A TV cannot scroll,
   // and a column cut off mid-line is worse than one that left a point out.
+  // One point always stays: the newest of the most important. A current
+  // subject with no points says nothing about what is being settled now, and
+  // if that one point does not fit whole, the clamp below shortens it.
   if (!fits()) {
     const curHide = [...curPts].sort((a, b) => KEEP[a.k] - KEEP[b.k] || a.m - b.m);
+    const keep = curHide.at(-1);
     for (const p of curHide) {
       if (fits()) break;
+      if (p === keep) continue;
       hidden.add(p);
       draw();
     }
@@ -317,10 +359,14 @@ function hasMap() {
 
 function renderHeader() {
   const { live, startedAt, map, nextRebuildAt, now } = current;
+  const lost = (current.status || {}).state === 'lost';
   if (live && startedAt) {
     els.elapsed.textContent = `${Math.max(0, Math.floor((Date.now() - startedAt) / 60000))} min`;
+  } else if (hasMap()) {
+    // Live transcription giving up is not the meeting ending.
+    els.elapsed.textContent = lost ? 'Stopped' : 'Ended';
   } else {
-    els.elapsed.textContent = hasMap() ? 'Ended' : '';
+    els.elapsed.textContent = '';
   }
   // How fresh the map is. With the Now line showing, its own "as of" says
   // what is current, and this line gives way to the map.
@@ -338,19 +384,18 @@ function renderStatus() {
   // Quiet by default: this hangs in a meeting room. Only the states that mean
   // "this is not working" get a line — and only once there is a map to keep
   // showing; before that, the body says it.
-  const loud = status.state === 'error' || status.state === 'off' || status.state === 'waiting';
+  const loud = ['error', 'off', 'waiting', 'lost'].includes(status.state);
   // The element is a permanent live region (map.html) and only its text
   // changes: unhiding a region and filling it in the same task is not
   // reliably announced. Empty, CSS takes it out of the layout.
   const text = loud && status.message && hasMap() ? status.message : '';
-  if (els.status.textContent !== text) els.status.textContent = text;
+  if (els.statusText.textContent !== text) els.statusText.textContent = text;
   els.status.dataset.state = text ? status.state : '';
 }
 
 function emptyMessage() {
   const status = current.status || {};
-  if (status.state === 'off' && status.message) return status.message;
-  if (status.state === 'error' && status.message) return status.message;
+  if (['off', 'error', 'lost'].includes(status.state) && status.message) return status.message;
   if (current.live) {
     if (status.state === 'asking') return 'Building the map…';
     if (current.nextRebuildAt) {
@@ -404,9 +449,12 @@ function render() {
   renderNow();
   const has = hasMap();
   els.empty.hidden = has;
-  els.legend.innerHTML = has ? legendHTML() : '';
+  // The fit runs with room left for the whole key, then the key shrinks to
+  // the marks that made it: the map only ever gains room from that.
+  els.legend.innerHTML = has ? fullLegendHTML() : '';
   if (has) {
     drawMap(current.map);
+    els.legend.innerHTML = legendHTML(els.inner);
   } else {
     els.inner.innerHTML = '';
     els.empty.textContent = emptyMessage();

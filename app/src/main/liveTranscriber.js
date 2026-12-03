@@ -61,6 +61,14 @@ function setEmitter(fn) {
   emit = typeof fn === 'function' ? fn : () => {};
 }
 
+let onSelfStop = () => {};
+
+/** Told when live transcription gives up on its own (not on a stop() from
+ *  the recorder), so the meeting map can say it stopped updating. */
+function setOnSelfStop(fn) {
+  onSelfStop = typeof fn === 'function' ? fn : () => {};
+}
+
 // ---- Session ---------------------------------------------------------------
 
 let generation = 0;
@@ -327,6 +335,7 @@ function onFailure(gen, message) {
       message: `Live transcription stopped (${message}). The recording itself is unaffected.`,
     });
     stop();
+    onSelfStop(message);
   }
 }
 
@@ -398,6 +407,7 @@ function killTree(child) {
 
 module.exports = {
   setEmitter,
+  setOnSelfStop,
   start,
   feed,
   stop,

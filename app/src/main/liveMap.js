@@ -43,7 +43,11 @@ const gpuLock = require('./liveGpuLock');
 // Used until GET /live/config answers (and if it never does).
 const DEFAULTS = {
   intervalSec: 600,
-  windowChars: 14000,
+  // Used only when /live/config could not be read. The smallest excerpt the
+  // server always takes whole (livemap.MIN_EXCERPT_CHARS): a larger guess
+  // could be cut by a server on a small context window, and the cut speech
+  // would never be sent again.
+  windowChars: 2000,
   clientTimeoutSec: 200,
   nowIntervalSec: 120,
   nowWindowChars: 2500,
@@ -52,6 +56,9 @@ const DEFAULTS = {
 // The first rebuild comes sooner than the rest: an empty TV for ten minutes
 // reads as broken. Five minutes in, there is usually a subject to show.
 const FIRST_REBUILD_MAX_MS = 5 * 60000;
+// …and until there is a first map, a quiet start is looked at again every
+// minute, not after a whole interval.
+const QUIET_RETRY_MS = 60000;
 const FIRST_NOW_MS = 60000;
 // The GPU was busy (the questions loop, or the server's own 409): try again
 // shortly rather than wait out a whole interval with a stale map.
@@ -197,6 +204,18 @@ function stop() {
   }
 }
 
+/**
+ * Live transcription stopped on its own mid-meeting (whisper failing three
+ * times running). The recording goes on, but nothing new can reach the map:
+ * say so on the TV and keep the map, instead of counting minutes over a map
+ * that has silently stopped.
+ */
+function transcriptionLost() {
+  if (!running) return;
+  stop();
+  status('lost', 'Live transcription stopped, so the map is no longer updating. The recording goes on.');
+}
+
 /** The map window wants the Now line (open, toggle on) or not. */
 function setNowWanted(on) {
   const want = Boolean(on);
@@ -240,6 +259,20 @@ function short(err) {
   return text.length > 160 ? `${text.slice(0, 160)}…` : text;
 }
 
+/** What went wrong, in four or five words. */
+function failureKind(err) {
+  const text = String((err && err.message) || '');
+  if (err && err.status) return `home server error ${err.status}`;
+  if (/Google Drive/i.test(text)) return 'Google Drive relay';
+  if ((err && err.name === 'TimeoutError') || /in time|timed? ?out/i.test(text)) {
+    return 'the home server was too slow';
+  }
+  if (/could not reach|ECONN|ENOTFOUND|EHOSTUNREACH|fetch failed/i.test(text)) {
+    return 'home server not reachable';
+  }
+  return 'unexpected error';
+}
+
 function busyMessage(err) {
   const detail = String((err && err.message) || '').trim();
   return detail || 'The home server is busy with another meeting — will retry.';
@@ -262,7 +295,10 @@ function scheduleNow(delayMs) {
 /**
  * Read the map's half of GET /live/config, then start both loops.
  *
- * No warmup of its own: the questions loop asks for one on the same model.
+ * No warmup of its own. When live suggestions are on, the questions loop
+ * warms the same model; when they are off (/live/warmup answers to their
+ * switch), the first rebuild pays for loading it, which its longer timeout
+ * allows for.
  */
 async function prepare(gen) {
   try {
@@ -322,16 +358,26 @@ function rebuildDelay() {
   return cfg.intervalSec * 1000;
 }
 
+/** Ticks that find the transcriber gone while this session still runs. */
+function noticeLostTranscription(gen) {
+  if (gen === sessionGeneration && running && !liveTranscriber.isActive()) {
+    transcriptionLost();
+    return true;
+  }
+  return false;
+}
+
 async function rebuildTick() {
   rebuild.timer = null;
   const gen = sessionGeneration;
+  if (noticeLostTranscription(gen)) return;
   if (!enabled || !isCurrent(gen)) return;
   if (rebuild.inFlight) {
     scheduleRebuild(rebuildDelay());
     return;
   }
   if (liveTranscriber.getTextLength() - rebuild.mark < MIN_NEW_CHARS) {
-    scheduleRebuild(rebuildDelay());
+    scheduleRebuild(map ? rebuildDelay() : Math.min(QUIET_RETRY_MS, rebuildDelay()));
     return;
   }
   const token = takeLock('map');
@@ -341,8 +387,11 @@ async function rebuildTick() {
     return;
   }
 
-  rebuild.inFlight = true;
-  rebuild.busy = false;
+  // This session's loop object: an ask abandoned by stop() must not touch
+  // the fresh one the next session makes.
+  const loop = rebuild;
+  loop.inFlight = true;
+  loop.busy = false;
   const from = Math.max(0, rebuild.mark - (rebuild.mark ? OVERLAP_CHARS : 0));
   const chunk = liveTranscriber.getTimedText(from, cfg.windowChars);
   let caughtUp = true;
@@ -378,15 +427,18 @@ async function rebuildTick() {
       return;
     }
     rebuild.failures += 1;
+    // The TV says what happens next, in words a room can read; the raw
+    // error is for the log, not the wall.
+    console.warn('[liveMap] rebuild failed:', short(err));
     status(
       'error',
       rebuild.failures >= FAILURES_BEFORE_BACKOFF
-        ? `The map could not be rebuilt — ${short(err)}. Trying again at the next rebuild.`
-        : `The last rebuild failed — ${short(err)}. Retrying in two minutes.`
+        ? `Map not updated — trying again at the next rebuild (${failureKind(err)}).`
+        : `Map not updated — trying again in two minutes (${failureKind(err)}).`
     );
   } finally {
     dropLock(token);
-    rebuild.inFlight = false;
+    loop.inFlight = false;
     if (isCurrent(gen) && enabled) scheduleRebuild(caughtUp ? rebuildDelay() : CATCH_UP_MS);
   }
 }
@@ -403,6 +455,7 @@ function nowDelay() {
 async function nowTick() {
   nowLoop.timer = null;
   const gen = sessionGeneration;
+  if (noticeLostTranscription(gen)) return;
   if (!enabled || !nowWanted || !isCurrent(gen)) return;
   if (nowLoop.inFlight || liveTranscriber.getTextLength() - nowLoop.mark < MIN_NOW_CHARS) {
     scheduleNow(nowDelay());
@@ -415,8 +468,9 @@ async function nowTick() {
     return;
   }
 
-  nowLoop.inFlight = true;
-  nowLoop.busy = false;
+  const loop = nowLoop;
+  loop.inFlight = true;
+  loop.busy = false;
   const end = liveTranscriber.getTextLength();
   const atMin = liveTranscriber.elapsedMin();
   try {
@@ -465,7 +519,7 @@ async function nowTick() {
     nowLoop.failures += 1;
   } finally {
     dropLock(token);
-    nowLoop.inFlight = false;
+    loop.inFlight = false;
     if (isCurrent(gen) && enabled) scheduleNow(nowDelay());
   }
 }
@@ -477,10 +531,12 @@ module.exports = {
   idle,
   getState,
   setNowWanted,
+  transcriptionLost,
   // For the unit tests: drive the loops with stubbed modules and no timers.
   __test: {
     rebuildTick,
     nowTick,
+    failureKind,
     prepare: () => prepare(sessionGeneration),
     generation: () => sessionGeneration,
     loops: () => ({ rebuild, nowLoop }),

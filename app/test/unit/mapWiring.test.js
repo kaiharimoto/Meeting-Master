@@ -255,3 +255,20 @@ test('the AHMC faces the map names are bundled, with their licences', () => {
   assert.match(read('src/renderer/js/map.js'), /document\.fonts\.ready\.then\(render\)/,
     'and the column is fitted again once they have loaded');
 });
+
+test('live transcription giving up on its own tells the map', () => {
+  // Whisper failing three times running stops live transcription mid-meeting.
+  // Without this hook the TV went on counting minutes over a map that had
+  // stopped updating. The loops' own check (noticeLostTranscription) is the
+  // net under it, at the next tick.
+  const transcriber = read('src/main/liveTranscriber.js');
+  assert.match(transcriber, /stop\(\);\s*onSelfStop\(/, 'the hook runs after the transcriber has stopped');
+  assert.match(transcriber, /module\.exports = \{[^}]*\bsetOnSelfStop\b/);
+  const ipc = read('src/main/ipc.js');
+  assert.match(ipc, /liveTranscriber\.setOnSelfStop\(\(\) => liveMap\.transcriptionLost\(\)\)/);
+  const map = read('src/main/liveMap.js');
+  for (const tick of ['rebuildTick', 'nowTick']) {
+    const body = map.slice(map.indexOf(`async function ${tick}(`)).split('\n').slice(0, 5).join('\n');
+    assert.match(body, /if \(noticeLostTranscription\(gen\)\) return;/, `${tick} checks first`);
+  }
+});

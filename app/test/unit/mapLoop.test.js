@@ -190,6 +190,27 @@ test('a rebuild waits for enough new speech to be worth one', async (t) => {
   assert.equal(h.calls.map.length, 0);
 });
 
+test('a quiet start looks again every minute, not every ten', async (t) => {
+  // A meeting that opens slowly would otherwise wait a whole interval for its
+  // first map after the talking had started.
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const h = load();
+  await startLoops(h);
+  h.say(100);
+  await advance(t, 5 * MIN);
+  assert.equal(h.calls.map.length, 0);
+  h.say(900);
+  await advance(t, MIN);
+  assert.equal(h.calls.map.length, 1, 'the map comes a minute after the talk, not ten');
+  // Once there is a map, a quiet stretch waits out the full interval again.
+  await advance(t, 2 * MIN);
+  h.say(100);
+  await advance(t, 10 * MIN);
+  h.say(900, 'vacation');
+  await advance(t, 2 * MIN);
+  assert.equal(h.calls.map.length, 1, 'no minute-by-minute asking once a map is up');
+});
+
 test('a failed rebuild keeps the map, retries in two minutes, and says so', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
   const h = load();
@@ -202,6 +223,12 @@ test('a failed rebuild keeps the map, retries in two minutes, and says so', asyn
   assert.equal(h.calls.map.length, 2);
   assert.deepEqual(h.last().map, MAP_A, 'the previous map stays up');
   assert.equal(h.last().status.state, 'error');
+  // Said in the room's words, with the kind of failure; the detail goes to
+  // the log, not the TV.
+  assert.equal(
+    h.last().status.message,
+    'Map not updated — trying again in two minutes (home server error 502).'
+  );
   await advance(t, 2 * MIN);
   assert.equal(h.calls.map.length, 3, 'retried sooner than the interval');
   assert.deepEqual(
@@ -438,4 +465,50 @@ test('nothing new is an empty slice, not an error', () => {
     text: '', end: d.text.length, endMin: 7,
   });
   assert.deepEqual(timedSlice('', [], 0, 100, 0), { text: '', end: 0, endMin: 0 });
+});
+
+test('failures are named by kind, never by their raw text', () => {
+  const { liveMap } = load();
+  const kind = liveMap.__test.failureKind;
+  assert.equal(kind(httpError(500)), 'home server error 500');
+  assert.equal(kind(new Error('Google Drive answered 403')), 'Google Drive relay');
+  const timeout = new Error('timed out');
+  timeout.name = 'TimeoutError';
+  assert.equal(kind(timeout), 'the home server was too slow');
+  assert.equal(kind(new TypeError('fetch failed')), 'home server not reachable');
+  assert.equal(kind(new Error('Cannot read properties of undefined')), 'unexpected error');
+});
+
+test('live transcription stopping on its own stops the map and says so', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const h = load();
+  await startLoops(h);
+  h.say(900);
+  await advance(t, 5 * MIN);
+  assert.deepEqual(h.last().map, MAP_A);
+
+  h.draft.active = false;
+  h.liveMap.transcriptionLost(); // what liveTranscriber's self-stop hook calls
+  assert.equal(h.last().live, false);
+  assert.equal(h.last().status.state, 'lost');
+  assert.match(h.last().status.message, /^Live transcription stopped/);
+  assert.deepEqual(h.last().map, MAP_A, 'the last map stays up');
+  h.say(900, 'vacation');
+  await advance(t, 20 * MIN);
+  assert.equal(h.calls.map.length, 1, 'and nothing more is asked');
+  assert.equal(h.calls.now.length, 0);
+});
+
+test('a loop that finds the transcriber gone stops too, hook or no hook', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const h = load();
+  await startLoops(h);
+  h.say(900);
+  await advance(t, 5 * MIN);
+  h.draft.active = false; // stopped without telling anyone
+  h.say(900, 'vacation');
+  await advance(t, 10 * MIN);
+  assert.equal(h.calls.map.length, 1);
+  assert.equal(h.last().status.state, 'lost');
+  assert.equal(h.last().live, false);
 });

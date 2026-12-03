@@ -330,6 +330,9 @@ function registerIpcHandlers(getMainWindow, hooks = {}) {
   liveTranscriber.setEmitter(pushTo(CHANNELS.LIVE_EVENT));
   liveFlagger.setEmitter(pushTo(CHANNELS.LIVE_EVENT));
   liveMap.setEmitter(pushToBoth(CHANNELS.MAP_STATE));
+  // Whisper failing three times running stops live transcription mid-meeting.
+  // Without this the TV went on counting minutes over a map that had stopped.
+  liveTranscriber.setOnSelfStop(() => liveMap.transcriptionLost());
   modelManager.setEmitter(pushTo(CHANNELS.LIVE_MODEL_EVENT));
 
   handleLocal(CHANNELS.LIVE_SUPPORT_GET, () => whisperLocator.support());

@@ -620,6 +620,49 @@ def test_rule6_at_most_three_points_most_important_first():
     assert [p.at for p in points] == [2, 3, 4], "back in the order they were said"
 
 
+
+def test_rule6_points_whose_numbers_differ_are_two_points():
+    """"Dec 24" and "Dec 26" share every other word, and are two decisions.
+    Collapsing them took a decision off the TV — rule 5 says it may not go."""
+    prev = _map(_subj("s1", "Holiday coverage", [0], _pt("decided", "Per-diem covers Dec 24", 2)))
+    out = _reconcile(prev, [
+        _subj("s1", "Holiday coverage", [0, 12],
+              _pt("decided", "Per-diem covers Dec 26", 13),
+              _pt("decided", "Tom covers Dec 31 night", 14),
+              _pt("decided", "Tom covers Dec 31 night shift", 15)),
+    ])
+    texts = sorted(p.text for p in _by_id(out)["s1"].points)
+    assert "Per-diem covers Dec 24" in texts, "the earlier decision stays"
+    assert "Per-diem covers Dec 26" in texts
+    assert sum("Dec 31" in t for t in texts) == 1, "a true rewording still collapses"
+
+
+def test_rule6_two_peoples_actions_are_two_actions():
+    prev = _map(_subj("s1", "Agency spend", [0],
+                      _pt("action", "send the cost breakdown", 2, who="Dev")))
+    out = _reconcile(prev, [
+        _subj("s1", "Agency spend", [0, 12],
+              _pt("action", "send the cost breakdown by Friday", 13, who="Maria")),
+    ])
+    owners = sorted(p.who for p in _by_id(out)["s1"].points)
+    assert owners == ["Dev", "Maria"]
+
+
+def test_rule2_one_shared_generic_word_does_not_make_a_rename():
+    """A reused id on "Pharmacy review" is not a better name for "Coverage
+    review": they share only "review", and no visit."""
+    prev = _map(_subj("s1", "Coverage review", [0], _pt("decided", "Tom takes Dec 25", 2)), up_to=20)
+    out = _reconcile(prev, [_subj("s1", "Pharmacy review", [25])], up_to=30)
+    titles = {s.title: s for s in out.subjects}
+    assert set(titles) == {"Coverage review", "Pharmacy review"}
+    assert titles["Coverage review"].id == "s1"
+    assert titles["Coverage review"].points[0].text == "Tom takes Dec 25"
+    assert titles["Pharmacy review"].id != "s1"
+    # A real rename that keeps the visits still keeps the subject.
+    renamed = _reconcile(prev, [_subj("s1", "Holiday cover rota", [0, 25])], up_to=30)
+    assert [s.title for s in renamed.subjects] == ["Holiday cover rota"]
+
+
 def test_rule7_a_link_must_name_another_subject():
     prev = _map(_subj("s1", "Holiday coverage", [0]), _subj("s2", "Badge-in system", [5]))
     out = _reconcile(prev, [
@@ -838,10 +881,15 @@ def test_live_map_test_endpoint_reports_what_it_had_to_repair(client):
     }
     assert result["ok"] is True and result["error"] is None
     assert result["proposed"] == 1
-    # The canned answer's s1 is "Renewal quote" — it shares a word with the
-    # sample's "Vendor renewal", so it is the same subject, better named.
-    assert result["restored"] == [] and result["renumbered"] == []
-    assert result["answeredQuestion"] is True
+    # The canned answer reuses s1 for "Renewal quote" at minute 0. The sample's
+    # s1 is "Vendor renewal" at minute 2: one shared word of two, and no shared
+    # visit, so rule 2 makes the answer a new subject and the sample's subject
+    # comes back — and the test says so, which is what the operator needs to
+    # see when a model does this.
+    assert result["restored"] == ["s1"]
+    assert result["renumbered"] == ["s1"]
+    titles = sorted(s["title"] for s in result["subjects"])
+    assert titles == ["Renewal quote", "Vendor renewal"]
 
     remote = TestClient(app, client=("203.0.113.9", 40033))
     assert remote.post("/setup/live-map-test", json={}).status_code == 403

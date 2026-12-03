@@ -400,8 +400,10 @@ every answer against the previous map before it leaves, deterministically:
 
 1. Every previous subject survives. One the model left out comes back as it
    was; one the model names as merged into another is folded into that one.
-2. **A previous id reused for something unrelated is a new subject** (no shared
-   title word and no shared visit), with a fresh id. Small models reach for
+2. **A previous id reused for something unrelated is a new subject** (titles
+   sharing no more than half of the shorter one's words — "Coverage review"
+   and "Pharmacy review" are two subjects — and no shared visit), with a fresh
+   id. Small models reach for
    `s1` every time, and without this rule a new subject overwrites an old one
    and the map stops growing while looking as if it works.
 3. A subject whose title matches another's word for word is that subject,
@@ -411,7 +413,9 @@ every answer against the previous map before it leaves, deterministically:
    then.
 5. Decisions and actions are sticky: one the model dropped comes back. An open
    question or a plain point may go, answered or superseded.
-6. Reworded duplicates collapse to one, the more important kind winning, and a
+6. Reworded duplicates collapse to one, the more important kind winning — but
+   never two whose numbers differ ("Dec 24" and "Dec 26" are two decisions), nor
+   two people's decisions or actions — and a
    subject keeps at most three points, the most important first.
 7. A link must name another subject on the map.
 8. Adjacent visits to the same subject are one chapter, and chapters are
@@ -450,10 +454,17 @@ in two minutes (three in a row, then the usual backoff), a `409` in 30 seconds.
 A rebuild whose window was capped by `LIVE_MAP_EXCERPT_CHARS` catches up 20
 seconds later rather than waiting out the interval. The two asks share the
 GPU try-lock and hold it **by token**, so an ask abandoned by `stop()` cannot
-release a lock a later ask took. A recording without live transcription (off,
-or the audio tap failed) tells the map why, instead of leaving the last
-meeting's map up, looking current. `mapLoop.test.js` runs these on a mock
-clock.
+release a lock a later ask took. Before the first map, too little speech
+means looking again in a minute, not waiting out the interval, so a slow start
+does not cost the room its first ten minutes. A recording without live
+transcription (off, or the audio tap failed) tells the map why, instead of
+leaving the last meeting's map up, looking current; and live transcription
+giving up mid-meeting (whisper failing three times running) stops the map and
+says so — the header reads *Stopped*, not a minute count over a map that is no
+longer moving. The transcriber's self-stop hook does this at once, and each
+tick checks again in case it did not. A failure on the TV is named by kind
+(home server error, not reachable, too slow, Google Drive relay), with the full
+error in the log. `mapLoop.test.js` runs these on a mock clock.
 
 **Where it lives.** In the main process, next to the live transcript it derives
 from — not in the renderer's `ctx.state`, which is persisted to `localStorage`
@@ -465,13 +476,19 @@ way it leaves the window: the main process captures the window as shown, with
 its controls hidden.
 
 **Drawing** (`app/src/renderer/js/map.js`, `styles/map.css`). The column is laid
-out at the TV's real size, 576 CSS px wide (30 % of 1920), and scaled to
-whatever width the window has, so a laptop window reads like the TV. Nothing is
-set under 24 px. A TV cannot scroll, so the page fits the column to the screen.
-First older points are written in their short form. Then the least important
-and oldest are left out. Then the oldest chapters fold into one line, and
-decisions go last: after any old chapter that shows none, and never from the
-current chapter. Whatever still fits is then given back. The AHMC faces are
+out at the TV's real size, 576 x 1080 CSS px (30 % of 1920), and scaled by the
+smaller of the two ratios to fit the window, so a laptop window reads like the
+TV and a wide one gets longer lines rather than taller type. Nothing is set
+under 24 px, and the operator's Text size scales it up, never down. A TV cannot
+scroll, so the page fits the column to the screen. First older points are
+written in their short form. Then the least important and oldest are left out.
+Then the oldest chapters fold into one line, and decisions go last: after any
+old chapter that shows none. The current chapter keeps at least its newest,
+most important point; if even that will not fit whole, every line is clamped,
+never cut mid-line. Whatever still fits is then given back. The fold line says
+when and how many, and names the first folded subject (which came first) and
+the last (the one leading into the screen); a screen reader hears the full
+list. The key lists only the marks left on screen after the fit. The AHMC faces are
 bundled (`src/renderer/fonts/`, OFL 1.1), because the fit measures text and a
 wider fallback face would leave less room for what was decided. The column is
 light in every app theme, like the TV it is for, and still follows the
