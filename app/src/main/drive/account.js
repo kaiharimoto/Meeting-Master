@@ -89,6 +89,10 @@ function createAccount({ dir, fetch: fetchImpl, openExternal, safeStorage }) {
       signedIn: Boolean(token),
       email: token ? token.email || '' : '',
       signingIn: Boolean(flow),
+      // Google refused the saved sign-in the last time it was used (revoked,
+      // or a week in "Testing"). The token file is still there, so without
+      // this the laptop went on saying "Connected as …".
+      lapsed: Boolean(token && drive && drive.authError),
     };
   }
 

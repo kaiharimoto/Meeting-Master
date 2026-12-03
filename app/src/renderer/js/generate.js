@@ -408,6 +408,10 @@ async function pollOnce() {
       id: 'pipeline',
       title: 'The recording did not reach the home PC',
       detail: job.error || 'The home PC did not take the recording. Upload it again.',
+      actions: [
+        // The attached recording if it is still there, else the file picker.
+        { label: 'Upload again', primary: true, onClick: () => guarded(onPickAudio) },
+      ],
     });
   } else if (job.state === 'failed') {
     stopPolling();

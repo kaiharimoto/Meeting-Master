@@ -15,6 +15,9 @@ const path = require('node:path');
 
 const PREFIX = 'drive:';
 const KEEP_MS = 180 * 24 * 60 * 60 * 1000; // a meeting can be reopened from History months later
+// A recording waits in Drive for a week at most (the upload's deadline), and
+// a collected one is done within hours; past this, stop following it.
+const FOLLOW_MS = 8 * 24 * 60 * 60 * 1000;
 
 function isDriveId(jobId) {
   return typeof jobId === 'string' && jobId.startsWith(PREFIX);
@@ -59,7 +62,7 @@ function createJobMap(file, now = () => Date.now()) {
     },
     resolved(rid, jobId) {
       const data = load();
-      data[rid] = { jobId, at: now() };
+      data[rid] = { ...(data[rid] || {}), jobId, at: now() };
       save(data);
     },
     /** The home PC refused the recording. Its answer is read once and then
@@ -75,7 +78,25 @@ function createJobMap(file, now = () => Date.now()) {
       const entry = load()[rid];
       return entry && entry.error ? entry.error : null;
     },
+    /** The job reached a state it will not leave by itself (ready, failed…):
+     *  nothing more to follow in the background. */
+    settled(rid, state) {
+      const data = load();
+      if (!data[rid] || data[rid].settled) return;
+      data[rid].settled = String(state);
+      save(data);
+    },
+    /** Every recording sent through Drive in the last `withinMs` that has not
+     *  settled: the ones the app follows in the background, whichever meeting
+     *  is open. Oldest first. */
+    following(withinMs = FOLLOW_MS) {
+      const cutoff = now() - withinMs;
+      return Object.entries(load())
+        .filter(([, e]) => e && !e.settled && !e.error && e.at >= cutoff)
+        .sort((a, b) => a[1].at - b[1].at)
+        .map(([rid]) => `${PREFIX}${rid}`);
+    },
   };
 }
 
-module.exports = { createJobMap, isDriveId, ridOf, PREFIX };
+module.exports = { createJobMap, isDriveId, ridOf, PREFIX, FOLLOW_MS };

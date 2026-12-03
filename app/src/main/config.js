@@ -71,11 +71,11 @@ const FIELD_TO_KEY = Object.freeze({
   pageSize: 'PAGE_SIZE',
   smtpUser: 'SMTP_USER',
   smtpPassword: 'SMTP_APP_PASSWORD',
-  // Default input device for in-app recording. The label is stored too so a
-  // Windows reinstall (which reshuffles device ids) can re-match by name.
   // How to reach the home server: 'auto' (directly when it answers, through
   // Google Drive when it does not), 'direct', or 'drive'. Blank means auto.
   relayMode: 'RELAY_MODE',
+  // Default input device for in-app recording. The label is stored too so a
+  // Windows reinstall (which reshuffles device ids) can re-match by name.
   micDeviceId: 'MIC_DEVICE_ID',
   micDeviceLabel: 'MIC_DEVICE_LABEL',
   // Live mid-meeting transcription: '1' = the Record panel checkbox defaults

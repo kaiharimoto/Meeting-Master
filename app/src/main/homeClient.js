@@ -292,6 +292,13 @@ async function fetchJob(jobId) {
   return res.json();
 }
 
+// A request that has left the folder with no answer beside it was answered,
+// and the answer then went missing (swept after 30 days, deleted by hand).
+// Google's listings can lag a moment behind a change, so that is only
+// believed when it is still true this long after it was first seen.
+const LOST_AFTER_MS = 2 * 60 * 1000;
+const lostSince = new Map(); // rid -> when the request was first seen gone
+
 async function followDriveJob(jobId) {
   const rid = ridOf(jobId);
   const jobs = link.getJobs();
@@ -300,34 +307,96 @@ async function followDriveJob(jobId) {
   const refused = jobs.failure(rid);
   if (refused) return { id: jobId, state: 'failed', error: refused, handover: true };
   const relay = requireRelay();
-  let res;
+  let got;
+  let state = null;
   try {
-    res = await relay.collect(rid);
+    got = await relay.peek(rid);
+    if (!got) {
+      state = await relay.requestState(rid);
+      // Answered between the two looks: the server writes the answer first
+      // and deletes the request after, so look once more before believing it.
+      if (state === 'gone') got = await relay.peek(rid);
+    }
   } catch (err) {
     throw new Error(`Could not check Google Drive for the home PC's answer: ${err.message}`);
   }
-  if (!res) {
-    return { id: jobId, state: 'drive_waiting', relayNote: await waitingNote(relay) };
+  if (!got) {
+    if (state === 'gone') {
+      const since = lostSince.get(rid) || Date.now();
+      lostSince.set(rid, since);
+      if (Date.now() - since >= LOST_AFTER_MS) {
+        lostSince.delete(rid);
+        const error =
+          "The home PC collected the recording, but its answer did not come back through Google Drive. " +
+          'The meeting is probably on the home PC already: look for it under Jobs on its dashboard. ' +
+          'If it is not there, upload the recording again.';
+        jobs.failed(rid, error);
+        return { id: jobId, state: 'failed', error, handover: true, lost: true };
+      }
+    } else {
+      lostSince.delete(rid);
+    }
+    return {
+      id: jobId,
+      state: 'drive_waiting',
+      relayNote: state === 'claimed' || state === 'gone'
+        ? 'The home PC has collected the recording from Google Drive and is taking it in.'
+        : await waitingNote(relay),
+    };
   }
+  lostSince.delete(rid);
+  const res = got.response;
   if (!res.ok) {
     // A terminal answer (too late, a restart mid-way, a wrong token): the job
-    // fails, and stays failed — the answer is gone from Drive once read.
-    let reason;
-    try {
-      await throwHttpError(res, 'handing the recording over through Google Drive');
-    } catch (err) {
-      reason = err.detail || err.message;
-    }
-    const error = `The home PC did not take the recording (${res.status}): ${reason} Upload it again.`;
+    // fails, and stays failed. Kept before the answer is deleted from Drive.
+    const error = await refusalMessage(res);
     jobs.failed(rid, error);
+    await got.discard().catch(() => {});
     return { id: jobId, state: 'failed', error, handover: true };
   }
-  const body = await res.json();
+  const body = await res.json().catch(() => null);
   if (!body || typeof body.id !== 'string') {
     throw new Error('The home PC took the recording from Google Drive but returned no job id.');
   }
+  // The job id is on disk before the answer leaves Drive: if the app stops
+  // between the two, the next look reads the same answer again.
   jobs.resolved(rid, body.id);
+  await got.discard().catch(() => {});
   return { id: jobId, state: 'queued' };
+}
+
+/** Why the home PC did not take a recording, in words the owner can act on.
+ *  Every one ends in what to do, and the app offers "Upload again". */
+async function refusalMessage(res) {
+  let detail = '';
+  try {
+    const body = await res.clone().json();
+    detail = typeof body.detail === 'string' ? body.detail : '';
+  } catch {
+    detail = (await res.text().catch(() => '')).slice(0, 200);
+  }
+  const relayAnswered = Boolean(res.headers.get('x-notation-relay'));
+  const again = 'Upload the recording again.';
+  if (res.status === 410) {
+    return `The home PC did not get to the recording within a week of it being sent, so it was set aside. ${again}`;
+  }
+  if (res.status === 401) {
+    return 'The home PC did not accept this laptop\'s connection code. Paste the code from the home PC\'s ' +
+      `dashboard into Settings → Reach the home server, then upload the recording again.`;
+  }
+  if (res.status === 503 && relayAnswered) {
+    return `The home PC restarted while it was taking the recording in. ${again}`;
+  }
+  if (res.status === 400 && relayAnswered) {
+    return `The home PC runs a different version of Notation and could not read the request. Update both computers, then upload the recording again.`;
+  }
+  if (res.status === 502 && relayAnswered) {
+    return `The home PC could not read the recording from Google Drive${detail ? ` (${detail})` : ''}. ${again}`;
+  }
+  if (res.status >= 500) {
+    return `The home PC failed while taking the recording in${detail ? ` (${detail})` : ''}. ${again}`;
+  }
+  return `The home PC did not take the recording${detail ? `: ${detail.replace(/\.?$/, '.')}` : ` (${res.status}).`} ${again}`;
 }
 
 let heartbeatCache = null; // { at, value }
@@ -341,14 +410,16 @@ async function waitingNote(relay) {
   const beat = heartbeatCache.value;
   const lead = 'The recording is in Google Drive, waiting for the home PC to collect it';
   if (!beat || !beat.at) {
-    return `${lead}. The home PC has never checked Drive: connect Google Drive on its dashboard too.`;
+    return `${lead}. The home PC has never checked Drive: connect Google Drive on its dashboard too, ` +
+      'with the same client file and Google account as this laptop.';
   }
   const ago = Date.now() - Number(beat.at);
   if (ago > HEARTBEAT_STALE_MS) {
     const when = new Date(Number(beat.at)).toLocaleString([], {
       weekday: 'short', hour: 'numeric', minute: '2-digit',
     });
-    return `${lead}. It last checked Drive ${when} — it may be asleep or off. The recording waits safely.`;
+    return `${lead}. It last checked Drive ${when} — it may be asleep or off, or signed out of Drive ` +
+      '(its dashboard says). The recording waits safely.';
   }
   return `${lead} (it checks every half minute).`;
 }
@@ -379,12 +450,16 @@ async function health() {
   if ((await transport.route()) === 'drive') {
     const beat = await requireRelay().heartbeat();
     if (!beat || !beat.at) {
-      throw new Error('The home server has never checked Google Drive — connect Drive on its dashboard.');
+      throw new Error(
+        'The home server has never checked Google Drive — connect Drive on its dashboard, with the same ' +
+          'client file and Google account as this laptop.'
+      );
     }
     const ago = Date.now() - Number(beat.at);
     if (ago > HEARTBEAT_STALE_MS) {
       throw new Error(
-        `The home server last checked Google Drive ${Math.round(ago / 60000)} min ago — it may be asleep or off.`
+        `The home server last checked Google Drive ${Math.round(ago / 60000)} min ago — it may be asleep or off, ` +
+          'or signed out of Drive (its dashboard says).'
       );
     }
     return { ok: true, configured: true, version: beat.version || null, via: 'drive', checkedAt: beat.at };
@@ -562,4 +637,4 @@ async function getLogTail(lines = 200) {
   return res.json();
 }
 
-module.exports = { uploadMeeting, getJob, postPdf, health, listJobs, getLogTail, getJobPrompt, retrySummary, getEmailPreview, getJobNames, applyJobNames, postLiveQuestions, postLiveMap, postLiveNow, getLiveConfig, postLiveWarmup, draftAnswers, __test: { driveTimeout, DRIVE_SLACK_MS, DRIVE_FLOOR_MS, DRIVE_JOB_CHECK_MS, recentChecks, resetHeartbeat: () => { heartbeatCache = null; } } };
+module.exports = { uploadMeeting, getJob, postPdf, health, listJobs, getLogTail, getJobPrompt, retrySummary, getEmailPreview, getJobNames, applyJobNames, postLiveQuestions, postLiveMap, postLiveNow, getLiveConfig, postLiveWarmup, draftAnswers, __test: { lostSince, LOST_AFTER_MS, driveTimeout, DRIVE_SLACK_MS, DRIVE_FLOOR_MS, DRIVE_JOB_CHECK_MS, recentChecks, resetHeartbeat: () => { heartbeatCache = null; } } };

@@ -1,0 +1,68 @@
+'use strict';
+
+// Every recording sent through Google Drive is followed from the main
+// process until it settles, whichever meeting the window has open.
+//
+// The window polls only the meeting in front of it. Before this, starting a
+// new meeting stopped all interest in the last one: its answer stayed in
+// Drive unread, and the "notes are ready" notification never came — for the
+// one case the relay exists for, a recording handed over at work and
+// finished at home while nobody watched.
+//
+// Each look is homeClient.getJob, the same call the window makes; repeats
+// within a few seconds are answered from the last look (homeClient), so the
+// window and this loop never pay twice.
+
+const SETTLED = new Set(['ready', 'pdf_received', 'emailed', 'failed']);
+const EVERY_MS = 60 * 1000;
+
+/**
+ * @param {object} deps
+ * @param {() => {following(): string[], settled(rid, state): void}} deps.jobs
+ * @param {(jobId: string) => Promise<object>} deps.getJob
+ * @param {(jobId: string, job: object) => void} deps.observe  the notifier
+ * @param {() => boolean} deps.ready  is this laptop connected to Drive?
+ */
+function createFollower({ jobs, getJob, observe, ready, everyMs = EVERY_MS }) {
+  let timer = null;
+  let running = false;
+
+  async function tick() {
+    if (running || !ready()) return;
+    running = true;
+    try {
+      const map = jobs();
+      for (const jobId of map.following()) {
+        let job;
+        try {
+          job = await getJob(jobId);
+        } catch {
+          continue; // Drive or the home PC unreachable: next minute
+        }
+        if (!job || !job.state) continue;
+        observe(jobId, job);
+        if (SETTLED.has(job.state)) map.settled(jobId.slice('drive:'.length), job.state);
+      }
+    } finally {
+      running = false;
+    }
+  }
+
+  return {
+    tick,
+    start() {
+      if (timer) return;
+      timer = setInterval(() => {
+        tick().catch(() => {});
+      }, everyMs);
+      if (timer.unref) timer.unref();
+      tick().catch(() => {});
+    },
+    stop() {
+      if (timer) clearInterval(timer);
+      timer = null;
+    },
+  };
+}
+
+module.exports = { createFollower, SETTLED, EVERY_MS };

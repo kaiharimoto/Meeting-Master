@@ -993,16 +993,22 @@
     var d = new Date(iso);
     return isNaN(d) ? "" : d.toLocaleTimeString();
   }
+  // Only a change is written: this runs every five seconds, and a live region
+  // given the same words again reads them out again.
+  function say(el, text) {
+    if (el.textContent !== text) el.textContent = text;
+  }
   function renderDrive(d) {
     var st = $("#drive-st"), cst = $("#drive-client-st");
-    cst.textContent = d.clientSaved ? "Saved: " + d.clientId : "No client file saved yet.";
+    say(cst, d.clientSaved ? "Saved: " + d.clientId : "No client file saved yet.");
     $("#drive-connect").disabled = !d.clientSaved;
     $("#drive-connect").textContent = d.signedIn ? "Sign in again" : "Connect Google Drive";
     $("#drive-disconnect").hidden = !d.signedIn;
     var r = d.relay || {};
     var line = "", bad = false;
+    $("#drive-auth").hidden = !d.signingIn || $("#drive-auth-link").getAttribute("href") === "#";
     if (d.signingIn) {
-      line = "Waiting for you to finish signing in, in the browser tab that opened…";
+      line = "Waiting for you to finish signing in, in your web browser…";
     } else if (d.signInError) {
       line = d.signInError; bad = true;
     } else if (!d.clientSaved) {
@@ -1019,7 +1025,7 @@
     } else {
       line = "Signed in as " + (d.email || "your Google account") + ". Starting…";
     }
-    st.textContent = line;
+    say(st, line);
     st.classList.toggle("err", bad);
   }
   function loadDrive() {
@@ -1052,6 +1058,10 @@
         return r.json().then(function (b) { return { ok: r.ok, body: b }; });
       }).then(function (res) {
         if (!res.ok) { $("#drive-st").textContent = res.body.detail || "Could not start the sign-in."; return; }
+        // In a browser this is a new tab; inside the Notation app it opens the
+        // system browser (main.js), because Google will not sign in inside an
+        // app's own window. If neither happened, the link below does it.
+        $("#drive-auth-link").href = res.body.authUrl;
         window.open(res.body.authUrl, "_blank", "noopener");
         loadDrive();
       });

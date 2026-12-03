@@ -457,11 +457,17 @@ function renderDrive(state) {
   if (!clientBtn || !note) return;
   const s = state || {};
   clientBtn.textContent = s.clientSaved ? 'Load a different client file…' : 'Load Google client file…';
-  connectBtn.disabled = !s.clientSaved || s.signingIn;
-  connectBtn.textContent = s.signedIn ? 'Connect again' : 'Connect Google Drive';
+  // Never locked while a sign-in is open: a tab closed by mistake would
+  // otherwise hold the button for ten minutes. A new click replaces it.
+  connectBtn.disabled = !s.clientSaved;
+  connectBtn.textContent = s.signingIn
+    ? 'Open the sign-in again'
+    : s.signedIn ? 'Connect again' : 'Connect Google Drive';
   disconnectBtn.hidden = !s.signedIn;
-  if (s.signingIn) note.textContent = 'Finish signing in in your browser…';
-  else if (s.signedIn) note.textContent = `Connected${s.email ? ` as ${s.email}` : ''}. The home PC must use this same account.`;
+  if (s.signingIn) note.textContent = 'Finish signing in in your web browser…';
+  else if (s.lapsed) {
+    note.textContent = 'Google signed this laptop out of Drive. Connect Google Drive again.';
+  } else if (s.signedIn) note.textContent = `Connected${s.email ? ` as ${s.email}` : ''}. The home PC must use this same account.`;
   else if (s.clientSaved) note.textContent = 'Client file loaded. Connect Google Drive to sign in.';
   else note.textContent = 'Not set up.';
 }
@@ -492,15 +498,26 @@ function initDriveSection() {
     try {
       renderDrive(await fn());
     } catch (err) {
-      note.textContent = err.message;
-      await refreshDriveSection().catch(() => {});
-      note.textContent = err.message;
+      // A sign-in replaced by a newer click is not a failure to report.
+      if (/replaced this one/.test(err.message)) return;
+      let st = null;
+      try {
+        st = await ctx.api.driveState();
+        renderDrive(st);
+      } catch {
+        // keep what is shown
+      }
+      // A failed reconnect leaves the earlier sign-in in place: say so.
+      const still = st && st.signedIn && !st.lapsed
+        ? ` Still connected${st.email ? ` as ${st.email}` : ''}.`
+        : '';
+      note.textContent = `${err.message}${still}`;
     }
   };
   clientBtn.addEventListener('click', () => run(() => ctx.api.driveLoadClient()));
   connectBtn.addEventListener('click', () => {
-    connectBtn.disabled = true;
-    run(() => ctx.api.driveConnect(), 'Finish signing in in your browser…');
+    connectBtn.textContent = 'Open the sign-in again';
+    run(() => ctx.api.driveConnect(), 'Finish signing in in your web browser…');
   });
   disconnectBtn.addEventListener('click', () => run(() => ctx.api.driveDisconnect()));
 }

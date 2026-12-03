@@ -25,6 +25,7 @@ const adminWindow = require('./adminWindow');
 const transport = require('./transport');
 const driveLink = require('./drive/link');
 const { createJobNotifier } = require('./jobNotifier');
+const { createFollower } = require('./drive/follower');
 
 /**
  * @param {() => import('electron').BrowserWindow|null} getMainWindow
@@ -154,12 +155,28 @@ function registerIpcHandlers(getMainWindow, hooks = {}) {
     },
   });
 
-  handle(CHANNELS.JOB_STATUS, async (jobId) => {
-    const job = await homeClient.getJob(jobId);
+  const windowFocused = () => {
     const win = getMainWindow();
-    observeJob(jobId, job, { focused: Boolean(win && !win.isDestroyed() && win.isFocused()) });
+    return Boolean(win && !win.isDestroyed() && win.isFocused());
+  };
+  let windowJob = null; // the job the window last asked about: its own toast covers it
+
+  handle(CHANNELS.JOB_STATUS, async (jobId) => {
+    windowJob = jobId;
+    const job = await homeClient.getJob(jobId);
+    observeJob(jobId, job, { focused: windowFocused() });
     return job;
   });
+
+  // Recordings sent through Drive are followed until they settle even when
+  // the window has moved on to another meeting (drive/follower.js).
+  const follower = createFollower({
+    jobs: () => driveLink.getJobs(),
+    getJob: (jobId) => homeClient.getJob(jobId),
+    observe: (jobId, job) => observeJob(jobId, job, { focused: windowFocused() && jobId === windowJob }),
+    ready: () => config.get().mode !== 'server' && transport.driveReady(),
+  });
+  follower.start();
 
   handle(CHANNELS.JOB_SUMMARIZE_RETRY, async (jobId) => {
     if (!jobId) throw new Error('No job to re-summarize.');

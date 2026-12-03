@@ -30,7 +30,27 @@ class FakeGoogle {
     this.sessions = new Map();
     this.calls = [];
     this.clock = Date.now();
+    this.failures = []; // [{method, path: RegExp, status, times}] — status 0 = connection dropped
+    this.partialNext = 0; // keep only this many bytes of the next upload piece
     this.fetch = this.fetch.bind(this);
+  }
+
+  /** The next `times` calls matching `method` and `path` fail: with `status`,
+   *  or with a dropped connection when `status` is 0. */
+  fail(method, path, status, times = 1) {
+    this.failures.push({ method, path, status, times });
+  }
+
+  /** What the owner does with the folder in the Drive web page: into the bin,
+   *  with everything in it. */
+  trash(fid) {
+    const f = this.files.get(fid);
+    if (f) f.trashed = true;
+  }
+
+  isTrashed(f) {
+    if (f.trashed) return true;
+    return (f.parents || []).some((p) => this.files.has(p) && this.isTrashed(this.files.get(p)));
   }
 
   add(name, content, props, { mime = 'application/json' } = {}) {
@@ -56,6 +76,12 @@ class FakeGoogle {
     const u = new URL(url);
     const method = (init.method || 'GET').toUpperCase();
     this.calls.push(`${method} ${u.pathname}`);
+    const failure = this.failures.find((f) => f.times > 0 && f.method === method && f.path.test(`${u.pathname}${u.search}`));
+    if (failure) {
+      failure.times -= 1;
+      if (!failure.status) throw new TypeError('fetch failed', { cause: new Error('ECONNRESET') });
+      return json(failure.status, { error: { code: failure.status, message: 'Backend Error' } });
+    }
     const headers = new Headers(init.headers || {});
     const body = init.body === undefined || init.body === null ? Buffer.alloc(0) : Buffer.from(
       typeof init.body === 'string' ? init.body : init.body instanceof Uint8Array ? init.body : String(init.body)
@@ -150,6 +176,7 @@ class FakeGoogle {
     if (!q.includes('trashed = false')) throw new Error('every relay query must exclude the bin');
     const wanted = [...q.matchAll(PROP)].map(([, k, v]) => [k.replace(/\\'/g, "'"), v.replace(/\\'/g, "'")]);
     const hits = [...this.files.values()]
+      .filter((f) => !this.isTrashed(f))
       .filter((f) => wanted.every(([k, v]) => f.appProperties[k] === v))
       .sort((a, b) => a.createdTime.localeCompare(b.createdTime))
       .slice(0, Number(params.get('pageSize') || 100));
@@ -179,16 +206,30 @@ class FakeGoogle {
 
   resume(sid, headers, body) {
     const sess = this.sessions.get(sid);
-    const m = /bytes (\d+)-(\d+)\/(\d+)/.exec(headers.get('content-range') || '');
-    if (!m) throw new Error('every chunk carries a Content-Range');
-    const [start, end, total] = m.slice(1).map(Number);
-    if (start !== sess.buf.length) throw new Error('chunks must arrive in order');
-    sess.buf = Buffer.concat([sess.buf, body]);
-    if (sess.buf.length < total) {
-      return new Response(null, { status: 308, headers: { range: `bytes=0-${end}` } });
+    if (!sess) return json(404, { error: { code: 404, message: 'Not Found' } });
+    const range = headers.get('content-range') || '';
+    const held = () => (sess.buf.length
+      ? new Response(null, { status: 308, headers: { range: `bytes=0-${sess.buf.length - 1}` } })
+      : new Response(null, { status: 308 }));
+    // Documented status check: an empty PUT with "bytes */total" asks how
+    // much the session has.
+    if (/^bytes \*\/\d+$/.test(range)) {
+      if (sess.done) return json(200, { id: sess.done });
+      return held();
     }
+    const m = /bytes (\d+)-(\d+)\/(\d+)/.exec(range);
+    if (!m) throw new Error('every chunk carries a Content-Range');
+    const [start, , total] = m.slice(1).map(Number);
+    if (start !== sess.buf.length) throw new Error('chunks must arrive in order');
+    let piece = body;
+    if (this.partialNext) {
+      piece = body.subarray(0, this.partialNext);
+      this.partialNext = 0;
+    }
+    sess.buf = Buffer.concat([sess.buf, piece]);
+    if (sess.buf.length < total) return held();
     const id = this.create(sess.meta, sess.buf);
-    this.sessions.delete(sid);
+    sess.done = id;
     return json(200, { id });
   }
 
@@ -216,15 +257,17 @@ class FakeGoogle {
       const req = JSON.parse(f.content.toString());
       const out = answer(req, this);
       if (!out) continue;
-      const { status, body, contentType = 'application/json' } = out;
-      this.add(`res-${req.rid}.json`, JSON.stringify({
+      const { status, body, contentType = 'application/json', relay = false } = out;
+      const doc = {
         v: 1,
         rid: req.rid,
         status,
         contentType,
         encoding: 'utf-8',
         body: typeof body === 'string' ? body : JSON.stringify(body),
-      }), { notation: 'res', rid: req.rid });
+      };
+      if (relay) doc.relay = true;
+      this.add(`res-${req.rid}.json`, JSON.stringify(doc), { notation: 'res', rid: req.rid });
       this.files.delete(f.id);
     }
   }

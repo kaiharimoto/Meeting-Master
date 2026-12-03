@@ -64,7 +64,7 @@ function popRow(key, value) {
 
 function liveEventsText(s) {
   if (s.sse === 'connected') return 'connected';
-  if (s.via === 'drive') return 'not through Google Drive — jobs are checked every 15 s';
+  if (s.via === 'drive') return 'none via Google Drive';
   if (s.sseRejected) return 'token rejected — paste the connection code in Settings';
   return s.sse === 'connecting' ? 'reconnecting…' : 'off';
 }
@@ -79,6 +79,13 @@ function renderPopover() {
     popRow('Last event', ago(s.lastEventAt)),
     popRow('Server version', s.serverVersion || '—')
   );
+  if (s.reachability !== 'ok' && s.reason) {
+    // The reason the last check gave, e.g. "has never checked Google Drive —
+    // connect Drive on its dashboard": the fix, not just the symptom.
+    const why = popRow('Why', s.reason);
+    why.classList.add('pop-row-why');
+    popoverEl.append(why);
+  }
   const openSettings = document.createElement('button');
   openSettings.type = 'button';
   openSettings.className = 'btn btn-secondary btn-small';

@@ -24,10 +24,25 @@ function noteFor(job) {
     };
   }
   if (job.state === 'ready') {
-    if (job.summary == null && !job.summaryError) {
+    if (job.summaryError) {
+      // The transcript is safe; only the AI step failed. Saying "notes are
+      // ready" here sent the owner to an empty summary.
+      return {
+        title: 'The notes could not be written',
+        body: `The transcript is ready, but the AI step failed: ${String(job.summaryError).slice(0, 120).replace(/\.?\s*$/, '.')} ` +
+          'Open Notation and press Retry summary.',
+      };
+    }
+    if (job.summary == null) {
       return {
         title: 'The transcript is ready',
         body: 'Check the names it found, then start the AI.',
+      };
+    }
+    if (job.questionsError) {
+      return {
+        title: 'Your meeting notes are ready',
+        body: 'Open Notation to review them. The questions asked could not be picked out; add any by hand.',
       };
     }
     return {

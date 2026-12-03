@@ -628,6 +628,15 @@ kbd {
   white-space: nowrap;
 }
 
+/* The reason is the fix ("connect Drive on its dashboard"): it wraps, never
+   cut off at the edge. */
+.server-popover .pop-row-why .pop-val {
+  white-space: normal;
+  overflow: visible;
+  font-weight: var(--fw-regular);
+  max-width: 28ch;
+}
+
 .connection-info {
   font-size: var(--fs-2xs);
   color: var(--ink-faint);

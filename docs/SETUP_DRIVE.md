@@ -13,7 +13,9 @@ Cloud console.
 > information, use a Google Workspace account covered by your organisation's
 > Business Associate Agreement with Google, not a personal Gmail account, and
 > check with your compliance office first. A personal account is fine for
-> trying it out with a test recording.
+> trying it out with a test recording. Until compliance has said yes, press
+> **Disconnect** on both computers when you have finished testing, so no real
+> meeting goes that way by accident.
 
 ## What you need
 
@@ -35,7 +37,8 @@ the ones it used when this was written.
 3. **Describe the app.** Go to *Google Auth Platform* (it may be under *APIs &
    Services* → *OAuth consent screen*) → *Get started*.
    - App name `Notation`. Use your own address for the support and contact
-     email.
+     email. Leave the logo, app domain and authorised domain fields empty;
+     a Desktop app does not need them.
    - **Audience: External.** If the account is a Google Workspace one and the
      page offers **Internal**, choose that instead; then skip step 4.
 4. **Publish it.** *Audience* → *Publish app* → confirm, so the status says
@@ -49,8 +52,13 @@ the ones it used when this was written.
    - Application type: **Desktop app**. Not *Web application*: Notation
      refuses that type, because it cannot sign in from a computer.
    - Name it `Notation` → *Create*.
-   - **Download JSON.** This file is the client file the next steps ask for.
+   - **Download JSON before you close that window.** Google shows the
+     client's secret only when the client is created, and the file is no
+     use without it. This file is the client file the next steps ask for.
      Keep it; you will load the same file on both computers.
+   - *Missed it?* Open the client, choose *Add secret*, and download the file
+     again. Or delete the client and make a new one; nothing else depends on
+     it yet.
 
 ## 2. Connect the home PC
 
@@ -58,17 +66,28 @@ On the home PC, open `http://127.0.0.1:8080/setup` and find the **Google Drive
 relay** card.
 
 1. Under *Client file*, choose the JSON file → *Save client file*.
-2. *Connect Google Drive* → sign in with the account → allow.
+2. *Connect Google Drive*. Google's sign-in opens **in your web browser**,
+   not in Notation. Sign in with the account → allow. If no browser tab
+   opens, use the *Open Google's sign-in page* link that appears.
 3. The card now says the relay is running and names the account.
+
+If your account is a Google Workspace one, its admin may block apps they
+have not approved; the sign-in page then says the app is blocked. Ask the
+admin to allow it, or try it out with a personal account first.
 
 ## 3. Connect the laptop
 
 In Notation on the laptop: **Settings** → *Reach the home server*.
 
-1. *Load Google client file…* → choose the **same** JSON file.
-2. *Connect Google Drive* → your browser opens → sign in with the **same**
-   account → allow. The browser says you can close the tab.
-3. Leave *Reach the home server* on **Automatically**. The laptop goes
+1. Copy the client file to the laptop the way you would any private file
+   (a USB stick, or an email to yourself). It is a key to your relay: do not
+   share it.
+2. *Load Google client file…* → choose the **same** JSON file.
+3. *Connect Google Drive* → your web browser opens → sign in with the
+   **same** account → allow. The browser says you can close the tab. If you
+   closed it too soon, press the button again (it now says *Open the sign-in
+   again*).
+4. Leave *Reach the home server* on **Automatically**. The laptop goes
    directly when it can (at home), and through Drive when it cannot (at
    work).
 
@@ -79,17 +98,19 @@ The laptop then waits for a home PC that never answers.
 
 ## 4. Check it
 
-At home, set *Reach the home server* to **Through Google Drive only** for a
-moment:
+At home, set *Reach the home server* to **Through Google Drive only** and
+press **Save**:
 
-1. The server status should say **Online via Google Drive**.
+1. The server status (bottom of the sidebar) should say **Online via Google
+   Drive** within half a minute. If it says *Server unreachable*, click it:
+   the *Why* line says what to fix.
 2. Record a few seconds and upload it.
 3. The meeting says it is waiting for the home PC to collect it. Within a
    minute it moves on to transcribing.
 4. When the notes are ready, a notification appears if Notation is not in
    front.
 
-Set it back to **Automatically** afterwards.
+Set it back to **Automatically** and press **Save** afterwards.
 
 ## Using it
 
@@ -101,10 +122,14 @@ Set it back to **Automatically** afterwards.
   laptop to check the names first and click *Start AI*. So the home PC writes
   the notes in one go. You can still fix the names afterwards and run *Start
   AI* again.
-- **The notification** comes when the notes are ready, if Notation is open
-  but not the window in front. If Notation was closed, nothing pops up. The
-  meeting picks up where it was the next time you open Notation. Open the
-  meeting to adjust the notes.
+- **The home PC works only while it is awake.** To find the notes ready in
+  the morning, set it not to sleep overnight (or to wake for the server).
+- **The notification** comes when the notes are ready (or when they could
+  not be written), if Notation is open but not the window in front. That
+  holds for every meeting sent through Drive, not only the one on screen:
+  starting a new meeting does not stop the app following the last one. If
+  Notation was closed, nothing pops up; the meeting picks up where it was the
+  next time you open it. Open the meeting to adjust the notes.
 - **Nothing piles up in your Drive.** Each request, recording and answer is
   deleted as soon as it is read. Anything never collected is cleared after an
   hour. The one exception is the short note that tells the laptop which job
@@ -117,10 +142,12 @@ Set it back to **Automatically** afterwards.
 
 | What you see | What it means | What to do |
 | --- | --- | --- |
-| "The home PC has never checked Drive" | The home PC is not connected to Drive, or it uses a different client file or account. | Do step 2 on the home PC, with the same file and account as the laptop. |
-| "It last checked Drive … — it may be asleep or off" | The home PC is asleep, off, or its server is not running. | Wake it. The recording waits safely in Drive for up to a week. |
+| "The home PC has never checked Drive" | The home PC is not connected to Drive, or it uses a different client file or account. Its dashboard can say *running* and still be on another account. | On the home PC's dashboard, check the account it names. Do step 2 again with the same file and account as the laptop. |
+| "It last checked Drive … — it may be asleep or off, or signed out" | The home PC is asleep, off, its server is not running, or Google signed it out of Drive. | Wake it and look at its dashboard's Drive card. The recording waits safely in Drive for up to a week. |
 | "Google signed this laptop out of Drive … In production" | The consent screen is still in *Testing* (it happens every 7 days), or access was removed in your Google account. | Do step 1.4, then *Connect Google Drive* again on whichever computer says so. |
-| "The recording did not reach the home PC" | The home PC refused it. Either it reached the recording more than a week late, or it restarted halfway through taking it. | Upload the recording again. |
+| "The recording did not reach the home PC" | The home PC refused it; the message says why (more than a week late, a restart halfway through, a connection code that no longer matches). | Do what the message says, then press *Upload again*. |
+| "…its answer did not come back through Google Drive" | The home PC took the recording, but the note saying which job it became went missing (for example, deleted by hand). | Look for the meeting under *Jobs* on the home PC's dashboard. If it is not there, upload it again. |
+| "The client file has no client_id/client_secret pair in it" | The file was downloaded without its secret. | Step 1.5, *Missed it?* |
 | "That is a 'Web application' client" | The client file is the wrong type. | Make a **Desktop app** client (step 1.5). |
 | "No secure key store" (laptop) | The laptop has nowhere safe to keep the sign-in. | On Windows and macOS this does not happen. On Linux, install and unlock a keyring. |
 | The browser cannot open the sign-in page at work | The work network blocks Google sign-in pages. | Connect once at home; the sign-in is kept. |

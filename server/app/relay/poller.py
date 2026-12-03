@@ -26,7 +26,10 @@ Three rules keep that from being a hole:
 * The in-process call comes from client address "drive-relay", so the
   loopback guard on /setup refuses it even if the allow-list ever slipped.
 * The laptop's token is checked by the routes themselves. A file in the folder
-  without the right token gets the same 401 it would get over the network.
+  without the right token gets the same 401 it would get over the network —
+  and a request with an attachment is checked HERE first, before anything is
+  downloaded. Nothing a request says is ever joined into a path: its id must
+  look like one the laptop makes, and scratch folders get names of their own.
 
 And three that keep it honest about time:
 
@@ -36,7 +39,12 @@ And three that keep it honest about time:
   was asleep) is answered 410 rather than run: nobody is waiting for it, and
   running a stale upload would create a meeting the laptop already gave up on.
 * A request claimed by a previous run of this process that died mid-way is
-  answered 503 "restarted", never silently re-run.
+  answered 503 "restarted", never silently re-run. Within one run, a request
+  is run once: if its answer cannot be written, or it cannot be deleted, the
+  next cycle retries the writing and the deleting, never the request.
+* Answers the relay writes itself (rather than a route) carry ``"relay":
+  true``, so the laptop can tell "the relay could not do this" from the
+  route's own status — a 503 from a restart is not "switched off".
 
 Drive is a mailbox, not storage: request, attachment and answer are deleted
 once read, and a sweep removes anything an hour old that nobody collected —
@@ -53,9 +61,11 @@ import base64
 import json
 import logging
 import re
+import secrets
 import shutil
 import time
 import uuid
+from collections import deque
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -78,6 +88,15 @@ STALE_SEC = 60 * 60
 JOB_ANSWER_KEEP_SEC = 30 * 24 * 60 * 60
 MAX_CONCURRENT = 4
 PROTOCOL = 1
+# The request ids the laptop makes (drive/relay.js newRid): base-36 time, a
+# dash, twelve hex digits. Anything else did not come from a laptop of ours.
+_RID = re.compile(r"[0-9a-z]{1,16}-[0-9a-f]{12}")
+# A Drive file id, as Google issues them.
+_FILE_ID = re.compile(r"[A-Za-z0-9_-]{10,200}")
+# Requests finished this run, remembered so a listing that lags a delete
+# cannot make one look like a request a dead run left behind.
+_FINISHED_KEEP = 500
+_ANSWER_TRIES = 3
 
 # The routes the laptop calls (app/src/main/homeClient.js), and no others.
 ALLOWED: tuple[tuple[str, re.Pattern], ...] = tuple(
@@ -97,7 +116,25 @@ ALLOWED: tuple[tuple[str, re.Pattern], ...] = tuple(
 
 
 def allowed(method: str, path: str) -> bool:
-    return any(m == method and pat.match(path) for m, pat in ALLOWED)
+    # fullmatch: "$" also matches before a trailing newline.
+    return any(m == method and pat.fullmatch(path) for m, pat in ALLOWED)
+
+
+def _token_ok(auth) -> bool:
+    """The check the routes make (auth.verify_token), made before the relay
+    downloads anything for a request."""
+    expected = get_settings().BEARER_TOKEN.strip()
+    scheme, _, token = str(auth or "").partition(" ")
+    if not expected or scheme.lower() != "bearer" or not token:
+        return False
+    return secrets.compare_digest(token.encode("utf-8"), expected.encode("utf-8"))
+
+
+def _safe_name(name: str, index: int) -> str:
+    """A file name for the scratch folder: the extension kept (ffmpeg reads
+    it), nothing that could climb out or hide."""
+    base = re.sub(r"[^A-Za-z0-9._-]", "_", Path(str(name)).name)[-80:].lstrip(".")
+    return f"{index}-{base or 'file'}"
 
 
 @dataclass
@@ -145,30 +182,54 @@ class Relay:
         self._beat_at = 0.0
         self._beat_id: str | None = None
         self._swept_at = 0.0
+        # fid -> a finished request whose answer or delete has not gone
+        # through yet: retried each cycle, never run again.
+        self.done: dict[str, dict] = {}
+        self.finished: deque[str] = deque(maxlen=_FINISHED_KEEP)
+
+    def use(self, drive: Drive) -> None:
+        """A new sign-in: the same relay, the same run, on the new session.
+        A new Relay here had a new boot id, and answered this run's own
+        requests still in flight as left behind by a restart."""
+        self.drive = drive
+        self._beat_id = None
 
     @property
     def interval(self) -> float:
         return POLL_ACTIVE_SEC if time.monotonic() < self.active_until else POLL_IDLE_SEC
 
+    def _start(self, fid: str, work) -> None:
+        self.inflight[fid] = asyncio.create_task(work)
+        self.inflight[fid].add_done_callback(lambda _t, k=fid: self.inflight.pop(k, None))
+
     async def cycle(self) -> None:
+        if time.monotonic() - self._swept_at >= SWEEP_SEC:
+            # Look the folder up again now and then: one the owner put in the
+            # bin keeps its id, and every file made in it is binned too.
+            self.drive.forget_root()
         reqs = await self.drive.find({KIND: "req"}, fields="id,name,appProperties,createdTime")
         for f in reqs:
             fid = f["id"]
             props = f.get("appProperties") or {}
             rid = props.get("rid") or ""
-            if fid in self.inflight or not rid:
+            if fid in self.inflight or fid in self.finished:
+                continue
+            if not _RID.fullmatch(rid):
+                # Not made by a laptop of ours; its id must never name a folder.
+                log.warning("Drive relay: dropped a request with a malformed id")
+                try:
+                    await self.drive.delete(fid)
+                except DriveError:
+                    pass
+                continue
+            if fid in self.done:
+                self._start(fid, self._finish(fid, **self.done[fid]))
                 continue
             claimed = props.get("claimed")
-            if claimed and claimed != self.boot:
-                # A previous run of this server took it and never answered.
-                try:
-                    keep = _keep_for(json.loads(await self.drive.read(fid)))
-                except (DriveError, ValueError):
-                    keep = None
-                await self._answer(rid, 503, {
-                    "detail": "The home server restarted while handling this. Try again."
-                }, keep=keep)
-                await self._discard(fid, props)
+            if claimed:
+                # A previous run of this server took it and never answered
+                # (or this run did, and has no record of finishing it).
+                self._start(fid, self._restarted(fid, rid, props))
                 continue
             try:
                 await self.drive.set_props(fid, {"claimed": self.boot})
@@ -178,8 +239,7 @@ class Relay:
                 raise
             self.active_until = time.monotonic() + ACTIVE_FOR_SEC
             _set(lastRequestAt=_now_iso())
-            self.inflight[fid] = asyncio.create_task(self._handle(fid, rid, props))
-            self.inflight[fid].add_done_callback(lambda _t, k=fid: self.inflight.pop(k, None))
+            self._start(fid, self._handle(fid, rid, props))
         _set(lastPollAt=_now_iso(), inFlight=sorted(self.inflight))
         now = time.monotonic()
         if now - self._beat_at >= HEARTBEAT_SEC:
@@ -199,32 +259,81 @@ class Relay:
     async def _handle(self, fid: str, rid: str, props: dict) -> None:
         async with self.sem:
             keep = None
+            relay = False
             try:
                 req = json.loads(await self.drive.read(fid))
                 keep = _keep_for(req)
-                status, body, ctype = await self._dispatch(rid, req)
+                status, body, ctype, relay = await self._dispatch(rid, req)
             except DriveError as exc:
-                status, body, ctype = 502, {"detail": f"The Drive relay could not read this request: {exc}"}, None
+                status, body, ctype, relay = 502, {"detail": f"The Drive relay could not read this request: {exc}"}, None, True
             except Exception as exc:  # noqa: BLE001 — every request gets an answer
                 log.exception("Drive relay: request %s failed", rid)
-                status, body, ctype = 500, {"detail": f"The Drive relay failed: {exc}"}, None
-            try:
-                await self._answer(rid, status, body, ctype, keep=keep)
-                STATUS.handled += 1
-            except DriveError:
-                log.exception("Drive relay: could not write the answer to %s", rid)
-            await self._discard(fid, props)
+                status, body, ctype, relay = 500, {"detail": f"The Drive relay failed: {exc}"}, None, True
+        # Recorded before anything can fail: from here on this request is
+        # answered and deleted, however many cycles that takes, and never run
+        # again.
+        self.done[fid] = {"rid": rid, "props": props, "status": status, "body": body,
+                          "ctype": ctype, "keep": keep, "relay": relay, "answered": False}
+        await self._finish(fid, **self.done[fid])
 
-    async def _dispatch(self, rid: str, req: dict) -> tuple[int, object, str | None]:
+    async def _restarted(self, fid: str, rid: str, props: dict) -> None:
+        try:
+            keep = _keep_for(json.loads(await self.drive.read(fid)))
+        except (DriveError, ValueError):
+            keep = None
+        except Exception:  # noqa: BLE001
+            keep = None
+        self.done[fid] = {"rid": rid, "props": props, "status": 503, "ctype": None, "keep": keep,
+                          "relay": True, "answered": False,
+                          "body": {"detail": "The home server restarted while handling this. Try again."}}
+        await self._finish(fid, **self.done[fid])
+
+    async def _finish(self, fid: str, *, rid: str, props: dict, status: int, body, ctype,
+                      keep, relay: bool, answered: bool) -> None:
+        """Write the answer (a few tries), then delete the request. Whatever
+        does not go through stays in ``done`` for the next cycle."""
+        if not answered:
+            for attempt in range(_ANSWER_TRIES):
+                try:
+                    await self._answer(rid, status, body, ctype, keep=keep, relay=relay)
+                    break
+                except Exception:  # noqa: BLE001 — Drive, or the network under it
+                    if attempt == _ANSWER_TRIES - 1:
+                        log.exception("Drive relay: could not write the answer to %s; will retry", rid)
+                        return
+                    await asyncio.sleep(2 ** attempt)
+            self.done[fid]["answered"] = True
+            STATUS.handled += 1
+        try:
+            await self._discard(fid, props)
+        except Exception:  # noqa: BLE001
+            log.warning("Drive relay: could not delete a handled request (%s); will retry", fid)
+            return
+        self.done.pop(fid, None)
+        self.finished.append(fid)
+
+    async def _dispatch(self, rid: str, req: dict) -> tuple[int, object, str | None, bool]:
+        """(status, body, content type, whether the RELAY answered rather
+        than a route)."""
         if int(req.get("v") or 0) != PROTOCOL:
-            return 400, {"detail": "This laptop speaks a different relay version — update both."}, None
+            return 400, {"detail": "This laptop speaks a different relay version — update both."}, None, True
         method = str(req.get("method") or "GET").upper()
         path = str(req.get("path") or "")
         if not allowed(method, path):
-            return 403, {"detail": f"{method} {path} is not available through the Drive relay."}, None
+            return 403, {"detail": f"{method} {path} is not available through the Drive relay."}, None, True
         deadline = req.get("deadline")
         if isinstance(deadline, (int, float)) and deadline / 1000 < time.time():
-            return 410, {"detail": "This request reached the home server after the laptop stopped waiting."}, None
+            return 410, {"detail": "This request reached the home server after the laptop stopped waiting."}, None, True
+        attached = req.get("files") or {}
+        if attached:
+            # Nothing is downloaded for a request the route would refuse.
+            if not _token_ok(req.get("auth")):
+                return 401, {"detail": "Unauthorized"}, None, False
+            if not isinstance(attached, dict) or not all(
+                isinstance(ref, dict) and _FILE_ID.fullmatch(str(ref.get("id") or ""))
+                for ref in attached.values()
+            ):
+                return 400, {"detail": "The request names an attachment it does not have."}, None, True
 
         headers = {}
         if req.get("auth"):
@@ -233,13 +342,12 @@ class Relay:
         scratch: Path | None = None
         handles = []
         try:
-            attached = req.get("files") or {}
             if attached:
-                scratch = gdrive.drive_dir(self.settings) / "incoming" / rid
+                scratch = gdrive.drive_dir(self.settings) / "incoming" / uuid.uuid4().hex
                 scratch.mkdir(parents=True, exist_ok=True)
                 files = {}
-                for name, ref in attached.items():
-                    dest = scratch / Path(str(ref.get("name") or name)).name
+                for i, (name, ref) in enumerate(attached.items()):
+                    dest = scratch / _safe_name(ref.get("name") or name, i)
                     await self.drive.download(str(ref["id"]), dest)
                     fh = dest.open("rb")
                     handles.append(fh)
@@ -255,7 +363,7 @@ class Relay:
             async with httpx.AsyncClient(transport=transport, base_url="http://drive-relay",
                                          timeout=None) as client:
                 res = await client.request(method, path, **kw)
-            return res.status_code, res.content, res.headers.get("content-type")
+            return res.status_code, res.content, res.headers.get("content-type"), False
         finally:
             for fh in handles:
                 fh.close()
@@ -263,7 +371,7 @@ class Relay:
                 shutil.rmtree(scratch, ignore_errors=True)
 
     async def _answer(self, rid: str, status: int, body, ctype: str | None = None,
-                      *, keep: str | None = None) -> None:
+                      *, keep: str | None = None, relay: bool = False) -> None:
         if isinstance(body, (bytes, bytearray)):
             raw = bytes(body)
         else:
@@ -279,16 +387,18 @@ class Relay:
             "encoding": "utf-8" if textual else "base64",
             "body": raw.decode("utf-8", "replace") if textual else base64.b64encode(raw).decode(),
         }
+        if relay:
+            doc["relay"] = True
         props = {KIND: "res", "rid": rid}
         if keep:
             props["keep"] = keep
         await self.drive.create(f"res-{rid}.json", json.dumps(doc).encode(), props)
 
     async def _discard(self, fid: str, props: dict) -> None:
-        try:
-            await self.drive.delete(fid)
-        except DriveError:
-            log.warning("Drive relay: could not delete a handled request (%s)", fid)
+        """Delete a handled request and its attachments. Raises if the request
+        itself could not be deleted: left in the folder, it must not look like
+        new work."""
+        await self.drive.delete(fid)
         # Attachments are found by property, not trusted from the request body:
         # a request that failed to parse must still not leave its recording behind.
         rid = props.get("rid")
@@ -382,17 +492,20 @@ async def relay_loop(app, *, http: httpx.AsyncClient | None = None) -> None:
             token = gdrive.load_token(settings)
             if client is None:
                 _set(state="off", email="", message="")
-                relay, key = None, None
+                key = None  # the relay itself is kept: its run, and its requests in flight
                 await asyncio.sleep(POLL_IDLE_SEC)
                 continue
             if token is None:
                 _set(state="signed_out", email="", message="Connect Google Drive to start the relay.")
-                relay, key = None, None
+                key = None
                 await asyncio.sleep(POLL_IDLE_SEC)
                 continue
             if (client.client_id, token.refresh_token) != key:
                 key = (client.client_id, token.refresh_token)
-                relay = Relay(app, Drive(client, token, http), settings)
+                if relay is None:
+                    relay = Relay(app, Drive(client, token, http), settings)
+                else:
+                    relay.use(Drive(client, token, http))
             try:
                 await relay.cycle()
                 _set(state="running", email=token.email, message="")

@@ -32,6 +32,21 @@ const KIND = 'notation';
 const MULTIPART_MAX = 4 * 1024 * 1024; // above this, a resumable upload
 const CHUNK = 8 * 1024 * 1024; // resumable chunks: a multiple of 256 KiB, as required
 
+// A workplace uplink drops now and then, and a meeting is ~600 MB. Google's
+// guide for resumable uploads: on a 5xx, a 429 or a broken connection, wait
+// (exponentially longer each time), ask the session how much it has, and go
+// on from there. A 404 means the session itself has gone (they last a week).
+const UPLOAD_TRIES = 6;
+const BACKOFF_MAX_MS = 30000;
+// One piece may take a while on a slow uplink, but a connection that has
+// silently died must not hold the upload for ever: after this, the piece is
+// treated as broken off and resumed.
+const PIECE_TIMEOUT_MS = 5 * 60 * 1000;
+// The Notation folder is looked up again after this long, so a folder someone
+// put in the bin is replaced instead of swallowing every file sent into it
+// (a file made in a binned folder is binned too, and nobody finds it).
+const ROOT_TTL_MS = 5 * 60 * 1000;
+
 class DriveError extends Error {
   constructor(message, status = 0) {
     super(message);
@@ -143,6 +158,13 @@ async function exchangeCode(fetchImpl, client, code, verifier, redirectUri) {
   return { refreshToken: body.refresh_token, email: emailFromIdToken(body.id_token) };
 }
 
+/** The next byte Google wants, from a 308's Range header ("bytes=0-N").
+ *  No Range header: it has nothing yet. */
+function received(rangeHeader) {
+  const m = /bytes=0-(\d+)/.exec(rangeHeader || '');
+  return m ? Number(m[1]) + 1 : 0;
+}
+
 function q(value) {
   return `'${String(value).replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`;
 }
@@ -164,16 +186,23 @@ function propsQuery(props) {
  * @param {string} opts.refreshToken
  */
 class Drive {
-  constructor({ fetch: fetchImpl, client, refreshToken, now = () => Date.now(), chunk = CHUNK }) {
+  constructor({
+    fetch: fetchImpl, client, refreshToken, now = () => Date.now(), chunk = CHUNK,
+    sleep = (ms) => new Promise((r) => setTimeout(r, ms)), pieceTimeoutMs = PIECE_TIMEOUT_MS,
+  }) {
     if (chunk % (256 * 1024) !== 0) throw new Error('Upload pieces must be a multiple of 256 KiB.');
     this.chunk = chunk;
     this.fetch = fetchImpl;
     this.client = client;
     this.refreshToken = refreshToken;
     this.now = now;
+    this.sleep = sleep;
+    this.pieceTimeoutMs = pieceTimeoutMs;
     this.access = '';
     this.expires = 0;
     this.rootId = null;
+    this.rootAt = 0;
+    this.authError = '';
   }
 
   async bearer() {
@@ -196,6 +225,7 @@ class Drive {
     const body = await jsonOrEmpty(res);
     if (res.status !== 200 || !body.access_token) {
       if (['invalid_grant', 'unauthorized_client', 'invalid_client'].includes(body.error)) {
+        this.authError = body.error;
         // invalid_grant is OAuth's word for a refresh token that was revoked
         // or has expired. Google expires them after SEVEN DAYS while the
         // consent screen is in "Testing" — documented, and the likeliest
@@ -211,6 +241,7 @@ class Drive {
     }
     this.access = body.access_token;
     this.expires = this.now() + Number(body.expires_in || 3600) * 1000;
+    this.authError = '';
     return this.access;
   }
 
@@ -255,106 +286,195 @@ class Drive {
   /** The Notation folder. Whichever end gets here first makes it; the oldest
    *  wins if both did at once. */
   async root() {
-    if (this.rootId) return this.rootId;
+    if (this.rootId && this.now() - this.rootAt < ROOT_TTL_MS) return this.rootId;
     const found = await this.find({ [KIND]: 'root' }, { fields: 'id,createdTime', limit: 10 });
     if (found.length) {
       this.rootId = found[0].id;
-      return this.rootId;
+    } else {
+      const res = await this.call('POST', `${API}/files?fields=id`, {
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: ROOT_NAME, mimeType: FOLDER_MIME, appProperties: { [KIND]: 'root' } }),
+      });
+      this.rootId = (await jsonOrEmpty(res)).id;
     }
-    const res = await this.call('POST', `${API}/files?fields=id`, {
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name: ROOT_NAME, mimeType: FOLDER_MIME, appProperties: { [KIND]: 'root' } }),
-    });
-    this.rootId = (await jsonOrEmpty(res)).id;
+    this.rootAt = this.now();
     return this.rootId;
+  }
+
+  /** Look the folder up again next time (it was binned or deleted). */
+  forgetRoot() {
+    this.rootId = null;
+    this.rootAt = 0;
+  }
+
+  /** Run `fn(parentId)`; if Google says the folder is not there any more,
+   *  find (or make) it again and run it once more. */
+  async inRoot(fn) {
+    try {
+      return await fn(await this.root());
+    } catch (err) {
+      if (!(err instanceof DriveError) || err.status !== 404) throw err;
+      this.forgetRoot();
+      return fn(await this.root());
+    }
   }
 
   /** A small file from memory (a request, an answer). */
   async create(name, data, props, mime = 'application/json') {
-    const meta = { name, parents: [await this.root()], appProperties: props };
     const bytes = Buffer.isBuffer(data) ? data : Buffer.from(String(data), 'utf8');
     if (bytes.length > MULTIPART_MAX) {
       throw new DriveError('A relay message this large must be sent as a file.');
     }
-    const boundary = `notation-${crypto.randomBytes(12).toString('hex')}`;
-    const body = Buffer.concat([
-      Buffer.from(`--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n`),
-      Buffer.from(JSON.stringify(meta)),
-      Buffer.from(`\r\n--${boundary}\r\nContent-Type: ${mime}\r\n\r\n`),
-      bytes,
-      Buffer.from(`\r\n--${boundary}--\r\n`),
-    ]);
-    const res = await this.call('POST', `${UPLOAD_API}/files?uploadType=multipart&fields=id`, {
-      headers: { 'Content-Type': `multipart/related; boundary=${boundary}` },
-      body,
+    return this.inRoot(async (parent) => {
+      const meta = { name, parents: [parent], appProperties: props };
+      const boundary = `notation-${crypto.randomBytes(12).toString('hex')}`;
+      const body = Buffer.concat([
+        Buffer.from(`--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n`),
+        Buffer.from(JSON.stringify(meta)),
+        Buffer.from(`\r\n--${boundary}\r\nContent-Type: ${mime}\r\n\r\n`),
+        bytes,
+        Buffer.from(`\r\n--${boundary}--\r\n`),
+      ]);
+      const res = await this.call('POST', `${UPLOAD_API}/files?uploadType=multipart&fields=id`, {
+        headers: { 'Content-Type': `multipart/related; boundary=${boundary}` },
+        body,
+      });
+      return (await jsonOrEmpty(res)).id;
     });
-    return (await jsonOrEmpty(res)).id;
   }
 
   /**
    * A file from disk, in 8 MiB pieces: a meeting recording is ~600 MB and is
    * never held in memory whole. `onProgress(sent, total)` after each piece.
+   *
+   * Resumable, as Google's guide for resumable uploads describes: a piece
+   * that breaks off, times out, or gets a 5xx or a 429 is followed by a wait
+   * and a status check (an empty PUT that asks how much Google has), and the
+   * upload goes on from what Google says it has. Only after UPLOAD_TRIES
+   * failures in a row, or an answer that no retry can change, does it give up.
    */
   async upload(filePath, name, props, mime, { onProgress, signal } = {}) {
     const total = fs.statSync(filePath).size;
-    const meta = { name, parents: [await this.root()], appProperties: props };
-    const start = await this.call('POST', `${UPLOAD_API}/files?uploadType=resumable&fields=id`, {
-      headers: {
-        'Content-Type': 'application/json; charset=UTF-8',
-        'X-Upload-Content-Type': mime,
-        'X-Upload-Content-Length': String(total),
-      },
-      body: JSON.stringify(meta),
+    const session = await this.inRoot(async (parent) => {
+      const meta = { name, parents: [parent], appProperties: props };
+      const start = await this.call('POST', `${UPLOAD_API}/files?uploadType=resumable&fields=id`, {
+        headers: {
+          'Content-Type': 'application/json; charset=UTF-8',
+          'X-Upload-Content-Type': mime,
+          'X-Upload-Content-Length': String(total),
+        },
+        body: JSON.stringify(meta),
+      });
+      const location = start.headers.get('location');
+      if (!location) throw new DriveError('Google Drive opened no upload session.');
+      return location;
     });
-    const session = start.headers.get('location');
-    if (!session) throw new DriveError('Google Drive opened no upload session.');
     if (total === 0) {
-      const res = await this.fetch(session, { method: 'PUT', headers: { 'Content-Range': 'bytes */0' } });
-      return (await jsonOrEmpty(res)).id;
+      const res = await this.piece(session, { range: 'bytes */0' }, signal);
+      if (res.ok) return (await jsonOrEmpty(res.res)).id;
+      throw new DriveError(`Google Drive refused an empty upload (${res.status || res.reason}).`, res.status);
     }
     const fh = await fs.promises.open(filePath, 'r');
     try {
       let offset = 0;
       let stalled = 0;
+      let failures = 0;
+      let sending = true; // false: ask how much Google has before sending again
       for (;;) {
         if (signal && signal.aborted) throw new DriveError('The upload was cancelled.');
-        const size = Math.min(this.chunk, total - offset);
-        const chunk = Buffer.alloc(size);
-        const { bytesRead } = await fh.read(chunk, 0, size, offset);
-        const end = offset + bytesRead - 1;
-        let res;
-        try {
+        let out;
+        if (sending) {
+          const size = Math.min(this.chunk, total - offset);
+          const chunk = Buffer.alloc(size);
+          const { bytesRead } = await fh.read(chunk, 0, size, offset);
           // Documented: the session URI is itself the credential.
-          res = await this.fetch(session, {
-            method: 'PUT',
-            headers: { 'Content-Range': `bytes ${offset}-${end}/${total}` },
+          out = await this.piece(session, {
+            range: `bytes ${offset}-${offset + bytesRead - 1}/${total}`,
             body: chunk.subarray(0, bytesRead),
-          });
-        } catch (err) {
-          throw new DriveError(`The upload to Google Drive broke off (${err.message}).`);
+          }, signal);
+        } else {
+          out = await this.piece(session, { range: `bytes */${total}` }, signal);
         }
-        if (res.status === 200 || res.status === 201) {
+        if (out.done) {
           if (onProgress) onProgress(total, total);
-          return (await jsonOrEmpty(res)).id;
+          return (await jsonOrEmpty(out.res)).id;
         }
-        if (res.status !== 308) {
-          throw new DriveError(`Google Drive refused part of an upload (${res.status}).`, res.status);
+        if (out.received !== undefined) {
+          // Documented: the Range header says how much Google HAS. Resume
+          // from there, not from where we think we got to.
+          const next = out.received;
+          if (sending) stalled = next > offset ? 0 : stalled + 1;
+          if (stalled >= 3) {
+            throw new DriveError('Google Drive kept refusing the same part of the upload.', 308);
+          }
+          offset = next;
+          failures = 0;
+          sending = true;
+          if (onProgress) onProgress(offset, total);
+          continue;
         }
-        // Documented: the Range header says how much Google HAS — resume from
-        // there, not from where we think we got to. No Range header means it
-        // has nothing yet.
-        const range = /bytes=0-(\d+)/.exec(res.headers.get('range') || '');
-        const next = range ? Number(range[1]) + 1 : 0;
-        stalled = next > offset ? 0 : stalled + 1;
-        if (stalled >= 3) {
-          throw new DriveError('Google Drive kept refusing the same part of the upload.', 308);
+        if (out.status === 404 || out.status === 410) {
+          throw new DriveError(
+            'Google Drive closed the upload before it finished (an upload is kept open for a week).',
+            out.status
+          );
         }
-        offset = next;
-        if (onProgress) onProgress(offset, total);
+        if (!out.retry) {
+          throw new DriveError(`Google Drive refused part of an upload (${out.status}).`, out.status);
+        }
+        failures += 1;
+        if (failures >= UPLOAD_TRIES) {
+          throw new DriveError(
+            `The upload to Google Drive kept breaking off (${out.reason}). ` +
+              `Google has ${Math.round((offset / total) * 100)}% of it.`,
+            out.status
+          );
+        }
+        await this.sleep(Math.min(BACKOFF_MAX_MS, 1000 * 2 ** (failures - 1)));
+        sending = false;
       }
     } finally {
       await fh.close();
     }
+  }
+
+  /**
+   * One PUT to an upload session. Never throws for the network: returns
+   * {done, res} when the file is complete, {received} on a 308, or
+   * {status, retry, reason} for anything else.
+   */
+  async piece(session, { range, body }, signal) {
+    const stall = new AbortController();
+    const timer = setTimeout(() => stall.abort(), this.pieceTimeoutMs);
+    const both = signal ? AbortSignal.any([signal, stall.signal]) : stall.signal;
+    let res;
+    try {
+      res = await this.fetch(session, {
+        method: 'PUT',
+        headers: { 'Content-Range': range },
+        body: body || Buffer.alloc(0),
+        signal: both,
+      });
+    } catch (err) {
+      if (signal && signal.aborted) throw new DriveError('The upload was cancelled.');
+      const reason = stall.signal.aborted ? 'no answer for five minutes' : err.message;
+      return { status: 0, retry: true, reason };
+    } finally {
+      clearTimeout(timer);
+    }
+    if (res.status === 200 || res.status === 201) return { done: true, ok: true, res };
+    if (res.status === 308) return { received: received(res.headers.get('range')) };
+    let reason = `HTTP ${res.status}`;
+    let retry = res.status >= 500 || res.status === 429 || res.status === 408;
+    if (res.status === 403) {
+      // Documented: Drive answers its rate limits with 403 and a reason.
+      const text = await res.text().catch(() => '');
+      if (/rateLimitExceeded/i.test(text)) {
+        retry = true;
+        reason = 'Google asked it to slow down';
+      }
+    }
+    return { status: res.status, retry, reason };
   }
 
   async read(fileId) {
@@ -380,6 +500,8 @@ module.exports = {
   KIND,
   ROOT_NAME,
   CHUNK,
+  UPLOAD_TRIES,
+  ROOT_TTL_MS,
   Drive,
   DriveError,
   DriveAuthError,
@@ -389,4 +511,5 @@ module.exports = {
   exchangeCode,
   emailFromIdToken,
   propsQuery,
+  received,
 };

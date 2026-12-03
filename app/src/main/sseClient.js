@@ -108,6 +108,18 @@ function armWatchdog() {
 
 async function connect(gen) {
   const cfg = config.get();
+  if (cfg.mode !== 'server' && cfg.relayMode === 'drive') {
+    // "Through Google Drive only": no live stream can come that way, and
+    // connecting directly anyway (it works at home) made the status say
+    // "Server online" while the setting being checked was never used.
+    if (!cfg.bearerToken) {
+      setStatus({ reachability: 'unconfigured', sse: 'off', serverUrl: cfg.serverUrl || '' });
+      return;
+    }
+    setStatus({ sse: 'off', via: 'drive', serverUrl: cfg.serverUrl || '' });
+    startHealthProbe();
+    return;
+  }
   if (!cfg.serverUrl || !cfg.bearerToken) {
     setStatus({ reachability: 'unconfigured', sse: 'off', serverUrl: cfg.serverUrl || '' });
     return; // config:save triggers restart() when this changes
@@ -137,7 +149,7 @@ async function connect(gen) {
       throw new Error(`events stream returned HTTP ${res.status}`);
     }
 
-    setStatus({ sse: 'connected', reachability: 'ok', sseRejected: false, via: 'direct' });
+    setStatus({ sse: 'connected', reachability: 'ok', sseRejected: false, via: 'direct', reason: null });
     openedAt = Date.now();
     stopHealthProbe(); // stream liveness supersedes polling /health
 
@@ -203,12 +215,18 @@ function startHealthProbe() {
         // the pill says which way the server answered instead of looking
         // half-broken.
         via: (body && body.via) || 'direct',
+        reason: null,
       });
-    } catch {
+    } catch (err) {
       if (gen !== generation) return;
       const cfg = config.get();
+      const configured = cfg.bearerToken && (cfg.serverUrl || cfg.relayMode === 'drive');
       setStatus({
-        reachability: cfg.serverUrl && cfg.bearerToken ? 'unreachable' : 'unconfigured',
+        reachability: configured ? 'unreachable' : 'unconfigured',
+        // Why, in the words homeClient.health() chose: "has never checked
+        // Google Drive — connect Drive on its dashboard" is the fix; a bare
+        // "unreachable" pointed nowhere.
+        reason: (err && err.message) || null,
       });
     }
   };

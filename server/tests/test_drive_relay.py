@@ -6,6 +6,7 @@ according to its documentation — see the note at the top of that file.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import time
@@ -67,10 +68,20 @@ def relay(client, google):
     client.portal.call(http.aclose)
 
 
+def laptop_rid() -> str:
+    """A request id as the laptop makes one (drive/relay.js newRid): the time
+    in base 36, a dash, twelve hex digits."""
+    n, digits, out = int(time.time() * 1000), "0123456789abcdefghijklmnopqrstuvwxyz", ""
+    while n:
+        n, r = divmod(n, 36)
+        out = digits[r] + out
+    return f"{out}-{uuid.uuid4().hex[:12]}"
+
+
 def ask(google, method, path, *, auth=TOKEN, body=None, form=None, files=None,
-        query=None, deadline=None, v=poller.PROTOCOL):
+        query=None, deadline=None, v=poller.PROTOCOL, rid=None):
     """Leave a request in the folder exactly as the laptop does."""
-    rid = uuid.uuid4().hex
+    rid = rid or laptop_rid()
     req = {"v": v, "rid": rid, "method": method, "path": path}
     if auth:
         req["auth"] = auth
@@ -215,11 +226,22 @@ def test_every_laptop_route_is_on_the_allow_list():
     import re
 
     js = (pathlib.Path(__file__).resolve().parents[2] / "app" / "src" / "main" / "homeClient.js").read_text()
-    calls = re.findall(r"`\$\{(?:base|cfg\.serverUrl)\}(/[^`?]*)", js)
-    assert calls, "homeClient.js calls no routes?"
-    for raw in calls:
+    # Every call goes through call(what, route, {method, ...}); a method left
+    # out is GET. Checked with ITS method: a GET allowed does not make the POST
+    # to the same path reachable.
+    calls = []
+    for m in re.finditer(r"\bcall\(\s*'[^']*',\s*(['`])(/[^'`?]*)\1", js):
+        rest = js[m.end():m.end() + 400]
+        opts = rest[: rest.find(");")] if ");" in rest else rest
+        method = re.search(r"method:\s*'([A-Z]+)'", opts)
+        calls.append(((method.group(1) if method else "GET"), m.group(2)))
+    # The test went vacuous once, when the calls changed shape: it must find
+    # every route the laptop uses, not merely some.
+    assert len(calls) >= 16, calls
+    for method, raw in calls:
         path = re.sub(r"\$\{[^}]+\}", "abc123", raw)
-        assert poller.allowed("GET", path) or poller.allowed("POST", path), raw
+        assert poller.allowed(method, path), f"{method} {raw}"
+    assert {("POST", "/live/map"), ("POST", "/live/now"), ("POST", "/jobs")} <= set(calls)
 
 
 def test_a_request_found_after_the_laptop_gave_up_is_not_run(relay, google, client):
@@ -452,3 +474,131 @@ def test_a_new_client_drops_the_old_sign_in(loopback):
     loopback.post("/setup/drive/client", json={"clientJson": json.dumps(
         {"installed": {"client_id": "2-b.apps.googleusercontent.com", "client_secret": "t"}})})
     assert gdrive.load_token(settings) is None
+
+
+# ---- Round-two review: what a file in the folder must never do ---------------------
+
+
+@pytest.mark.parametrize("bad", ["../../victim", "/tmp/victim", "x" * 40, "mx80-abc/../.."])
+def test_a_request_id_that_is_not_the_laptops_never_names_a_folder(relay, google, bad, tmp_path):
+    """The relay used to make, fill and then DELETE drive/incoming/<rid>: an
+    absolute or climbing id pointed that at any folder on the machine, before
+    any token was checked."""
+    victim = tmp_path / "victim"
+    victim.mkdir()
+    (victim / "keep.txt").write_text("still here")
+    ask(google, "POST", "/jobs", auth=None, rid=bad.replace("/tmp/victim", str(victim)),
+        form={"meeting": json.dumps(MEETING)}, files={"file": ("m.wav", b"RIFF", "audio/wav")})
+    relay.run()
+    assert (victim / "keep.txt").read_text() == "still here"
+    assert google.by_kind("req") == [], "dropped, not left to be tried again"
+    assert google.by_kind("res") == [], "no answer to an id the laptop never made"
+
+
+def test_nothing_is_downloaded_for_a_request_without_the_token(relay, google):
+    rid = ask(google, "POST", "/jobs", auth="Bearer wrong", form={"meeting": json.dumps(MEETING)},
+              files={"file": ("m.wav", b"RIFF" + b"x" * 1000, "audio/wav")})
+    blob = google.by_kind("blob")[0]["id"]
+    relay.run()
+    assert answer(google, rid)[0] == 401
+    assert ("GET", f"/drive/v3/files/{blob}") not in google.calls, "the attachment was never fetched"
+    assert google.by_kind("blob") == [], "and it is cleared all the same"
+
+
+def test_an_attachment_name_cannot_climb_out_of_its_scratch_folder(relay, google, client):
+    from app.config import get_settings
+
+    incoming = gdrive.drive_dir(get_settings()) / "incoming"
+    rid = ask(google, "POST", "/jobs", form={"meeting": json.dumps(MEETING)},
+              files={"file": ("../../../escaped.wav", b"RIFF", "audio/wav")})
+    relay.run()
+    assert answer(google, rid)[0] == 202
+    assert not (incoming.parent.parent / "escaped.wav").exists()
+    assert not (incoming.parent / "escaped.wav").exists()
+
+
+def test_the_allow_list_matches_whole_paths_only():
+    assert poller.allowed("GET", "/health")
+    assert not poller.allowed("GET", "/health\n")
+    assert not poller.allowed("GET", "/jobs/abc\n/x")
+
+
+def test_an_answer_that_cannot_be_written_is_retried_and_the_request_never_run_twice(
+        relay, google, client, monkeypatch):
+    """A lost answer left the meeting saying "waiting for the home PC" for
+    ever: the request was deleted with nothing in Drive pointing at its job.
+    And a request whose delete failed was run again by the same process."""
+    monkeypatch.setattr(poller, "_ANSWER_TRIES", 1)
+    relay.run()  # the heartbeat exists already: the failure below is the answer's
+    before = len(client.get("/jobs", headers={"Authorization": TOKEN}).json().get("jobs", []))
+    rid = ask(google, "POST", "/jobs", form={"meeting": json.dumps(MEETING)},
+              files={"file": ("m.wav", b"RIFF", "audio/wav")})
+    google.fail("POST", r"uploadType=multipart", 503, times=1)
+    relay.run()
+    assert google.by_kind("res") == []
+    assert len(google.by_kind("req")) == 1, "kept until it is answered"
+    google.fail("DELETE", r"/files/", 503, times=1)
+    relay.run()
+    status, body, _ = answer(google, rid)
+    assert status == 202
+    relay.run()
+    relay.run()
+    after = len(client.get("/jobs", headers={"Authorization": TOKEN}).json().get("jobs", []))
+    assert after == before + 1, "one recording, one meeting"
+    assert google.by_kind("req") == []
+    assert len(google.by_kind("res")) == 1, "and one answer"
+
+
+def test_answers_the_relay_writes_itself_are_marked(relay, google):
+    rid = ask(google, "GET", "/health", v=99)
+    relay.run()
+    assert answer(google, rid)[2].get("relay") is True
+    rid = ask(google, "GET", "/health")
+    relay.run()
+    assert "relay" not in answer(google, rid)[2], "a route's own answer is not"
+
+
+def test_an_upload_to_drive_resumes_after_a_5xx_and_a_partial_chunk(google, monkeypatch, client):
+    """Google's upload guide: resume after a 5xx or a dropped connection, from
+    what its Range says it has."""
+    from app.config import get_settings
+
+    monkeypatch.setattr(gdrive, "_MULTIPART_MAX", 1024)
+    monkeypatch.setattr(gdrive, "_CHUNK", 256 * 1024)
+
+    async def fast(_s):
+        return None
+
+    monkeypatch.setattr(gdrive.asyncio, "sleep", fast)
+    big = {"detail": "y" * (600 * 1024)}
+    rid = laptop_rid()
+    google.fail("PUT", r"upload_id", 503, times=1)
+    google.partial_next = 100 * 1024
+
+    async def go():
+        async with httpx.AsyncClient(transport=google.transport()) as http:
+            drive = Drive(Client("id.apps.googleusercontent.com", "s"), Token("fake-refresh"), http)
+            await poller.Relay(None, drive, get_settings())._answer(rid, 200, big)
+
+    asyncio.run(go())
+    status, body, _ = answer(google, rid)
+    assert status == 200 and json.loads(body) == big
+
+
+def test_a_new_sign_in_keeps_the_same_run_and_its_requests(relay):
+    boot, inflight = relay.boot, relay.inflight
+    relay.use(relay.drive)
+    assert relay.boot == boot and relay.inflight is inflight
+
+
+def test_a_binned_notation_folder_is_replaced(relay, google):
+    relay.run()
+    old = google.by_kind("root")[0]["id"]
+    google.trash(old)
+    relay._swept_at = 0  # the next cycle looks the folder up again
+    relay._beat_at = 0
+    relay.run()
+    live = [f for f in google.by_kind("root") if not f["trashed"]]
+    assert len(live) == 1 and live[0]["id"] != old
+    beat = [f for f in google.by_kind("heartbeat") if not f["trashed"]]
+    assert beat and beat[0]["parents"] == [live[0]["id"]]

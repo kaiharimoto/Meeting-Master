@@ -33,6 +33,10 @@ class FakeGoogle:
         self.sessions: dict[str, dict] = {}
         self.calls: list[tuple[str, str]] = []
         self._clock = datetime.now(timezone.utc)
+        # Injected failures: [method, path regex, status, times left].
+        self.failures: list[list] = []
+        # Bytes a resumable session keeps of its next chunk (a partial 308).
+        self.partial_next: int | None = None
 
     # ---- helpers the tests use ------------------------------------------------
 
@@ -58,6 +62,19 @@ class FakeGoogle:
         self.tick()
         return fid
 
+    def fail(self, method: str, path_re: str, status: int, times: int = 1) -> None:
+        """The next ``times`` matching calls answer ``status`` (Google's
+        documented transient errors are 5xx; the relay must survive them)."""
+        self.failures.append([method, path_re, status, times])
+
+    def trash(self, fid: str) -> None:
+        """The owner puts a folder in the bin. Documented: files in a binned
+        folder count as trashed too."""
+        self.files[fid]["trashed"] = True
+        for f in self.files.values():
+            if fid in f["parents"]:
+                f["trashed"] = True
+
     def by_kind(self, kind: str) -> list[dict]:
         return [f for f in self.files.values() if f["appProperties"].get("notation") == kind]
 
@@ -66,6 +83,10 @@ class FakeGoogle:
     def handle(self, request: httpx.Request) -> httpx.Response:
         url = request.url
         self.calls.append((request.method, url.path))
+        for rule in self.failures:
+            if rule[3] > 0 and rule[0] == request.method and re.search(rule[1], str(url)):
+                rule[3] -= 1
+                return httpx.Response(rule[2], json={"error": {"code": rule[2], "message": "Backend Error"}})
         if url.host == "oauth2.googleapis.com" and url.path == "/token":
             return self._token(request)
         q = parse_qs(url.query.decode())
@@ -162,12 +183,21 @@ class FakeGoogle:
 
     def _resume(self, request: httpx.Request, sid: str) -> httpx.Response:
         sess = self.sessions[sid]
-        m = re.fullmatch(r"bytes (\d+)-(\d+)/(\d+)", request.headers["content-range"])
+        crange = request.headers["content-range"]
+        have = len(sess["buf"])
+        # Documented: "bytes */total" asks how much arrived.
+        if crange.startswith("bytes */"):
+            headers = {"range": f"bytes=0-{have - 1}"} if have else {}
+            return httpx.Response(308, headers=headers)
+        m = re.fullmatch(r"bytes (\d+)-(\d+)/(\d+)", crange)
         start, end, total = (int(x) for x in m.groups())
-        assert start == len(sess["buf"]), "chunks must arrive in order"
-        sess["buf"] += request.content
+        assert start == have, f"a chunk from byte {start}, but Google has {have}"
+        data = request.content
+        if self.partial_next is not None:
+            data, self.partial_next = data[: self.partial_next], None
+        sess["buf"] += data
         if len(sess["buf"]) < total:
-            return httpx.Response(308, headers={"range": f"bytes=0-{end}"})
+            return httpx.Response(308, headers={"range": f"bytes=0-{len(sess['buf']) - 1}"})
         fid = self._create(sess.pop("meta"), sess.pop("buf"))
         del self.sessions[sid]
         return httpx.Response(200, json={"id": fid})

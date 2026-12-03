@@ -32,17 +32,41 @@ function newRid() {
 }
 
 /** Turn an answer document into a fetch Response, so callers read it exactly
- *  as they read the server over the network. */
+ *  as they read the server over the network. An answer the RELAY wrote (it
+ *  could not read the request, the server restarted mid-way, the request was
+ *  too late) rather than a route carries `x-notation-relay: 1`. */
 function toResponse(doc) {
   const status = Number(doc && doc.status) || 502;
   const contentType = String((doc && doc.contentType) || 'application/octet-stream');
   const encoding = doc && doc.encoding === 'base64' ? 'base64' : 'utf-8';
   const raw = Buffer.from(String((doc && doc.body) || ''), encoding === 'base64' ? 'base64' : 'utf8');
   const nullBody = [101, 204, 205, 304].includes(status);
+  const headers = { 'content-type': contentType, 'x-notation-via': 'google-drive' };
+  if (doc && doc.relay === true) headers['x-notation-relay'] = '1';
   return new Response(nullBody ? null : raw, {
     status: status >= 200 && status <= 599 ? status : 502,
-    headers: { 'content-type': contentType, 'x-notation-via': 'google-drive' },
+    headers,
   });
+}
+
+/**
+ * A relay failure, as an error rather than a status. A route's 503 means
+ * "switched off" to the live loops (liveMap.js, liveFlagger.js), which then
+ * stop asking for the rest of the meeting; the relay's own 503 ("the home
+ * server restarted while handling this") means nothing of the kind, and must
+ * not read as it.
+ */
+async function relayFailure(res) {
+  let detail = '';
+  try {
+    detail = String((await res.clone().json()).detail || '');
+  } catch {
+    // not JSON
+  }
+  const err = new Error(detail || `The Drive relay failed (${res.status}).`);
+  err.name = 'RelayError';
+  err.relayStatus = res.status;
+  return err;
 }
 
 class Relay {
@@ -109,14 +133,29 @@ class Relay {
     return rid;
   }
 
-  /** The answer to `rid` if it has come, as a Response; null if not yet.
-   *  An answer is read once: it is deleted here. */
-  async collect(rid) {
+  /**
+   * The answer to `rid` if it has come, WITHOUT deleting it: `{response,
+   * discard}`, or null if not yet. Call `discard()` only once whatever the
+   * answer says has been kept, because after it the answer is gone for good:
+   * an upload's answer is the only record of the job its recording became.
+   */
+  async peek(rid) {
     const found = await this.drive.find({ [KIND]: 'res', rid }, { fields: 'id', limit: 5 });
     if (!found.length) return null;
     const doc = JSON.parse((await this.drive.read(found[0].id)).toString('utf8'));
-    for (const f of found) await this.drive.delete(f.id);
-    return toResponse(doc);
+    const discard = async () => {
+      for (const f of found) await this.drive.delete(f.id);
+    };
+    return { response: toResponse(doc), discard };
+  }
+
+  /** The answer to `rid` if it has come, as a Response; null if not yet.
+   *  An answer is read once: it is deleted here. */
+  async collect(rid) {
+    const got = await this.peek(rid);
+    if (!got) return null;
+    await got.discard();
+    return got.response;
   }
 
   /** Has the server picked the request up? 'waiting', 'claimed', or 'gone'
@@ -156,7 +195,10 @@ class Relay {
         throw new DriveError('The request was cancelled.');
       }
       const res = await this.collect(rid);
-      if (res) return res;
+      if (res) {
+        if (res.headers.get('x-notation-relay') && res.status >= 500) throw await relayFailure(res);
+        return res;
+      }
       if (this.now() >= deadline) {
         const withdrawn = await this.withdraw(rid).catch(() => false);
         const err = new Error(

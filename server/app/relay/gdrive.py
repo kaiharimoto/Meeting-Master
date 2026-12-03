@@ -20,6 +20,7 @@ the documented shapes; the first real run should be read against them.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import logging
@@ -29,6 +30,7 @@ import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 
@@ -50,6 +52,7 @@ KIND = "notation"
 
 _MULTIPART_MAX = 4 * 1024 * 1024  # above this, a resumable upload
 _CHUNK = 8 * 1024 * 1024  # resumable chunks: a multiple of 256 KiB, as required
+_UPLOAD_RETRIES = 5  # 5xx or dropped connections in a row, before giving up
 
 
 class DriveError(Exception):
@@ -333,6 +336,10 @@ class Drive:
         )
         return list(_json_or_empty(res).get("files") or [])
 
+    def forget_root(self) -> None:
+        """Look the folder up afresh next time (it may have been binned)."""
+        self._root = None
+
     async def root(self) -> str:
         """The Notation folder: where the relay's files sit, so the owner can
         see them. Whichever end gets here first makes it; the oldest wins if
@@ -387,23 +394,49 @@ class Drive:
             raise DriveError("Google Drive opened no upload session.")
         total = len(data)
         offset = 0
+        failures = 0
         while True:
             chunk = data[offset: offset + _CHUNK]
             end = offset + len(chunk) - 1
-            res = await self.http.put(
-                session,
-                content=chunk,
-                headers={"Content-Range": f"bytes {offset}-{end}/{total}"},
-            )
-            if res.status_code in (200, 201):
+            try:
+                res = await self.http.put(
+                    session,
+                    content=chunk,
+                    headers={"Content-Range": f"bytes {offset}-{end}/{total}"},
+                )
+            except httpx.HTTPError as exc:
+                res = None
+                reason = exc.__class__.__name__
+            if res is not None and res.status_code in (200, 201):
                 return _json_or_empty(res)["id"]
-            if res.status_code != 308:
+            if res is not None and res.status_code == 308:
+                # Range says how much Google has; no Range means nothing yet.
+                offset = _received(res.headers.get("range"))
+                failures = 0
+                continue
+            if res is not None and res.status_code < 500 and res.status_code != 429:
                 raise DriveError(f"Google Drive refused part of an upload ({res.status_code}).",
                                  res.status_code)
-            offset = end + 1
+            # A 5xx or a dropped connection: ask how much arrived and go on
+            # from there, as Google's upload guide says.
+            failures += 1
+            if failures > _UPLOAD_RETRIES:
+                status = res.status_code if res is not None else None
+                raise DriveError(
+                    f"An upload to Google Drive kept failing ({status or reason}).", status)
+            await asyncio.sleep(2 ** failures)
+            try:
+                probe = await self.http.put(
+                    session, content=b"", headers={"Content-Range": f"bytes */{total}"})
+            except httpx.HTTPError:
+                continue
+            if probe.status_code in (200, 201):
+                return _json_or_empty(probe)["id"]
+            if probe.status_code == 308:
+                offset = _received(probe.headers.get("range"))
 
     async def read(self, file_id: str) -> bytes:
-        res = await self._call("GET", f"{API}/files/{file_id}", params={"alt": "media"})
+        res = await self._call("GET", f"{API}/files/{_path_id(file_id)}", params={"alt": "media"})
         return res.content
 
     async def download(self, file_id: str, dest: Path) -> int:
@@ -413,9 +446,11 @@ class Drive:
         written = 0
         try:
             async with self.http.stream(
-                "GET", f"{API}/files/{file_id}", params={"alt": "media"}, headers=headers
+                "GET", f"{API}/files/{_path_id(file_id)}", params={"alt": "media"}, headers=headers
             ) as res:
-                if res.status_code >= 400:
+                # Only a 200 is the file: a redirect saved as the recording
+                # would be transcribed as silence.
+                if res.status_code != 200:
                     raise DriveError(f"Google Drive returned {res.status_code} for a download.",
                                      res.status_code)
                 with dest.open("wb") as fh:
@@ -429,20 +464,35 @@ class Drive:
     async def rewrite(self, file_id: str, data: bytes, mime: str = "application/json") -> None:
         """Replace a small file's content in place (the heartbeat)."""
         await self._call(
-            "PATCH", f"{UPLOAD_API}/files/{file_id}",
+            "PATCH", f"{UPLOAD_API}/files/{_path_id(file_id)}",
             params={"uploadType": "media", "fields": "id"},
             headers={"Content-Type": mime}, content=data,
         )
 
     async def set_props(self, file_id: str, props: dict[str, str]) -> None:
         await self._call(
-            "PATCH", f"{API}/files/{file_id}", params={"fields": "id"},
+            "PATCH", f"{API}/files/{_path_id(file_id)}", params={"fields": "id"},
             json={"appProperties": props},
         )
 
     async def delete(self, file_id: str) -> None:
         try:
-            await self._call("DELETE", f"{API}/files/{file_id}")
+            await self._call("DELETE", f"{API}/files/{_path_id(file_id)}")
         except DriveError as exc:
             if exc.status != 404:
                 raise
+
+
+def _path_id(file_id: str) -> str:
+    """A file id in a URL path: encoded, so an id can never become a path."""
+    return quote(str(file_id), safe="")
+
+
+def _received(range_header: str | None) -> int:
+    """The next byte to send, from a 308's Range ("bytes=0-1048575")."""
+    if not range_header:
+        return 0
+    try:
+        return int(range_header.rsplit("-", 1)[1]) + 1
+    except (IndexError, ValueError):
+        return 0

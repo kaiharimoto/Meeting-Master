@@ -97,6 +97,44 @@ test('an answer is read once, as a Response, and deleted', async () => {
   assert.equal(await relay.collect(rid), null);
 });
 
+test('peek reads an answer without deleting it; discard deletes it', async () => {
+  const { fake, relay } = setup();
+  const rid = await relay.submit({ method: 'POST', path: '/jobs', auth: 'Bearer t', deadline: 1 });
+  assert.equal(await relay.peek(rid), null);
+  fake.serve(() => ({ status: 202, body: { id: 'job-1' } }));
+  const got = await relay.peek(rid);
+  assert.deepEqual(await got.response.json(), { id: 'job-1' });
+  assert.equal(fake.byKind('res').length, 1, 'still there until the job id is kept');
+  const again = await relay.peek(rid);
+  assert.deepEqual(await again.response.json(), { id: 'job-1' }, 'read again after a crash');
+  await got.discard();
+  assert.deepEqual(fake.byKind('res'), []);
+});
+
+test("the relay's own 5xx is an error, a route's is a status", async () => {
+  // The live loops stop for the meeting on a route's 503 ("switched off").
+  // A home server that restarted mid-request said nothing of the kind.
+  const relayAnswer = setup({
+    onSleep: (fake) => fake.serve(() => ({
+      status: 503, relay: true, body: { detail: 'The home server restarted while handling this. Try again.' },
+    })),
+  });
+  await assert.rejects(
+    relayAnswer.relay.send({ method: 'POST', path: '/live/map', auth: 'Bearer t' }, { timeoutMs: 60000 }),
+    (err) => err.name === 'RelayError' && err.status === undefined && /restarted while handling this/.test(err.message)
+  );
+  const routeAnswer = setup({
+    onSleep: (fake) => fake.serve(() => ({ status: 503, body: { detail: 'Live map is off.' } })),
+  });
+  const res = await routeAnswer.relay.send({ method: 'POST', path: '/live/map', auth: 'Bearer t' }, { timeoutMs: 60000 });
+  assert.equal(res.status, 503);
+  // The relay's 4xx (too late, not allowed) still arrive as statuses, marked.
+  const late = toResponse({ status: 410, relay: true, body: '{}' });
+  assert.equal(late.status, 410);
+  assert.equal(late.headers.get('x-notation-relay'), '1');
+  assert.equal(toResponse({ status: 410, body: '{}' }).headers.get('x-notation-relay'), null);
+});
+
 test('a binary answer (the PDF) survives the trip byte for byte', async () => {
   const bytes = Buffer.from([0, 1, 2, 255, 254, 37, 80, 68, 70]);
   const res = toResponse({ status: 200, contentType: 'application/pdf', encoding: 'base64', body: bytes.toString('base64') });

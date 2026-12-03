@@ -596,13 +596,15 @@ written down as files. Setup for the owner: `docs/SETUP_DRIVE.md`.
 | --- | --- | --- |
 | `blob-<rid>-<field>` | laptop, FIRST | an attached file (the recording, the PDF) |
 | `req-<rid>.json` | laptop | `{v, rid, method, path, query, auth, json \| form, files: {field: {id, name, type}}, deadline}` |
-| `res-<rid>.json` | server | `{v, rid, status, contentType, encoding: utf-8 \| base64, body}` |
+| `res-<rid>.json` | server | `{v, rid, status, contentType, encoding: utf-8 \| base64, body, relay?}` — `relay: true` when the relay itself answered (unreadable request, a restart mid-way, too late, not allowed) rather than a route |
 | `server.json` | server, every minute | the heartbeat: `{v, version, at}` |
 
 Every file is found by its `appProperties` (`{notation: kind, rid}`), never by
 name or folder. The server marks a request it has taken with a `claimed`
 property, answers it, then deletes the request and its attachments; the
-laptop reads the answer once and deletes it. `drive.file` is the only Drive
+laptop reads the answer once and deletes it — an upload's answer only after
+the job id in it is saved on disk, because it is the only record of the job.
+`drive.file` is the only Drive
 scope: each end sees only files made through the one OAuth client, which is
 why both machines must load the **same** Desktop-app client file and sign in
 to the **same** account — two clients see two empty folders, which looks
@@ -621,6 +623,25 @@ answered `503`, not re-run. Unread answers are swept after an hour, except an
 upload's: it carries the job id, the laptop may stay shut for days, and it is
 kept for 30.
 
+**A request runs once, and is always answered.** Its outcome is recorded in
+memory before the answer is written; an answer that cannot be written is
+retried (three tries, then again every cycle), and the request is deleted only
+after its answer exists, so a Drive hiccup never runs a meeting twice and
+never leaves the laptop waiting on nothing. A request whose `rid` is not the
+laptop's shape (`<base36 time>-<12 hex>`) is deleted unanswered — the rid
+names files and folders on the home PC, so it is checked before anything is
+made from it — and a request with an attachment has its token checked before
+the attachment is downloaded. Attachment names are reduced to a safe base
+name; file ids are URL-quoted. Both ends look the Notation folder up again
+every few minutes, so a folder put in the bin is replaced instead of
+swallowing what is sent into it.
+
+**The bearer token travels in every request file** (`auth`), as it does in
+every header over Tailscale. The folder is in the owner's own Drive, visible
+only through the one OAuth client, and each request is deleted once answered;
+but anyone the owner shares that folder with can read the token, so it is not
+to be shared.
+
 **The laptop chooses per call** (`app/src/main/transport.js`, Settings → *Reach
 the home server*): `direct`, `drive`, or `auto`. Auto asks `/health` directly
 (4 s), remembers the answer for a minute, and a call that cannot reach the
@@ -628,7 +649,17 @@ server switches to Drive at once. Without a Drive sign-in every call goes
 direct, exactly as before the relay. `homeClient.call()` is the one place a
 call is sent either way, and a relayed answer comes back as a fetch
 `Response`, so callers cannot tell the difference except by time: every
-timeout gets 75 s on top through Drive, and none is shorter than 90 s.
+timeout gets 75 s on top through Drive, and none is shorter than 90 s. The
+one exception is deliberate: a relay-written 5xx (`relay: true`) becomes an
+error, not a status, because the live loops read a route's `503` as
+"switched off for this meeting", and a home server that restarted mid-request
+is nothing of the kind.
+
+**Uploads resume.** Both ends upload large files in pieces through Google's
+resumable-upload session. A piece that breaks off, times out (five minutes),
+or gets a 5xx or 429 is followed by a growing wait and a status check, and the
+upload goes on from the byte Google says it has; six failures in a row, or a
+closed session (404), end it with a message saying how much got there.
 
 **An upload through Drive does not wait for its job.** The home PC may be
 asleep. The upload returns as soon as the recording is in Drive, with a
@@ -636,17 +667,34 @@ stand-in id, `drive:<rid>`, which the app keeps as the meeting's job id for
 good; `drive/jobs.js` records the real job id once the server's answer is
 read, and every later call maps it. Until then the job reads
 `drive_waiting`, with a note built from the heartbeat (never checked / last
-checked at … / checks every half minute). A refusal (`410`, `503`, `401`) is
-recorded too, because the answer is gone once read: the job fails and stays
-failed, as a *handover* failure that offers uploading again rather than
-*Retry AI*. Uploads through Drive run the AI without stopping at the names
-checkpoint — nobody may be at the laptop to click *Start AI* — and
-`jobNotifier.js` raises a desktop notification when a job the app is
-following turns ready or failed while the window is not in front.
+checked at … / checks every half minute), or "collected, being taken in" once
+the server has claimed the request. A refusal (`410`, `503`, `401`, …) is
+recorded too, in plain words per status, because the answer is gone once
+read: the job fails and stays failed, as a *handover* failure whose card
+offers *Upload again* rather than *Retry AI*. A request that has left the
+folder with no answer beside it — still so two minutes later, since Google's
+listings can lag — is recorded as a lost answer, pointing at the home PC's
+Jobs list.
+
+Uploads through Drive run the AI without stopping at the names checkpoint —
+nobody may be at the laptop to click *Start AI*. **Every recording sent
+through Drive is followed from the main process** (`drive/follower.js`, once a
+minute) until it settles, whichever meeting the window has open: the window
+polls only its own meeting, so starting a new one used to leave the last
+one's answer unread and its notification unsent. `jobNotifier.js` raises a
+desktop notification when a followed job turns ready (or ready with the AI
+step failed, which says so) or failed, while the window is not in front or
+the job is not the one on screen. On Windows that needs the app's
+AppUserModelID set to the installer's `appId`, which `main.js` does.
 
 **Sign-in.** Both ends use Google's documented desktop flow: the system
 browser, a one-shot listener on `127.0.0.1` at a free port, PKCE, and a
-checked `state`. The laptop keeps the refresh token sealed by the OS key store
+checked `state`. On the home PC the dashboard usually sits inside the app's
+own window, where Google refuses to sign in; so no page in the app can open a
+window of its own — every `window.open` and `target=_blank` goes to the system
+browser (`main.js`, `web-contents-created`), which also keeps the preload, and
+`window.api` with it, out of any page that asked. A sign-in left open can be
+replaced by pressing Connect again; it is never locked for its ten minutes. The laptop keeps the refresh token sealed by the OS key store
 (Electron `safeStorage`), and refuses to keep it where there is none; the home
 PC keeps it in its data folder beside its other secrets. Drive calls on the
 laptop use Electron's `net.fetch`, so a workplace proxy applies as it does in
@@ -791,7 +839,7 @@ both the main process (`src/main/ipc.js`) and the preload script.
 | `map:capture` | map window → main | `mapCapture() -> {ok, png}` — Save as PNG, captured by the main process, base64 |
 | `map:state` | **main → BOTH windows** | `onMapState(cb)` — the whole map on every change |
 | `file:saveBinary` | renderer → main | `saveBinaryFile(filePath, base64)` — the generic sibling of `file:saveText`, for the map's PNG export |
-| `drive:state` | renderer → main | `driveState() -> {clientSaved, clientId, signedIn, email, signingIn}` — local only (`handleLocal`) |
+| `drive:state` | renderer → main | `driveState() -> {clientSaved, clientId, signedIn, email, signingIn, lapsed, mode}` — local only (`handleLocal`); `lapsed` when Google refused the saved sign-in the last time it was used |
 | `drive:loadClient` | renderer → main | `driveLoadClient()` — a file dialog for the Desktop-app client JSON; a different client signs the laptop out |
 | `drive:connect` / `drive:disconnect` | renderer → main | the Google sign-in through the system browser, and forgetting it |
 

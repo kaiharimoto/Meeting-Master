@@ -134,6 +134,10 @@ function nextStep(stage) {
     case 'captured':
       return ["Recording attached — generate the transcript when you're ready.", 'pick-audio-btn'];
     case 'processing':
+      if (s.job && s.job.state === 'drive_waiting') {
+        // Not working on it yet: it may be asleep until tonight.
+        return ['The recording is in Google Drive, waiting for the home PC to collect it.', null];
+      }
       return ['The home server is working on it — progress shows below.', null];
     case 'review':
       if (s.transcript && !s.summary) {

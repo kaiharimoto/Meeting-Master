@@ -98,13 +98,13 @@ test('until the home PC collects it, the job says it is waiting, and why', async
   let job = await homeClient.getJob(id);
   assert.equal(job.state, 'drive_waiting');
   assert.equal(job.id, id);
-  assert.match(job.relayNote, /never checked Drive: connect Google Drive on its dashboard too/);
+  assert.match(job.relayNote, /never checked Drive: connect Google Drive on its dashboard too, with the same client file and Google account/);
 
   fake.heartbeat(Date.now() - 20 * 60 * 1000);
   homeClient.__test.recentChecks.clear();
   homeClient.__test.resetHeartbeat();
   job = await homeClient.getJob(id);
-  assert.match(job.relayNote, /may be asleep or off\. The recording waits safely/);
+  assert.match(job.relayNote, /may be asleep or off, or signed out of Drive \(its dashboard says\)\. The recording waits safely/);
 
   fake.heartbeat(Date.now());
   homeClient.__test.recentChecks.clear();
@@ -148,11 +148,15 @@ test('once collected, the stand-in id follows the real job, through Drive or dir
 test('the home PC refusing the upload fails the job, and it stays failed', async () => {
   const { fake, homeClient, dir } = load();
   const id = await homeClient.uploadMeeting({ details: {} }, wav(dir));
-  fake.serve(() => ({ status: 410, body: { detail: 'This request reached the home server after the laptop stopped waiting.' } }));
+  fake.serve(() => ({ status: 410, relay: true, body: { detail: 'This request reached the home server after the laptop stopped waiting.' } }));
   const job = await homeClient.getJob(id);
   assert.equal(job.state, 'failed');
   assert.equal(job.handover, true, 'the app offers Upload again, not Retry AI');
-  assert.match(job.error, /^The home PC did not take the recording \(410\): This request reached the home server after the laptop stopped waiting\. Upload it again\.$/);
+  assert.equal(
+    job.error,
+    'The home PC did not get to the recording within a week of it being sent, so it was set aside. ' +
+      'Upload the recording again.'
+  );
   // The answer was read once and is gone from Drive; the next check (and the
   // next start of the app) must not go back to waiting.
   assert.deepEqual(fake.byKind('res'), []);
@@ -171,7 +175,7 @@ test('health through Drive is the heartbeat: fresh, stale, or never', async () =
   const { fake, homeClient } = load();
   await assert.rejects(homeClient.health(), /never checked Google Drive/);
   fake.heartbeat(Date.now() - 30 * 60 * 1000);
-  await assert.rejects(homeClient.health(), /last checked Google Drive 30 min ago/);
+  await assert.rejects(homeClient.health(), /last checked Google Drive 30 min ago — it may be asleep or off, or signed out/);
   fake.heartbeat(Date.now() - 10 * 1000, '0.24.0');
   const h = await homeClient.health();
   assert.equal(h.ok, true);
@@ -208,4 +212,100 @@ test('in auto, a server that cannot be reached sends the next call through Drive
   await assert.rejects(homeClient.getJob('j'), /Could not reach the home server while checking job status \(connect ETIMEDOUT\)/);
   homeClient.__test.recentChecks.clear();
   assert.deepEqual(await homeClient.getJob('j'), { id: 'j', state: 'ready' });
+});
+
+test('each refusal says why in plain words and ends in what to do', async () => {
+  const cases = [
+    [{ status: 503, relay: true, body: { detail: 'The home server restarted while handling this. Try again.' } },
+      /^The home PC restarted while it was taking the recording in\. Upload the recording again\.$/],
+    [{ status: 401, body: { detail: 'Unauthorized' } },
+      /did not accept this laptop's connection code\. Paste the code from the home PC's dashboard into Settings/],
+    [{ status: 400, relay: true, body: { detail: 'This laptop speaks a different relay version — update both.' } },
+      /runs a different version of Notation.*Update both computers/],
+    [{ status: 502, relay: true, body: { detail: 'The Drive relay could not read this request: boom' } },
+      /could not read the recording from Google Drive \(The Drive relay could not read this request: boom\)\. Upload/],
+    [{ status: 422, body: { detail: 'meeting: not valid JSON' } },
+      /^The home PC did not take the recording: meeting: not valid JSON\. Upload the recording again\.$/],
+  ];
+  for (const [answer, expected] of cases) {
+    const { fake, homeClient, dir } = load();
+    const id = await homeClient.uploadMeeting({ details: {} }, wav(dir));
+    fake.serve(() => answer);
+    const job = await homeClient.getJob(id);
+    assert.equal(job.state, 'failed');
+    assert.equal(job.handover, true);
+    assert.match(job.error, expected);
+    for (const p of [CONFIG, LINK, TRANSPORT, HOME_CLIENT]) delete require.cache[p];
+  }
+});
+
+test("an upload's answer stays in Drive until the job id is kept on disk", async () => {
+  const { fake, homeClient, jobs, dir } = load();
+  const id = await homeClient.uploadMeeting({ details: {} }, wav(dir));
+  fake.serve(() => ({ status: 202, body: { id: 'job-7' } }));
+  // The app stops (or the disk refuses) between reading the answer and
+  // keeping it: the answer must still be there for the next look.
+  const real = jobs.resolved;
+  jobs.resolved = () => {
+    throw new Error('disk full');
+  };
+  await assert.rejects(homeClient.getJob(id), /disk full/);
+  assert.equal(fake.byKind('res').length, 1, 'the answer was not deleted');
+  jobs.resolved = real;
+  homeClient.__test.recentChecks.clear();
+  assert.deepEqual(await homeClient.getJob(id), { id, state: 'queued' });
+  assert.equal(jobs.jobId(id.slice('drive:'.length)), 'job-7');
+  assert.deepEqual(fake.byKind('res'), [], 'deleted once kept');
+});
+
+test('collected but not answered yet says so; an answer that went missing fails the job, after a grace', async () => {
+  const { fake, homeClient, dir } = load();
+  const id = await homeClient.uploadMeeting({ details: {} }, wav(dir));
+  const rid = id.slice('drive:'.length);
+  const [req] = fake.byKind('req');
+  req.appProperties.claimed = '1';
+  let job = await homeClient.getJob(id);
+  assert.equal(job.state, 'drive_waiting');
+  assert.match(job.relayNote, /has collected the recording from Google Drive and is taking it in/);
+
+  // Answered, and the answer then lost (deleted by hand, swept): the request
+  // is gone and nothing is beside it.
+  fake.files.delete(req.id);
+  homeClient.__test.recentChecks.clear();
+  job = await homeClient.getJob(id);
+  assert.equal(job.state, 'drive_waiting', "Google's listings can lag: not believed at once");
+  assert.ok(homeClient.__test.lostSince.has(rid));
+
+  homeClient.__test.lostSince.set(rid, Date.now() - homeClient.__test.LOST_AFTER_MS - 1);
+  homeClient.__test.recentChecks.clear();
+  job = await homeClient.getJob(id);
+  assert.equal(job.state, 'failed');
+  assert.equal(job.handover, true);
+  assert.equal(job.lost, true);
+  assert.match(job.error, /answer did not come back through Google Drive.*under Jobs on its dashboard.*upload the recording again/);
+  homeClient.__test.recentChecks.clear();
+  assert.equal((await homeClient.getJob(id)).state, 'failed', 'and stays failed');
+});
+
+test('an answer that arrives between the two looks is not taken for lost', async () => {
+  const { fake, homeClient, dir } = load();
+  const id = await homeClient.uploadMeeting({ details: {} }, wav(dir));
+  // The server answers just as the laptop asks whether the request is still
+  // there: first look finds no answer, the request is then gone, and the
+  // answer is in place.
+  const relay = require(LINK).getAccount().getRelay();
+  const realState = relay.requestState.bind(relay);
+  relay.requestState = async (rid) => {
+    fake.serve(() => ({ status: 202, body: { id: 'job-9' } }));
+    return realState(rid);
+  };
+  assert.deepEqual(await homeClient.getJob(id), { id, state: 'queued' });
+});
+
+test("a relay failure on an ordinary call is an error, never the route's 503", async () => {
+  const { homeClient } = load({
+    server: () => ({ status: 503, relay: true, body: { detail: 'The home server restarted while handling this. Try again.' } }),
+  });
+  await assert.rejects(homeClient.getLiveConfig(), (err) =>
+    err.status === undefined && /Google Drive relay failed while .*restarted while handling this/.test(err.message));
 });

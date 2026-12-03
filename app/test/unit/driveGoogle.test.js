@@ -143,6 +143,145 @@ test('a piece Google did not keep is sent again, and a stuck upload gives up', a
   );
 });
 
+test('an upload survives a 5xx, a dropped connection and a piece Google kept only part of', async () => {
+  const fake = new FakeGoogle();
+  const waits = [];
+  const d = drive(fake, { chunk: 256 * 1024, sleep: async (ms) => waits.push(ms) });
+  const bytes = crypto.randomBytes(256 * 1024 * 3 + 777);
+  const file = tmpFile(bytes);
+  // Google's guide: on a 5xx or a broken connection, wait, ask how much the
+  // session has ("bytes */total"), and go on from there.
+  fake.fail('PUT', /upload_id=/, 503, 1);
+  fake.fail('PUT', /upload_id=/, 0, 1);
+  const id = await d.upload(file, 'blob-r-file', { notation: 'blob', rid: 'r' }, 'audio/wav');
+  assert.ok(fake.files.get(id).content.equals(bytes), 'every byte arrived once, in order');
+  // The 503 costs a wait; the status check after it breaks too, so the next
+  // wait is longer; the check after that gets through and the upload goes on.
+  assert.deepEqual(waits, [1000, 2000]);
+
+  // A piece Google kept only part of: the 308's Range says where to go on.
+  const fake2 = new FakeGoogle();
+  fake2.partialNext = 1000;
+  const id2 = await drive(fake2, { chunk: 256 * 1024, sleep: async () => {} })
+    .upload(file, 'b', { notation: 'blob', rid: 's' }, 'audio/wav');
+  assert.ok(fake2.files.get(id2).content.equals(bytes));
+});
+
+test('an upload that keeps breaking off gives up and says how much got there; a closed session is not retried', async () => {
+  const fake = new FakeGoogle();
+  const bytes = crypto.randomBytes(256 * 1024 * 2);
+  const file = tmpFile(bytes);
+  // The first piece goes; then every call to the session breaks.
+  let puts = 0;
+  const broken = async (url, init = {}) => {
+    if ((init.method || '') === 'PUT' && ++puts > 1) throw new TypeError('fetch failed', { cause: new Error('ECONNRESET') });
+    return fake.fetch(url, init);
+  };
+  const waits = [];
+  await assert.rejects(
+    drive(fake, { fetch: broken, chunk: 256 * 1024, sleep: async (ms) => waits.push(ms) })
+      .upload(file, 'b', { notation: 'blob', rid: 'x' }, 'audio/wav'),
+    /kept breaking off \(fetch failed\)\. Google has 50% of it\./
+  );
+  assert.equal(waits.length, google.UPLOAD_TRIES - 1);
+  assert.ok(waits.every((ms, i) => i === 0 || ms >= waits[i - 1]), 'each wait at least as long as the last');
+
+  fake.fail('PUT', /upload_id=/, 404, 1);
+  await assert.rejects(
+    drive(fake, { chunk: 256 * 1024, sleep: async () => assert.fail('a closed session is not waited on') })
+      .upload(file, 'b', { notation: 'blob', rid: 'y' }, 'audio/wav'),
+    /closed the upload before it finished/
+  );
+  fake.fail('PUT', /upload_id=/, 400, 1);
+  await assert.rejects(
+    drive(fake, { chunk: 256 * 1024, sleep: async () => assert.fail('a 400 is not retried') })
+      .upload(file, 'b', { notation: 'blob', rid: 'z' }, 'audio/wav'),
+    /refused part of an upload \(400\)/
+  );
+});
+
+test('a piece that hangs is given up on and resumed, without waiting for ever', async () => {
+  const fake = new FakeGoogle();
+  const bytes = crypto.randomBytes(256 * 1024 * 2);
+  const file = tmpFile(bytes);
+  let hung = false;
+  const hangOnce = async (url, init = {}) => {
+    if (!hung && (init.method || '') === 'PUT') {
+      hung = true;
+      // A connection that silently died: nothing comes back until aborted.
+      return new Promise((_, reject) => {
+        init.signal.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
+      });
+    }
+    return fake.fetch(url, init);
+  };
+  const id = await drive(fake, { fetch: hangOnce, chunk: 256 * 1024, pieceTimeoutMs: 50, sleep: async () => {} })
+    .upload(file, 'b', { notation: 'blob', rid: 'h' }, 'audio/wav');
+  assert.ok(fake.files.get(id).content.equals(bytes));
+});
+
+test('a cancelled upload stops at once and is not retried', async () => {
+  const fake = new FakeGoogle();
+  const file = tmpFile(crypto.randomBytes(256 * 1024 * 2));
+  const ac = new AbortController();
+  const cancelling = async (url, init = {}) => {
+    if ((init.method || '') === 'PUT') {
+      ac.abort();
+      throw new DOMException('aborted', 'AbortError');
+    }
+    return fake.fetch(url, init);
+  };
+  await assert.rejects(
+    drive(fake, { fetch: cancelling, chunk: 256 * 1024, sleep: async () => assert.fail('not retried') })
+      .upload(file, 'b', { notation: 'blob', rid: 'c' }, 'audio/wav', { signal: ac.signal }),
+    /cancelled/
+  );
+});
+
+test('a Notation folder put in the bin is replaced, so files sent later are not binned with it', async () => {
+  const fake = new FakeGoogle();
+  let now = Date.now();
+  const d = drive(fake, { now: () => now });
+  await d.create('req-1.json', '{}', { notation: 'req', rid: '1' });
+  const first = await d.root();
+  fake.trash(first);
+  assert.deepEqual(await d.find({ notation: 'req', rid: '1' }), [], 'binned with its folder');
+  // Within a few minutes the folder is looked up again and a new one made.
+  now += google.ROOT_TTL_MS + 1;
+  await d.create('req-2.json', '{}', { notation: 'req', rid: '2' });
+  assert.notEqual(await d.root(), first);
+  assert.equal((await d.find({ notation: 'req', rid: '2' })).length, 1, 'the server can find it');
+});
+
+test('a folder that is gone altogether is found again at once', async () => {
+  const fake = new FakeGoogle();
+  const d = drive(fake);
+  await d.create('req-1.json', '{}', { notation: 'req', rid: '1' });
+  const first = await d.root();
+  // Deleted for good: making a file in it is a 404 for the parent.
+  fake.files.delete(first);
+  const real = fake.create.bind(fake);
+  fake.create = (meta, content) => {
+    if ((meta.parents || []).includes(first)) throw Object.assign(new Error('parent gone'), { gone: true });
+    return real(meta, content);
+  };
+  const realFetch = fake.fetch;
+  const d2 = drive(fake, {
+    fetch: async (url, init) => {
+      try {
+        return await realFetch(url, init);
+      } catch (err) {
+        if (err.gone) return new Response(JSON.stringify({ error: { code: 404, message: `File not found: ${first}.` } }), { status: 404 });
+        throw err;
+      }
+    },
+  });
+  d2.rootId = first;
+  d2.rootAt = Date.now();
+  const id = await d2.create('req-2.json', '{}', { notation: 'req', rid: '2' });
+  assert.notEqual(fake.files.get(id).parents[0], first);
+});
+
 test('an expired access token is refreshed once and the call repeated', async () => {
   const fake = new FakeGoogle();
   const d = drive(fake);

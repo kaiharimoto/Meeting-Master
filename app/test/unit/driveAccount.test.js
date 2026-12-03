@@ -52,7 +52,9 @@ const approving = async (url, fake) => {
 
 test('nothing is ready until a client file is saved and the laptop signed in', async () => {
   const { account } = setup();
-  assert.deepEqual(account.state(), { clientSaved: false, clientId: '', signedIn: false, email: '', signingIn: false });
+  assert.deepEqual(account.state(), {
+    clientSaved: false, clientId: '', signedIn: false, email: '', signingIn: false, lapsed: false,
+  });
   assert.equal(account.getRelay(), null);
   assert.equal(account.ready(), false);
   await assert.rejects(account.connect(), /Load the Google client file first/);
@@ -141,6 +143,19 @@ test('a different client file signs the laptop out; the same one does not', asyn
   account.saveClient(OTHER_CLIENT);
   assert.equal(account.state().signedIn, false, 'a sign-in belongs to the client it was made with');
   assert.equal(account.state().clientId, 'other.apps.googleusercontent.com');
+});
+
+test('a sign-in Google has revoked shows as lapsed, not "Connected as", until connected again', async () => {
+  const { account, fake } = setup({ browser: approving });
+  account.saveClient(CLIENT_FILE);
+  await account.connect();
+  assert.equal(account.state().lapsed, false);
+  fake.refreshTokens.clear(); // revoked in the Google account, or a week in "Testing"
+  await assert.rejects(account.getRelay().heartbeat(), /signed this laptop out of Drive/);
+  assert.equal(account.state().signedIn, true, 'the token file is still there');
+  assert.equal(account.state().lapsed, true);
+  await account.connect();
+  assert.equal(account.state().lapsed, false);
 });
 
 test('disconnect forgets the sign-in and drops the relay', async () => {

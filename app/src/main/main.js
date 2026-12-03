@@ -329,9 +329,15 @@ function createServerWindow(startHidden) {
   mainWindow.webContents.on('will-frame-navigate', (event) => {
     if (handleDashboardAction(event.url)) event.preventDefault();
   });
-  mainWindow.webContents.setWindowOpenHandler(({ url }) =>
-    handleDashboardAction(url) ? { action: 'deny' } : { action: 'allow' }
-  );
+  // Nothing opens inside the app. A new window here would inherit this
+  // window's preload — window.api, handed to whatever page asked — and
+  // Google refuses to sign in inside an embedded browser anyway, so the
+  // dashboard's "Connect Google Drive" goes to the system browser, like every
+  // other outside link.
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    if (!handleDashboardAction(url)) openOutside(url);
+    return { action: 'deny' };
+  });
 
   // Closing the window keeps the server running — the app lives in the tray.
   // Only when a tray actually exists: without one, a hidden window would be
@@ -379,6 +385,27 @@ async function installFromTray() {
 
 /** Dashboard action links (server-mode window only). Returns true when the
  *  URL was one of ours and the navigation should be swallowed. */
+/** An http(s) link, in the system browser. Anything else goes nowhere. */
+function openOutside(url) {
+  try {
+    const { protocol } = new URL(url);
+    if (protocol === 'https:' || protocol === 'http:') shell.openExternal(url).catch(() => {});
+  } catch {
+    // not a URL
+  }
+}
+
+// Every window, including ones made later: a page that asks for a new
+// window gets the system browser instead, never a child window carrying our
+// preload. Windows with their own rules (the dashboard, /admin) set their own
+// handler after this one.
+app.on('web-contents-created', (_event, contents) => {
+  contents.setWindowOpenHandler(({ url }) => {
+    openOutside(url);
+    return { action: 'deny' };
+  });
+});
+
 function handleDashboardAction(url) {
   let pathname;
   try {
@@ -600,6 +627,11 @@ function startOperatorMode() {
 // ---- App lifecycle ----------------------------------------------------------
 
 app.whenReady().then(() => {
+  // Windows shows a notification only for an app whose id matches its Start
+  // menu shortcut — the installer's appId (electron-builder.yml). Without
+  // this, "your notes are ready" never appears in an installed build.
+  if (process.platform === 'win32') app.setAppUserModelId('com.kaiharimoto.meeting-master');
+
   // No application menu in packaged builds (the app is fully mouse/keyboard
   // driven); keep the default menu in dev for DevTools access.
   if (app.isPackaged) Menu.setApplicationMenu(null);

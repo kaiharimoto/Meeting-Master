@@ -220,20 +220,28 @@
       <ol class="steps">
         <li>Load the <strong>Desktop app</strong> client file from Google Cloud
           (the guide is <em>docs/SETUP_DRIVE.md</em>). Use the same file on the laptop.</li>
-        <li>Connect, and sign in with the Google account the laptop will use.</li>
+        <li>Connect: Google's sign-in opens <strong>in your web browser</strong>. Sign in
+          with the Google account the laptop will use.</li>
       </ol>
-      <label for="drive-client">Client file</label>
+      <label for="drive-client-file">Client file (the JSON Google gave you)</label>
       <input id="drive-client-file" type="file" accept=".json,application/json" />
-      <textarea id="drive-client" spellcheck="false" placeholder='or paste it: {"installed":{"client_id":"…"}}'></textarea>
+      <textarea id="drive-client" spellcheck="false" aria-label="Or paste the client file"
+        placeholder='or paste it: {"installed":{"client_id":"…"}}'></textarea>
       <div class="row-actions">
         <button id="drive-client-save" type="button" class="small">Save client file</button>
-        <span class="st" id="drive-client-st"></span>
+        <span class="st" id="drive-client-st" role="status" aria-live="polite"></span>
       </div>
       <div class="row-actions">
         <button id="drive-connect" type="button">Connect Google Drive</button>
         <button id="drive-disconnect" type="button" class="ghost small" hidden>Disconnect</button>
       </div>
+      <p class="hint" id="drive-phi"><strong>Patient information:</strong> recordings and notes pass
+        through Google Drive. Until your compliance office has approved it (a Google Workspace
+        account under your organisation's agreement with Google), use it only with test
+        recordings, and Disconnect afterwards.</p>
       <div class="st" id="drive-st" role="status" aria-live="polite"></div>
+      <p class="st" id="drive-auth" hidden>No browser tab opened?
+        <a id="drive-auth-link" href="#" target="_blank" rel="noopener">Open Google's sign-in page</a>.</p>
     </div>
   </section>
 
