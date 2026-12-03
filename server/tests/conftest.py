@@ -82,6 +82,16 @@ _TESTS_DIR = Path(__file__).resolve().parent
 _STUBS_DIR = _TESTS_DIR / "stubs"
 _TMP = Path(tempfile.mkdtemp(prefix="meeting-master-tests-"))
 
+# The suite's own config home, set before anything imports app.config. Without
+# it, every test that saves a setting wrote the REAL server.env of whoever ran
+# the suite: the setup tests' BEARER_TOKEN=test-token, the map tests' clamped
+# rebuild interval. On the home PC that replaces the token every laptop uses,
+# and a failing run left values behind that failed every run after it. Set
+# unconditionally: an inherited MEETING_MASTER_HOME is someone's real one.
+_HOME = _TMP / "home"
+_HOME.mkdir()
+os.environ["MEETING_MASTER_HOME"] = str(_HOME)
+
 # --- preset recipients + email template files (for the email leg) ---
 _RECIPIENTS_FILE = _TMP / "recipients.json"
 _RECIPIENTS_FILE.write_text(

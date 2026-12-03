@@ -291,15 +291,16 @@
   white-space: nowrap;
 }
 
-/* Three lines: the server's longest gist takes three at the largest Text
-   size, and a gist cut short says less than none. */
+/* Four lines: the server's longest gist (72 characters) takes three at the
+   largest Text size in ordinary words, and four in long ones; a gist cut
+   short says less than none. The clamp is only a guard. */
 .nt {
   font-size: var(--fs-tv-m);
   line-height: 1.2;
   overflow-wrap: anywhere;
   display: -webkit-box;
   -webkit-box-orient: vertical;
-  -webkit-line-clamp: 3;
+  -webkit-line-clamp: 4;
   overflow: hidden;
 }
 
@@ -493,20 +494,35 @@
   overflow-wrap: anywhere;
 }
 
+/* What the fit left out, counted: "Not shown, to fit: 2 decided · 1 open".
+   An open question or an action that silently vanished read as never said. */
+.unshown {
+  margin: 8px 0 0 calc(var(--tv-when) + 40px);
+  padding: 0;
+  font-size: var(--fs-tv-xs);
+  line-height: 1.2;
+  color: var(--tv-muted);
+}
+
 /* Last resort, when even the current chapter alone is taller than the
-   screen: every line is clamped, so nothing is ever sliced mid-glyph. */
-.tight .pt > div {
+   screen: every line is clamped, so nothing is ever sliced mid-glyph. The
+   fit then gives lines back their full length one at a time, most
+   important first, while they still fit (.full). */
+.tight .pt > div:not(.full) {
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 1;
   overflow: hidden;
 }
 
-.tight .ttl {
+/* A looser line under the clamp: at 1.1 the tops of the hidden third line
+   showed under the second. */
+.tight .ttl:not(.full) {
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
   overflow: hidden;
+  line-height: 1.25;
 }
 
 /* For screen readers only: the page's heading. */
@@ -539,8 +555,10 @@
   -webkit-app-region: no-drag;
 }
 
+/* Keyboard focus shows them; a click does not keep them over the wordmark
+   after the pointer has left. */
 .map-body:hover .map-ctl,
-.map-ctl:focus-within {
+.map-ctl:has(:focus-visible) {
   opacity: 1;
 }
 

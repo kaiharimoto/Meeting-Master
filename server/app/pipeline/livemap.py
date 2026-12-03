@@ -172,6 +172,10 @@ NOW_SYSTEM_PROMPT = (
 # window is simply too small for the map (the save-time check refuses it).
 MIN_EXCERPT_CHARS = 2000
 MIN_PREVIOUS_CHARS = 1000
+# The attendee line, in units: names help the model spell who does what, but
+# fifty long names were enough to push a small context window over.
+_ATTENDEE_UNITS = 600
+_ATTENDEE_NAME_CHARS = 40
 
 
 def units(text: str) -> int:
@@ -227,6 +231,29 @@ def prompt_budget(settings: Settings, max_excerpt: int | None = None) -> tuple[i
     previous = max(MIN_PREVIOUS_CHARS, min(int(settings.LIVE_MAP_PREVIOUS_CHARS), chars // 3))
     excerpt = max(MIN_EXCERPT_CHARS, min(excerpt_cap, chars - previous))
     return excerpt, previous
+
+
+# Slack for the estimate's rounding (it floors each part separately).
+_FIT_MARGIN_TOKENS = 8
+
+
+def _attendee_line(attendees: list[str]) -> str:
+    """The attendees for the prompt, within _ATTENDEE_UNITS; any past it are
+    counted, not listed."""
+    names = [_clean_text(a, _ATTENDEE_NAME_CHARS) for a in attendees]
+    names = [n for n in names if n]
+    if not names:
+        return "(not listed)"
+    kept: list[str] = []
+    used = 0
+    for n in names:
+        cost = units(n) + 2
+        if used + cost > _ATTENDEE_UNITS:
+            break
+        kept.append(n)
+        used += cost
+    rest = len(names) - len(kept)
+    return ", ".join(kept) + (f", and {rest} more" if rest else "")
 
 
 def map_timeout_sec(settings: Settings) -> int:
@@ -491,14 +518,20 @@ def reconcile_map(
     for p in proposals:
         pid, title = p["id"], p["title"]
         old = prev.get(pid)
-        if (
+        # Rule 3 comes first: a title word for word another subject's is that
+        # subject, whatever id came with it. Checked after the same-id test,
+        # a model that swapped two similar subjects' ids ("Holiday coverage"
+        # and "Holiday coverage extras" share most words) swapped their
+        # titles against their history.
+        match = _by_exact_title(title, prev, result)
+        if match is not None and match != pid:
+            sid = match  # rule 3
+        elif (
             old is not None
             and pid not in result
             and (not title or _same_title(old.title, title) or set(old.visits) & set(p["visits"]))
         ):
             sid = pid  # the same subject, perhaps better named
-        elif (match := _by_exact_title(title, prev, result)) is not None:
-            sid = match  # rule 3
         elif pid in result and title and _same_title(result[pid]["title"], title):
             sid = pid  # listed twice; the two halves are combined below
         else:
@@ -781,7 +814,7 @@ async def run_map(
     """
     previous = sanitize_map(previous, up_to)
     since = previous.upTo
-    attendee_line = ", ".join(attendees) if attendees else "(not listed)"
+    attendee_line = _attendee_line(attendees)
     _, previous_chars = prompt_budget(settings)
     text, shown = render_previous(previous, previous_chars)
     if text:
@@ -794,15 +827,35 @@ async def run_map(
             )
     else:
         map_block = "MAP SO FAR: (empty — this is the first build of the map)"
-    user_prompt = (
+    head = (
         f"Attendees: {attendee_line}\n"
         f"The meeting is now at minute {up_to}.\n\n"
         f"{map_block}\n\n"
         f"What has been said since minute {since}: a PARTIAL, ROUGH live "
         "transcript, machine-transcribed, so names may be misspelled. [mm] "
         "marks the minute.\n\n"
-        f"{window_text}"
     )
+    # The last word on fitting. prompt_budget sizes the parts for typical
+    # maps, but every subject's title always goes in, and titles in another
+    # script cost three times as much: at a small NUM_CTX that was enough to
+    # overflow, and Ollama drops the START of an overlong prompt — the
+    # instructions and the map. Measured here as the model will be charged,
+    # any excess comes out of the OLDEST speech instead.
+    room = (
+        int(settings.NUM_CTX)
+        - int(settings.LIVE_MAP_REBUILD_NUM_PREDICT)
+        - _ollama.estimate_tokens(MAP_SYSTEM_PROMPT)
+        - _ollama.estimate_tokens(head)
+        - _FIT_MARGIN_TOKENS
+    )
+    if _ollama.estimate_tokens(window_text) > room:
+        before = len(window_text)
+        window_text = tail_within(window_text, max(0, room) * _ollama.ASCII_CHARS_PER_TOKEN)
+        log.warning(
+            "Map rebuild: the excerpt was cut from %d to %d characters to fit NUM_CTX=%s",
+            before, len(window_text), settings.NUM_CTX,
+        )
+    user_prompt = head + window_text
     timeout = httpx.Timeout(float(map_timeout_sec(settings)), connect=5.0)
     async with httpx.AsyncClient(timeout=timeout) as client:
         parsed = await _ollama.chat_json(

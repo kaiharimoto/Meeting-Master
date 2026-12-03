@@ -89,6 +89,12 @@ cd server && python -m pytest tests/ -q
 Green in all three before the version bump, not after. The app suites need no
 home server; the server suite stubs whisper and the model (`server/tests/stubs/`).
 
+The server suite runs in its own config home (`conftest.py` sets
+`MEETING_MASTER_HOME` to a temp folder before anything imports the app). Until
+v0.24.0 it did not, and running it wrote `BEARER_TOKEN=test-token` and the map
+tests' clamped settings into the real `server.env` of whoever ran it — on the
+home PC, the token every laptop uses. Never take that line out.
+
 ## Invariants that tests enforce, and why
 
 Several tests read source files instead of running them. That is deliberate —
@@ -141,7 +147,8 @@ the code, not the test.
      most worth having.
 - **`app/src/renderer/styles/map.css` has no literal `font-size` either,** and
   `map.html` links the real `app.css` + `themeBoot.js`, so the operator's Text
-  size and contrast settings reach the TV. Its colours are its own on purpose
+  size and contrast settings reach the TV (Text size scales the map up, never
+  down: nothing on it goes under the 24 px its board was measured at). Its colours are its own on purpose
   (light in every theme: it hangs on a wall). `mini.html` copies a palette
   instead, which is exactly why the mini strip ignores theme, contrast AND
   text size — don't repeat that on a window someone stares at for an hour.

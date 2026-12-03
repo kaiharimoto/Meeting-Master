@@ -20,9 +20,12 @@
 // Then it FITS the column to the screen, because a TV cannot scroll (drawMap
 // has the order and the reasons): older points are written shorter; then
 // what matters least is left out, and the oldest chapters fold into one line
-// as soon as they show nothing but a title; decisions go last. Only a current
-// chapter taller than the screen loses points of its own, and it keeps one.
-// Then whatever fits is given back, in the reverse order.
+// as soon as they show nothing but a title; decisions and open questions go
+// last. Only a current chapter taller than the screen loses points of its
+// own, and it keeps one. Then what fits is given back, most important first
+// — and while a decision or open question is still out, nothing lesser comes
+// back, even if it would fit: an action shown where its decision is not says
+// nothing was decided there. What stays out is counted on a line of its own.
 
 const api = window.api || {};
 
@@ -63,6 +66,10 @@ let showNow = true;
 // A message of the window's own (a failed save), shown on the status line
 // for a while and then given back to the loop's status.
 let notice = null;
+// The first-map time the body has promised, per meeting: a quiet retry moves
+// the loop's next ask later, and a promise that slips each time reads as a
+// broken one. Kept at the earliest; once passed, "shortly".
+let promised = { startedAt: 0, at: 0 };
 const NOTICE_MS = 20000;
 
 // ---- Markers -----------------------------------------------------------------
@@ -127,7 +134,15 @@ function chaptersOf(map) {
 }
 
 const RANK = { d: 0, a: 1, q: 2, p: 3 }; // what a chapter shows first
-const KEEP = { d: 3, a: 2, q: 2, p: 1 }; // what survives longest when space runs out
+// What survives longest when space runs out. An open question ranks with the
+// decisions: during the meeting, what is still open is as much the gist as
+// what was settled, and the server already drops a question once answered.
+// Ranked below them, an open question reached the TV in one 90-minute
+// meeting in six (a 12-meeting simulation); level, in more than half, for a
+// tenth of the decisions.
+const KEEP = { d: 4, q: 4, a: 2, p: 1 };
+// Decisions and open questions: what a chapter is worth keeping on screen for.
+const TOP = 4;
 
 function pointsOf(subject) {
   const pts = (Array.isArray(subject.points) ? subject.points : [])
@@ -135,7 +150,9 @@ function pointsOf(subject) {
     .map((p) => ({
       k: KIND[p.kind] || 'p',
       t: String(p.text),
-      s: p.short ? String(p.short) : '',
+      // A "short" form no shorter than the text saves nothing, and the fit
+      // would count on room it never frees.
+      s: p.short && String(p.short).length < String(p.text).length ? String(p.short) : '',
       who: p.who ? String(p.who) : '',
       link: p.link ? String(p.link) : '',
       m: Number(p.at) || 0,
@@ -149,10 +166,10 @@ function pointsOf(subject) {
 
 // ---- Drawing -----------------------------------------------------------------
 
-function pointHTML(p, short, byId) {
-  const linked = p.link && byId.get(p.link);
+function pointHTML(p, short, byId, { link = true, full = false } = {}) {
+  const linked = link && p.link && byId.get(p.link);
   const text = short && p.s ? p.s : p.t;
-  return `<div class="pt">${marker(p.k)}<div>${p.who ? `<b>${esc(p.who)}:</b> ` : ''}${esc(text)}${
+  return `<div class="pt">${marker(p.k)}<div${full ? ' class="full"' : ''}>${p.who ? `<b>${esc(p.who)}:</b> ` : ''}${esc(text)}${
     linked
       ? `<span class="rel"><svg viewBox="0 0 24 24" aria-hidden="true">${LINK_PATH}</svg>links to ${esc(linked.title)}</span>`
       : ''
@@ -169,7 +186,7 @@ function pointHTML(p, short, byId) {
  * like everything else — so neither name is ever cut. Screen readers get the
  * full list.
  */
-function foldHTML(chapters, folded) {
+function foldHTML(chapters, folded, compact = 0) {
   if (!folded) return '';
   const titles = [...new Set(chapters.slice(0, folded).map((v) => v.s.title))];
   const span = `${clock(chapters[0].m)}–${clock(chapters[folded].m)}`;
@@ -177,38 +194,74 @@ function foldHTML(chapters, folded) {
   const first = chapters[0].s.title;
   const lastCh = chapters[folded - 1];
   const last = lastCh.back ? `back to ${lastCh.s.title}` : lastCh.s.title;
-  const shown = folded === 1 ? first : folded === 2 ? `${first} · ${last}` : `${first} … ${last}`;
+  // Compact, when the names would run past three lines: the first is the one
+  // the room asked for ("which ideas came first"); the last is on screen
+  // just below, or named by the back arrow there. Past three lines even so,
+  // no names: when and how many.
+  const shown = compact === 2
+    ? ''
+    : compact === 1
+    ? `from ${first}`
+    : folded === 1
+      ? first
+      : folded === 2
+        ? `${first} · ${last}`
+        : `${first} … ${last}`;
   const count = n === 1 ? '' : ` · ${n} subjects`;
   const spoken = `Earlier, ${span}, ${n === 1 ? 'one subject' : `${n} subjects`}: ${titles.join(', ')}.`;
   return (
-    `<p class="folded"><span aria-hidden="true">Earlier, ${esc(span)}${esc(count)}: ${esc(shown)}</span>` +
+    `<p class="folded"><span aria-hidden="true">Earlier, ${esc(span)}${esc(count)}${shown ? `: ${esc(shown)}` : ''}</span>` +
     `<span class="vh">${esc(spoken)}</span></p>`
   );
 }
 
-function timelineHTML(chapters, ptsFor, cur, shortened, folded, byId) {
-  const fold = foldHTML(chapters, folded);
+/**
+ * What the fit left out, counted, so a map that had to drop something says
+ * so: a bare chapter title must not read as "nothing came of this". Words as
+ * in the key; a screen reader hears them in full.
+ */
+function unshownHTML(n) {
+  const parts = [];
+  const spoken = [];
+  const say = (count, short, one, many) => {
+    if (!count) return;
+    parts.push(`${count} ${short}`);
+    spoken.push(`${count} ${count === 1 ? one : many}`);
+  };
+  say(n.d, 'decided', 'decision', 'decisions');
+  say(n.q, 'open', 'open question', 'open questions');
+  say(n.a, n.a === 1 ? 'action' : 'actions', 'action', 'actions');
+  if (!parts.length) return '';
+  return (
+    `<p class="unshown"><span aria-hidden="true">Not shown, to fit: ${esc(parts.join(' · '))}</span>` +
+    `<span class="vh">Not shown on screen, to fit: ${esc(spoken.join(', '))}.</span></p>`
+  );
+}
+
+function timelineHTML(v) {
+  const { chapters, ptsFor, cur, shortened, folded, byId, unlinked, loose, compactFold, unshown } = v;
+  const fold = foldHTML(chapters, folded, compactFold);
   const rows = chapters
-    .map((v, i) => {
+    .map((c, i) => {
       if (i < folded) return '';
       const pts = ptsFor(i);
-      const cls = ['ch', i === cur ? 'cur' : '', pts.length ? '' : 'sm', v.earlier ? 'old' : '']
+      const cls = ['ch', i === cur ? 'cur' : '', pts.length ? '' : 'sm', c.earlier ? 'old' : '']
         .filter(Boolean)
         .join(' ');
       // The highlighted time says "current" to the eye; this says it to a
       // screen reader.
       const curAttr = i === cur ? ' aria-current="true"' : '';
-      const back = v.back
+      const back = c.back
         ? `<svg class="back" viewBox="0 0 32 32" role="img" aria-label="back to">${BACK_PATH}</svg>`
         : '';
       return `<li class="${cls}"${curAttr}><div class="when"><span class="tm${i === cur ? ' cur' : ''}">${clock(
-        v.m
-      )}</span></div><div class="body"><h2 class="ttl">${back}${esc(v.s.title)}</h2>${pts
-        .map((p) => pointHTML(p, shortened.has(p), byId))
+        c.m
+      )}</span></div><div class="body"><h2 class="ttl${loose.has(`t${i}`) ? ' full' : ''}">${back}${esc(c.s.title)}</h2>${pts
+        .map((p) => pointHTML(p, shortened.has(p), byId, { link: !unlinked.has(p), full: loose.has(p) }))
         .join('')}</div><span class="dot" aria-hidden="true"></span></li>`;
     })
     .join('');
-  return `<div class="A"><div class="rail" aria-hidden="true"></div>${fold}<ol class="chs">${rows}</ol></div>`;
+  return `<div class="A"><div class="rail" aria-hidden="true"></div>${fold}<ol class="chs">${rows}</ol>${unshownHTML(unshown)}</div>`;
 }
 
 /**
@@ -245,16 +298,20 @@ function fullLegendHTML() {
  * What gives way, first to last:
  *   1. Older points are written in their short form, then the current ones.
  *   2. Plain points are left out, oldest first.
- *   3. Actions and open questions, oldest first — but a chapter at the top
- *      that shows nothing but its title folds away before any of them goes. A
- *      grey line of title is worth less than who is doing what.
- *   4. Decisions, oldest first, and with them the chapters they leave bare.
- *   5. Only if the current chapter alone is taller than the screen: its own
- *      points, keeping one, and then every line is clamped.
- * The give-back undoes this in reverse: decisions, then the folded chapters
- * that hold decisions (with them — a chapter brought back without what it
- * decided would say nothing was decided there), then actions and questions,
- * then bare chapters, then points, then the full wording.
+ *   3. Actions, oldest first — but a chapter at the top that shows nothing
+ *      but its title folds away before any of them goes. A grey line of title
+ *      is worth less than who is doing what. Then the current chapter's
+ *      plain points, all but one.
+ *   4. Decisions and open questions, oldest first, and with them the
+ *      chapters they leave bare.
+ *   5. Only if the current chapter alone is taller than the screen: first its
+ *      "links to" notes, then its own points, keeping one; then every line is
+ *      clamped, and lines are given back one by one, its title first.
+ * The give-back undoes this in reverse: decisions and open questions, then
+ * the folded chapters that hold them (with them — a chapter brought back
+ * without what it decided would say nothing was decided there), then
+ * actions, then bare chapters, then points, then links, then the full
+ * wording. Whatever is still left out is counted on a line of its own.
  */
 function drawMap(map) {
   const { chapters, byId } = chaptersOf(map);
@@ -264,12 +321,34 @@ function drawMap(map) {
   unitPts.forEach((pts, i) => pts.forEach((p) => home.set(p, i)));
   const hidden = new Set();
   const shortened = new Set();
+  const unlinked = new Set(); // points drawn without their "links to" note
+  const loose = new Set(); // in tight mode, lines given back their full length
   let folded = 0;
   let tight = false;
   const ptsFor = (i) => unitPts[i].filter((p) => !hidden.has(p));
+  const unshown = () => {
+    const n = { d: 0, q: 0, a: 0 };
+    unitPts.forEach((pts, i) =>
+      pts.forEach((p) => {
+        if (p.k in n && (i < folded || hidden.has(p))) n[p.k] += 1;
+      })
+    );
+    return n;
+  };
   const draw = () => {
-    els.inner.innerHTML = timelineHTML(chapters, ptsFor, cur, shortened, folded, byId);
+    const view = { chapters, ptsFor, cur, shortened, folded, byId, unlinked, loose, compactFold: 0, unshown: unshown() };
+    els.inner.innerHTML = timelineHTML(view);
     els.inner.classList.toggle('tight', tight);
+    // Long titles ran the fold line to six lines of the smallest type, room
+    // that came out of decisions. Past three lines it names only the first
+    // subject: three is what first-and-last takes on the TV's column.
+    const tooLong = () => {
+      const fold = els.inner.querySelector('.folded');
+      return fold && fold.offsetHeight > 3.5 * parseFloat(getComputedStyle(fold).lineHeight);
+    };
+    for (let level = 1; level <= 2 && tooLong(); level += 1) {
+      els.inner.innerHTML = timelineHTML({ ...view, compactFold: level });
+    }
   };
   const fits = () => els.inner.offsetHeight <= els.body.clientHeight;
   /** Make a change; keep it if the column still fits, else undo it. */
@@ -322,18 +401,27 @@ function drawMap(map) {
     }
   }
   foldBare();
-  // 4. Decisions, oldest first. A chapter at the top that shows no decision
-  // folds away before the next decision goes; once its decisions are gone a
+  // The current chapter's plain points, all but the one it always keeps: a
+  // figure said just now is worth less than a decision said an hour ago.
+  const curKeep = [...curPts].sort((a, b) => KEEP[a.k] - KEEP[b.k] || a.m - b.m).at(-1);
+  for (const p of curPts) {
+    if (fits()) break;
+    if (KEEP[p.k] !== 1 || p === curKeep) continue;
+    hidden.add(p);
+    draw();
+  }
+  // 4. Decisions and open questions, oldest first. A chapter at the top
+  // that shows neither folds away before the next goes; once they are gone a
   // chapter folds in turn. (Without this a 90-minute meeting kept four
   // title-only lines and dropped two of its five decisions; how much fits
   // depends on the typeface, so the order has to protect them, not the room.)
-  const showsDecision = (i) => ptsFor(i).some((p) => p.k === 'd');
-  const decisions = older.filter((p) => KEEP[p.k] === 3);
+  const showsTop = (i) => ptsFor(i).some((p) => KEEP[p.k] >= TOP);
+  const top = older.filter((p) => KEEP[p.k] >= TOP);
   while (!fits()) {
-    if (folded < cur && !showsDecision(folded)) {
+    if (folded < cur && !showsTop(folded)) {
       folded += 1;
     } else {
-      const d = decisions.find((p) => !hidden.has(p) && visible(p));
+      const d = top.find((p) => !hidden.has(p) && visible(p));
       if (d) hidden.add(d);
       else if (folded < cur) folded += 1;
       else break;
@@ -347,8 +435,19 @@ function drawMap(map) {
   // out. One point always stays: the newest of the most important. A current
   // subject with no points says nothing about what is being settled now, and
   // if that one point does not fit whole, the clamp below shortens it.
+  const curHide = [...curPts].sort((a, b) => KEEP[a.k] - KEEP[b.k] || a.m - b.m);
   if (!fits()) {
-    const curHide = [...curPts].sort((a, b) => KEEP[a.k] - KEEP[b.k] || a.m - b.m);
+    // Its "links to" notes first: a connection is worth less than the point
+    // it hangs from.
+    for (const p of curHide) {
+      if (fits()) break;
+      if (p.link && byId.get(p.link)) {
+        unlinked.add(p);
+        draw();
+      }
+    }
+  }
+  if (!fits()) {
     const keep = curHide.at(-1);
     for (const p of curHide) {
       if (fits()) break;
@@ -357,6 +456,18 @@ function drawMap(map) {
       draw();
     }
   }
+  /** In tight mode, give lines back their full length one at a time: the
+   *  current title, then the current points, most important first, then the
+   *  rest. A clamp only where there is no room, never across the board. */
+  const loosen = () => {
+    if (!tight) return;
+    const byWorth = (a, b) => KEEP[b.k] - KEEP[a.k] || b.m - a.m;
+    const order = [`t${cur}`, ...ptsFor(cur).sort(byWorth)];
+    for (let i = cur - 1; i >= folded; i -= 1) order.push(...ptsFor(i).sort(byWorth), `t${i}`);
+    for (const x of order) {
+      if (!loose.has(x)) attempt(() => loose.add(x), () => loose.delete(x));
+    }
+  };
   if (!fits()) {
     tight = true;
     draw();
@@ -387,7 +498,7 @@ function drawMap(map) {
       }
     );
   };
-  const holdsDecision = (i) => unitPts[i].some((p) => p.k === 'd');
+  const holdsTop = (i) => unitPts[i].some((p) => KEEP[p.k] >= TOP);
   /**
    * When points of a tier did not all fit back: fold the bare titles at the
    * top of the screen (a bare title is worth less than a decision, an action
@@ -401,55 +512,64 @@ function drawMap(map) {
     while (to < cur && ptsFor(to).length === 0) to += 1;
     if (to === from || !attempt(() => (folded = to), () => (folded = from))) return true;
     const before = hidden.size;
-    const missed = giveBack(hiddenOf(tier));
+    giveBack(hiddenOf(tier));
     if (hidden.size === before) {
       folded = from;
       draw();
     }
-    return missed;
+    // Counted after the revert: the fold can take in the very chapter whose
+    // decision is out (it shows nothing, so it is bare), and with it folded
+    // nothing of the tier looked missing — then the fold was undone and that
+    // chapter's actions came back without its decision.
+    return hiddenOf(tier).length > 0;
   };
   const restore = () => {
-    // Decisions first. While one is still out, nothing lesser comes back: a
-    // chapter showing an action but not its decision misleads.
-    if (giveBack(hiddenOf(3)) && foldBareFor(3)) return;
-    // Then folded chapters that hold decisions, with them — and with any bare
-    // chapters between them and the screen, since a fold only opens from its
-    // end.
+    // Decisions and open questions first. While one is still out, nothing
+    // lesser comes back: a chapter showing an action but not its decision
+    // misleads.
+    if (giveBack(hiddenOf(TOP)) && foldBareFor(TOP)) return;
+    // Then folded chapters that hold decisions or open questions, with them —
+    // and with any bare chapters between them and the screen, since a fold
+    // only opens from its end.
     while (folded > 0) {
       let to = folded - 1;
-      while (to > 0 && !holdsDecision(to)) to -= 1;
-      if (!holdsDecision(to)) break;
+      while (to > 0 && !holdsTop(to)) to -= 1;
+      if (!holdsTop(to)) break;
       const from = folded;
-      while (folded > to && unfoldOne([3]));
+      while (folded > to && unfoldOne([TOP]));
       if (folded > to) {
         // Not all the way to the decisions: bare titles alone are not worth
         // the room yet, so they fold again.
         folded = from;
-        for (const p of unitPts.slice(to, from).flat()) if (KEEP[p.k] === 3) hidden.add(p);
+        for (const p of unitPts.slice(to, from).flat()) if (KEEP[p.k] >= TOP) hidden.add(p);
         draw();
         break;
       }
     }
-    // Then actions and open questions.
+    // Then actions.
     if (giveBack(hiddenOf(2)) && foldBareFor(2)) return;
-    // Then the rest of the folded chapters, each with its decisions, actions
-    // and questions. One that cannot bring its actions and questions stays
-    // folded — unless it holds a decision, which outranks everything still
-    // out; then it comes back with that, and the unfolding stops there.
-    while (folded > 0 && unfoldOne([3, 2]));
-    if (folded > 0 && holdsDecision(folded - 1) && unfoldOne([3])) return;
+    // Then the rest of the folded chapters, each with everything above
+    // points. One that cannot bring its actions stays folded — unless it holds
+    // a decision or open question, which outranks everything still out; then
+    // it comes back with those, and the unfolding stops there.
+    while (folded > 0 && unfoldOne([TOP, 2]));
+    if (folded > 0 && holdsTop(folded - 1) && unfoldOne([TOP])) return;
     // Then points.
     giveBack(hiddenOf(1));
   };
+  loosen();
   restore();
-  // Last, the full wording, in whatever room is left.
-  for (const tier of [3, 2, 1]) {
+  // Then the current chapter's links, and the full wording, in whatever room
+  // is left; then any clamped line that now fits whole.
+  for (const p of [...unlinked]) attempt(() => unlinked.delete(p), () => unlinked.add(p));
+  for (const tier of [TOP, 2, 1]) {
     let missed = false;
     for (const p of [...shortened].filter((q) => KEEP[q.k] === tier && !hidden.has(q)).sort((a, b) => b.m - a.m)) {
       if (!attempt(() => shortened.delete(p), () => shortened.add(p))) missed = true;
     }
     if (missed) break;
   }
+  loosen();
 }
 
 // ---- Render ------------------------------------------------------------------
@@ -465,8 +585,9 @@ function renderHeader() {
   if (live && startedAt) {
     els.elapsed.textContent = `${Math.max(0, Math.floor((Date.now() - startedAt) / 60000))} min`;
   } else if (hasMap()) {
-    // Live transcription giving up is not the meeting ending.
-    els.elapsed.textContent = lost ? 'Stopped' : 'Ended';
+    // Live transcription giving up is not the meeting ending: the meeting
+    // goes on, only the map has stopped.
+    els.elapsed.textContent = lost ? 'Map stopped' : 'Ended';
   } else {
     els.elapsed.textContent = '';
   }
@@ -490,7 +611,10 @@ function renderStatus() {
   // The element is a permanent live region (map.html) and only its text
   // changes: unhiding a region and filling it in the same task is not
   // reliably announced. Empty, CSS takes it out of the layout.
-  const text = loud && status.message && hasMap() ? status.message : '';
+  // A notice (a failed save) is an answer to something someone just did, so
+  // it shows with or without a map.
+  const shown = status === notice || (loud && hasMap());
+  const text = shown && status.message ? status.message : '';
   if (els.statusText.textContent !== text) els.statusText.textContent = text;
   els.status.dataset.state = text ? status.state : '';
 }
@@ -500,11 +624,15 @@ function emptyMessage() {
   if (['off', 'error', 'lost', 'waiting'].includes(status.state) && status.message) return status.message;
   if (current.live) {
     if (status.state === 'asking') return 'Building the map…';
-    // A time already past would read as a promise broken.
-    if (current.nextRebuildAt > Date.now()) {
-      return `Listening. The first map appears about ${clockAt(current.nextRebuildAt)}.`;
+    if (promised.startedAt !== current.startedAt) promised = { startedAt: current.startedAt, at: 0 };
+    if (current.nextRebuildAt && (!promised.at || current.nextRebuildAt < promised.at)) {
+      promised.at = current.nextRebuildAt;
     }
-    return current.nextRebuildAt
+    // A time already past would read as a promise broken.
+    if (promised.at > Date.now()) {
+      return `Listening. The first map appears about ${clockAt(promised.at)}.`;
+    }
+    return promised.at
       ? 'Listening. The first map appears shortly.'
       : 'Listening. The first map appears a few minutes in.';
   }
@@ -524,12 +652,22 @@ function renderNow() {
   // silence) stops looking like the present.
   const at = Number(now.atMin) || 0;
   const elapsed = current.startedAt ? (Date.now() - current.startedAt) / 60000 : at;
-  const ended = !current.live;
-  const stale = ended || elapsed - at > STALE_NOW_MIN;
+  // Live transcription stopping is not the meeting ending: the meeting goes
+  // on, and this is only the last thing the map heard.
+  const lost = (current.status || {}).state === 'lost';
+  const ended = !current.live && !lost;
+  const stale = ended || lost || elapsed - at > STALE_NOW_MIN;
   // "Last heard", not "Earlier": the folded line at the top of the map
   // already says Earlier, and means something else.
   const label = ended ? 'Last discussed' : stale ? 'Last heard' : 'Now';
-  els.nowTitle.textContent = now.title ? `${label} · ${now.title}` : label;
+  // The map highlights its newest chapter. When the talk has gone back to an
+  // earlier subject the map has not caught up with yet, say so: otherwise
+  // the line and the highlight name two different subjects with no reason.
+  const { chapters } = chaptersOf(current.map);
+  const last = chapters[chapters.length - 1];
+  const back = now.subject && last && last.s.id !== now.subject && chapters.some((c) => c.s.id === now.subject);
+  const title = now.title ? (back ? `back to ${now.title}` : now.title) : '';
+  els.nowTitle.textContent = title ? `${label} · ${title}` : label;
   els.nowAt.textContent = `as of ${clock(at)}`;
   els.nowGist.textContent = now.gist;
   if (stale) els.now.dataset.stale = ended ? 'ended' : 'old';

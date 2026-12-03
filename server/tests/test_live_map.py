@@ -984,10 +984,101 @@ def test_the_route_trims_an_overlong_window_by_units(client, monkeypatch):
         return TimelineMap(subjects=[], upTo=elapsed)
 
     monkeypatch.setattr(livemap, "run_map", fake_run_map)
-    budget = livemap.prompt_budget(__import__("app.config", fromlist=["get_settings"]).get_settings(),
-                                   10**9)[0]
+    from app.config import get_settings
+    from app.routes import live as live_route
+
+    # The budget the route itself trims to, not a looser one: a character
+    # slice would pass a loose bound while sending three times the tokens.
+    budget = livemap.prompt_budget(get_settings(), live_route._MAX_MAP_WINDOW_CHARS)[0]
     window = "[00] " + "会" * budget
     r = client.post("/live/map", json=_payload(transcriptWindow=window), headers=AUTH)
     assert r.status_code == 200, r.text
     assert livemap.units(seen["window"]) <= budget
+    assert livemap.units(seen["window"]) > budget - 3, "as much of the newest as fits"
     assert seen["window"].endswith("会")
+
+
+def test_rule3_swapped_ids_on_two_similar_titles_keep_each_title_with_its_history():
+    """Rule 3 before the same-id test: "Holiday coverage" and "Holiday
+    coverage extras" share most of their words, so a model that swapped their
+    ids looked like two renames."""
+    prev = _map(_subj("s1", "Holiday coverage", [0]), _subj("s2", "Holiday coverage extras", [5]))
+    out = _reconcile(prev, [
+        _subj("s1", "Holiday coverage extras", [5]),
+        _subj("s2", "Holiday coverage", [0]),
+    ])
+    ids = _by_id(out)
+    assert (ids["s1"].title, ids["s1"].visits) == ("Holiday coverage", [0])
+    assert (ids["s2"].title, ids["s2"].visits) == ("Holiday coverage extras", [5])
+    # s1 reused for the other's exact title: that subject, and s1 comes back.
+    out = _reconcile(prev, [_subj("s1", "Holiday coverage extras", [5])])
+    assert sorted(s.title for s in out.subjects) == ["Holiday coverage", "Holiday coverage extras"]
+
+
+def test_rule4_a_new_subject_said_in_the_overlap_keeps_its_minute():
+    """The laptop's window starts a little before the previous mark, so a
+    subject raised in that overlap is real and keeps when it was raised."""
+    prev = _map(_subj("s1", "Holiday coverage", [0]), _subj("s2", "Vacation requests", [8]), up_to=20)
+    out = _reconcile(prev, [
+        _subj("s1", "Holiday coverage", [0]),
+        _subj("s2", "Vacation requests", [8]),
+        _subj("s3", "Agency spend", [19]),
+    ], up_to=30)
+    assert _by_id(out)["s3"].visits == [19]
+
+
+def test_sanitize_cleans_link_ids_it_can_still_follow():
+    from app.pipeline import livemap
+
+    m = livemap.sanitize_map(_map(
+        _subj("s1", "Holiday coverage", [0], _pt("decided", "Per-diem covers it", 1, link=" S3! ")),
+        _subj("s3", "Agency spend", [5]),
+    ), 10)
+    assert _by_id(m)["s1"].points[0].link == "s3"
+
+
+def test_the_whole_rebuild_fits_a_small_window_whatever_the_script(monkeypatch):
+    """Every title always goes in, and other scripts cost three times as much:
+    at the smallest NUM_CTX the setup page allows, the OLDEST speech gives way,
+    never the instructions or the map (Ollama drops the start of an overlong
+    prompt). Fifty attendees are counted, not listed."""
+    import asyncio
+
+    from app.config import Settings
+    from app.models import TimelineMap
+    from app.pipeline import _ollama, livemap
+
+    seen = {}
+
+    async def spy(client_, settings, system, user, **kwargs):
+        seen["system"], seen["user"], seen["np"] = system, user, kwargs["num_predict"]
+        return {"subjects": []}
+
+    monkeypatch.setattr(livemap._ollama, "chat_json", spy)
+    subjects = [
+        {"id": f"s{i + 1}", "title": "会议" * 24, "visits": [i * 5],
+         "points": [{"kind": "decided", "text": "决定" * 45, "at": i * 5}]}
+        for i in range(16)
+    ]
+    prev = TimelineMap.model_validate({"subjects": subjects, "upTo": 100})
+    for num_ctx in (3624, 4096, 8192):
+        settings = Settings(NUM_CTX=num_ctx, BEARER_TOKEN="x")
+        window = livemap.tail_within(("[99] " + "会" * 50 + " ") * 400, livemap.prompt_budget(settings)[0])
+        names = [f"Attendee number {i} " + "名" * 10 for i in range(50)]
+        asyncio.run(livemap.run_map(window, names, prev, 110, settings))
+        used = _ollama.estimate_tokens(seen["system"]) + _ollama.estimate_tokens(seen["user"])
+        assert used + seen["np"] <= num_ctx, f"NUM_CTX={num_ctx}: {used} + {seen['np']}"
+        assert seen["user"].rstrip().endswith("会"), "the newest speech is what stays"
+        assert "more" in seen["user"].split("\n", 1)[0], "attendees past the line are counted"
+
+
+def test_the_suite_never_touches_the_real_config_home():
+    """Saving settings in a test must not reach the operator's server.env."""
+    import os
+    from pathlib import Path
+
+    from app import config as app_config
+
+    home = Path(os.environ["MEETING_MASTER_HOME"])
+    assert "meeting-master-tests-" in str(home)
+    assert app_config.ENV_FILE.parent == home

@@ -155,6 +155,12 @@ test('a recording without live transcription tells the map why', () => {
   const maybe = recorder.slice(recorder.indexOf('async function maybeStartLive'),
     recorder.indexOf('function queueLivePcm'));
   assert.match(maybe, /noticeMap\(/, 'live transcript off -> the map is told');
+  // In words for the room: the raw error goes to the console, never the TV.
+  for (const [name, src] of [['ipc.js', start], ['recorder.js', maybe]]) {
+    for (const call of src.match(/(?:liveMap\.idle|noticeMap)\([^;]*\)/g) || []) {
+      assert.doesNotMatch(call, /err\b|message/, `${name}: ${call} puts a raw error on the TV`);
+    }
+  }
 });
 
 test('a live session that started is always stopped, even if the audio tap failed', () => {
@@ -271,4 +277,32 @@ test('live transcription giving up on its own tells the map', () => {
     const body = map.slice(map.indexOf(`async function ${tick}(`)).split('\n').slice(0, 5).join('\n');
     assert.match(body, /if \(noticeLostTranscription\(gen\)\) return;/, `${tick} checks first`);
   }
+});
+
+test('the map window opens inside the display it is on, whatever size was saved', () => {
+  const Module = require('module');
+  const real = Module._load;
+  Module._load = function (req, ...rest) {
+    if (req === 'electron') return { BrowserWindow: class {}, screen: {} };
+    return real.call(this, req, ...rest);
+  };
+  let placement;
+  try {
+    delete require.cache[require.resolve('../../src/main/mapWindow')];
+    ({ placement } = require('../../src/main/mapWindow').__test);
+  } finally {
+    Module._load = real;
+  }
+  const laptop = { x: 0, y: 0, width: 1536, height: 816 };
+  const scr = { getPrimaryDisplay: () => ({ workArea: laptop }), getDisplayMatching: () => ({ workArea: laptop }) };
+  // Saved on the tall TV, opened on the laptop alone: it used to run off the
+  // bottom, with the newest chapter out of sight.
+  const p = placement({ x: 1344, y: 0, width: 576, height: 2100 }, scr);
+  assert.ok(p.height <= laptop.height && p.y + p.height <= laptop.y + laptop.height, JSON.stringify(p));
+  assert.ok(p.x >= laptop.x && p.x + p.width <= laptop.x + laptop.width, JSON.stringify(p));
+  // A saved window that fits stays exactly where it was.
+  assert.deepEqual(placement({ x: 900, y: 20, width: 500, height: 700 }, scr), { x: 900, y: 20, width: 500, height: 700 });
+  // Nothing saved: portrait against the right edge.
+  const d = placement(null, scr);
+  assert.equal(d.x + d.width, laptop.width - 24);
 });

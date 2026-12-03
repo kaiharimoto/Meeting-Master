@@ -332,7 +332,10 @@ async function maybeStartLive() {
     await stopLive();
     // A failed liveStart has told the map already (main process). A tap that
     // failed after it has not: stopLive() reads to the map as "meeting ended".
-    if (tapFailed) noticeMap(`The map needs live transcription, which could not start: ${err.message}`);
+    if (tapFailed) {
+      console.warn('[live] the audio tap failed after live transcription started:', err && err.message);
+      noticeMap('The map needs live transcription, which could not start. The recording goes on.');
+    }
   }
 }
 

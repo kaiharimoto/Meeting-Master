@@ -390,8 +390,10 @@ function registerIpcHandlers(getMainWindow, hooks = {}) {
     } catch (err) {
       // Without live transcription there is nothing to build a map from. Say
       // so on the TV, rather than leave the last meeting's map up as if it
-      // were this one's.
-      liveMap.idle(`The map needs live transcription, which could not start: ${err.message}`);
+      // were this one's. In words for the room: the raw error is for whoever
+      // reads the console, not for a wall.
+      console.warn('[live] live transcription could not start:', err && err.message);
+      liveMap.idle('The map needs live transcription, which could not start. The recording goes on.');
       throw err;
     }
     liveFlagger.start(); // silent-skip loop; dies with the transcriber session

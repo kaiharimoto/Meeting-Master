@@ -39,27 +39,44 @@ function get() {
   return isOpen() ? mapWindow : null;
 }
 
+/**
+ * Where the window opens. Portrait by default, parked against the right edge:
+ * 30 % of the screen, as on the TV, within reason on a laptop. Saved bounds
+ * are kept, but never larger than the display they are on: bounds saved on
+ * the tall TV and opened on the laptop alone ran off the bottom of the
+ * screen, with the map's newest chapter out of sight.
+ */
+function placement(saved, scr) {
+  const ok = (n) => typeof n === 'number' && Number.isFinite(n);
+  const hasXY = saved && ok(saved.x) && ok(saved.y);
+  const display = hasXY && ok(saved.width) && ok(saved.height)
+    ? scr.getDisplayMatching({ x: saved.x, y: saved.y, width: saved.width, height: saved.height })
+    : scr.getPrimaryDisplay();
+  const { workArea } = display || scr.getPrimaryDisplay();
+  const fitW = (w) => Math.round(Math.max(Math.min(320, workArea.width), Math.min(w, workArea.width)));
+  const fitH = (h) => Math.round(Math.max(Math.min(400, workArea.height), Math.min(h, workArea.height)));
+  const width = fitW(saved && ok(saved.width) ? saved.width : Math.min(576, Math.max(360, workArea.width * 0.3)));
+  const height = fitH(saved && ok(saved.height) ? saved.height : Math.max(600, workArea.height - 80));
+  const inside = (v, lo, size, span) => Math.min(Math.max(v, lo), lo + span - size);
+  const x = hasXY
+    ? inside(saved.x, workArea.x, width, workArea.width)
+    : workArea.x + workArea.width - width - 24;
+  const y = hasXY ? inside(saved.y, workArea.y, height, workArea.height) : workArea.y + 24;
+  return { width, height, x: Math.round(x), y: Math.round(y) };
+}
+
 function open({ loadBounds, saveBounds, onClosed } = {}) {
   if (isOpen()) {
     mapWindow.focus();
     return { ok: true };
   }
-  const { workArea } = screen.getPrimaryDisplay();
   const saved = typeof loadBounds === 'function' ? loadBounds('map') : null;
-  // Portrait by default, parked against the right edge: 30 % of the screen,
-  // as on the TV, within reason on a laptop.
-  const width = saved
-    ? saved.width
-    : Math.round(Math.min(576, Math.max(360, workArea.width * 0.3)));
-  const height = saved ? saved.height : Math.max(600, workArea.height - 80);
-
+  const { width, height, x, y } = placement(saved, screen);
   mapWindow = new BrowserWindow({
     width,
     height,
-    x: saved && typeof saved.x === 'number'
-      ? saved.x
-      : workArea.x + workArea.width - width - 24,
-    y: saved && typeof saved.y === 'number' ? saved.y : workArea.y + 24,
+    x,
+    y,
     minWidth: 320,
     minHeight: 400,
     frame: false,
@@ -120,4 +137,4 @@ async function capturePng() {
   return { ok: true, png: image.toPNG().toString('base64') };
 }
 
-module.exports = { open, close, isOpen, get, setPinned, isPinned, forwardState, capturePng };
+module.exports = { open, close, isOpen, get, setPinned, isPinned, forwardState, capturePng, __test: { placement } };
