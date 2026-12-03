@@ -167,4 +167,12 @@ test('only the job on screen, in a window in front, counts as watched', () => {
   // followed in the background must still notify while another is on screen.
   const ipc = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'main', 'ipc.js'), 'utf8');
   assert.match(ipc, /observe: \(jobId, job\) => observeJob\(jobId, job, \{ focused: windowFocused\(\) && jobId === windowJob \}\)/);
+  // ...and "on screen" is what the window SHOWS, reported on every change,
+  // never the job it last asked about: that stayed set after New meeting, so
+  // the previous meeting's notification was held back. Found by review.
+  const assigns = ipc.match(/(?<!let )windowJob = [^;]+;/g) || [];
+  assert.deepEqual(assigns, ["windowJob = typeof jobId === 'string' && jobId ? jobId : null;"]);
+  assert.match(ipc, /handle\(CHANNELS\.JOB_SHOWN, async \(jobId\) => \{\n    windowJob = /);
+  const app = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'renderer', 'js', 'app.js'), 'utf8');
+  assert.match(app, /persist\(\) \{[\s\S]*?reportShownJob\(state\);[\s\S]*?\n    \},/);
 });

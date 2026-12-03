@@ -9,6 +9,7 @@ const SCHEMA_VERSION = 1;
 const CHANNELS = Object.freeze({
   JOB_UPLOAD: 'job:upload',
   JOB_STATUS: 'job:status',
+  JOB_SHOWN: 'job:shown',
   JOB_PROGRESS: 'job:progress',
   PDF_RENDER: 'pdf:render',
   PDF_OPEN: 'pdf:open',

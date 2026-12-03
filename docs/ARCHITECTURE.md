@@ -769,7 +769,9 @@ never came back left the meeting saying "waiting" for good.
 **An upload that ends after the meeting was replaced** (New meeting, or another
 meeting opened from History) gives its job to that meeting's History entry,
 which is saved even untitled while an upload is on its way; dropping it left
-the notes on the home PC for a meeting no one could open. A job that failed
+the notes on the home PC for a meeting no one could open. For the same reason
+a meeting holding a job, a recording or a transcript is kept in History (and
+offered Undo) on New meeting whether or not it has a title. A job that failed
 before its transcript offers *Upload again*, after it *Retry AI*, and a home
 server that restarted mid-job says which (`store.py`).
 
@@ -781,7 +783,11 @@ polls only its own meeting, so starting a new one used to leave the last
 one's answer unread and its notification unsent. `jobNotifier.js` raises a
 desktop notification when a followed job turns ready (or ready with the AI
 step failed, which says so) or failed, while the window is not in front or
-the job is not the one on screen. On Windows that needs the app's
+the job is not the one on screen. "On screen" is what the window reports it
+shows (`job:shown`, sent from the renderer's `persist()`, so every change of
+meeting reports it, `null` for none) — not the job it last asked about, which
+stayed set after New meeting and held back the previous meeting's
+notification. On Windows that needs the app's
 AppUserModelID set to the installer's `appId`, which `main.js` does.
 
 **Sign-in.** Both ends use Google's documented desktop flow: the system

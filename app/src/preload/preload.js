@@ -29,6 +29,9 @@ async function call(channel, ...args) {
 contextBridge.exposeInMainWorld('api', {
   uploadMeeting: (meeting, wavFilePath) => call(CHANNELS.JOB_UPLOAD, meeting, wavFilePath),
   getJobStatus: (jobId) => call(CHANNELS.JOB_STATUS, jobId),
+  // Which job the Meeting screen shows (null for none), so a notification for
+  // any other job is never held back as "already on screen" (ipc.js).
+  showingJob: (jobId) => call(CHANNELS.JOB_SHOWN, jobId),
   // The transcript is OPT-IN and off by default (see src/main/pdf.js): the
   // renderer passes it only when "Include the transcript" is ticked, and
   // undefined produces exactly the lean notes document it always did.

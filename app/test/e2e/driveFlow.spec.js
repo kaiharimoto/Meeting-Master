@@ -26,6 +26,7 @@ function apiStub() {
       if (window.__jobError) throw new Error(window.__jobError);
       return window.__job;
     },
+    showingJob: async (id) => { (window.__shown = window.__shown || []).push(id); return true; },
     pickWavFile: async () => ({ filePath: '/tmp/meeting.wav' }),
     pickSavePath: async () => ({ filePath: null }),
     recListOrphans: async () => ({ orphans: [] }),
@@ -62,6 +63,33 @@ test('an upload that ends after New meeting gives its job to the meeting in Hist
   const current = await page.evaluate(() => JSON.parse(localStorage.getItem('meetingmaster.meeting.v1')));
   expect(current.meetingId).not.toBe(snap.meetingId);
   expect(current.job && current.job.id).toBeFalsy();
+});
+
+test('the app says which job is on screen, and that none is after New meeting', async ({ page }) => {
+  // Found by review: the main process took "on screen" to mean the job the
+  // window last asked about, which stayed set after New meeting, so the
+  // previous meeting's "notes are ready" was held back while Notation was in
+  // front, showing a different meeting.
+  const lastShown = () => page.evaluate(() => (window.__shown || []).slice(-1)[0]);
+  await page.locator('#pick-audio-btn').dispatchEvent('click'); // in a later step of the page
+  await page.evaluate(() => window.__finishUpload());
+  await expect.poll(lastShown).toBe('drive:abc');
+  await page.locator('#new-meeting-btn').click();
+  await expect.poll(lastShown).toBeNull();
+  await page.getByRole('button', { name: 'Undo' }).click();
+  await expect.poll(lastShown).toBe('drive:abc');
+});
+
+test('an untitled meeting holding a job is kept on New meeting, and can be undone', async ({ page }) => {
+  // Found by review: with no title and no cards it was neither saved nor
+  // offered Undo, so a meeting sent through Drive vanished with its notes.
+  await page.locator('#pick-audio-btn').dispatchEvent('click'); // in a later step of the page
+  await page.evaluate(() => window.__finishUpload());
+  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('meetingmaster.meeting.v1')).job.id)).toBe('drive:abc');
+  await page.locator('#new-meeting-btn').click();
+  const history = await page.evaluate(() => JSON.parse(localStorage.getItem('meetingmaster.history.v1') || '[]'));
+  expect(history.find((s) => s.job && s.job.id === 'drive:abc'), 'in History').toBeTruthy();
+  await expect(page.getByRole('button', { name: 'Undo' })).toBeVisible();
 });
 
 test('a job that failed before its transcript offers Upload again, not Retry AI', async ({ page }) => {

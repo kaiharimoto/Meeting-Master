@@ -60,8 +60,10 @@ function store(list) {
   }
 }
 
-// Does the current meeting hold anything worth keeping?
-function hasContent() {
+// Does the current meeting hold anything worth keeping? A job, a recording
+// or a transcript is, title or no title: an untitled meeting sent through
+// Drive used to vanish on New meeting, and its notes with it.
+export function hasContent() {
   const s = ctx.state;
   const hasSummary =
     s.summary && (typeof s.summary === 'string' ||
@@ -70,7 +72,10 @@ function hasContent() {
   return Boolean(
     (s.details && s.details.title) ||
     (s.cards && s.cards.length) ||
-    hasSummary
+    hasSummary ||
+    (s.job && s.job.id) ||
+    s.recording ||
+    s.transcript
   );
 }
 

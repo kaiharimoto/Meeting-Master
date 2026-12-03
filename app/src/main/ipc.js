@@ -159,10 +159,19 @@ function registerIpcHandlers(getMainWindow, hooks = {}) {
     const win = getMainWindow();
     return Boolean(win && !win.isDestroyed() && win.isFocused());
   };
-  let windowJob = null; // the job the window last asked about: its own toast covers it
+  // The job the Meeting screen shows, as the window reports it on every
+  // change: its own toast covers that one, and only that one. It used to be
+  // the job the window last ASKED about, which stayed set after New meeting
+  // or opening another meeting from History, so the previous meeting's
+  // notification was held back as "on screen" while it no longer was.
+  let windowJob = null;
+
+  handle(CHANNELS.JOB_SHOWN, async (jobId) => {
+    windowJob = typeof jobId === 'string' && jobId ? jobId : null;
+    return true;
+  });
 
   handle(CHANNELS.JOB_STATUS, async (jobId) => {
-    windowJob = jobId;
     const job = await homeClient.getJob(jobId);
     observeJob(jobId, job, { focused: windowFocused() });
     return job;

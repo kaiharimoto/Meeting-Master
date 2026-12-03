@@ -12,7 +12,7 @@ import { initExtractReview, renderExtractPrompt } from './extractReview.js';
 import { initSummaryEdit, openSummaryEdit } from './summaryEdit.js';
 import { initEmailPreview, openEmailPreview } from './emailPreview.js';
 import { initNameFix, openNameFix } from './nameFix.js';
-import { initHistory, saveCurrentToHistory } from './history.js';
+import { initHistory, saveCurrentToHistory, hasContent } from './history.js';
 import { initRecorder, renderNote, updateWindowTitle, updateRecordGuard } from './recorder.js';
 import { initLiveTranscript, hideLivePane } from './liveTranscript.js';
 import { initImmersive } from './immersive.js';
@@ -100,8 +100,23 @@ function loadState() {
   return state;
 }
 
+// Every change of meeting ends in persist() (New meeting, Undo, History,
+// the Jobs list, Load transcript, an upload's job), so the main process hears
+// of each one here: it holds back a notification only for the job on screen.
+let shownJob;
+function reportShownJob(state) {
+  const id = (state.job && state.job.id) || null;
+  if (id === shownJob) return;
+  shownJob = id;
+  const api = window.api;
+  if (api && typeof api.showingJob === 'function') {
+    api.showingJob(id).catch(() => {});
+  }
+}
+
 function boot() {
   const state = loadState();
+  reportShownJob(state); // the meeting the app opens on
 
   // Shared context handed to every module. `api` may be missing when the
   // page runs outside Electron (the Playwright e2e tests stub window.api).
@@ -115,6 +130,7 @@ function boot() {
       } catch {
         // Quota/unavailable storage should never break the app.
       }
+      reportShownJob(state);
       // The write above is synchronous and already done; this only tells the
       // UI about it. Debounced because persist() fires per keystroke and the
       // indicator would otherwise thrash.
@@ -285,10 +301,7 @@ function boot() {
     // Undo instead of a confirm popup: the outgoing meeting is snapshotted to
     // History anyway, so the action is safe to take immediately and cheap to
     // reverse — faster when you meant it, forgiving when you didn't.
-    const hadContent = Boolean(
-      ((state.details && state.details.title) || '').trim() ||
-        (state.cards && state.cards.length)
-    );
+    const hadContent = hasContent();
     const previous = hadContent ? JSON.parse(JSON.stringify(state)) : null;
     // A meeting still uploading is kept even with no title: its notes come
     // back to its History entry when the upload ends (generate.js).
