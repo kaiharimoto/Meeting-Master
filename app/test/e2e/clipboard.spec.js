@@ -20,7 +20,10 @@ function install(clipboardMode) {
   window.__execCopyCalls = 0;
 
   if (clipboardMode === 'missing') {
-    delete navigator.clipboard;
+    // `clipboard` is a getter on Navigator.prototype in current Chromium, so
+    // deleting it from the instance removed nothing and the real API ran:
+    // the fallback this test is for was never reached. Shadow it instead.
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: undefined });
   } else {
     Object.defineProperty(navigator, 'clipboard', {
       configurable: true,
@@ -111,7 +114,9 @@ test('a missing clipboard API still copies', async ({ page }) => {
   await page.addInitScript(install, 'missing');
   await page.goto(INDEX_URL);
 
+  expect(await page.evaluate(() => navigator.clipboard)).toBeUndefined();
   await page.locator('#copy-transcript-btn').click();
   await expect(page.locator('#status-text')).toContainText('copied');
+  expect(await page.evaluate(() => window.__execCopyCalls)).toBe(1);
   expect(await page.evaluate(() => window.__copied)).toBe(TRANSCRIPT);
 });
