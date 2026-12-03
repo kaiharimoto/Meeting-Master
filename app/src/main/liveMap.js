@@ -69,6 +69,8 @@ const BUSY_RETRY_MS = 30000;
 const FAILED_RETRY_MS = 120000;
 const FAILURES_BEFORE_BACKOFF = 3;
 // More was said than one rebuild may carry (a long outage): catch up in order.
+// "More" is measured against the speech when the rebuild ASKED, not when it
+// answered, or a slow answer reads the talk during its own wait as a backlog.
 const CATCH_UP_MS = 20000;
 // Less new speech than this and a rebuild would only restate the map.
 const MIN_NEW_CHARS = 600;
@@ -83,6 +85,9 @@ let emit = () => {};
 let sessionGeneration = 0;
 let enabled = true;
 let cfg = { ...DEFAULTS };
+// Whether /live/config has answered this session. Until it has, the first
+// rebuild that works asks for it again (see rebuildTick).
+let configLoaded = false;
 let map = null; // the server's TimelineMap, or null before the first rebuild
 // Set by a caller that says what happened itself, for the one stop() call it
 // makes (transcriptionLost): a status from stop() in between flashed "Ended".
@@ -169,6 +174,7 @@ function start() {
   stop();
   const gen = ++sessionGeneration;
   cfg = { ...DEFAULTS };
+  configLoaded = false;
   enabled = true;
   map = null;
   now = null;
@@ -342,7 +348,16 @@ function driveFailureKind(err, text) {
   if (/Could not reach Google|Google Drive did not answer/i.test(text)) {
     return 'Google Drive could not be reached from this network';
   }
-  if (cause.name === 'RelayError') return 'the home server failed — see its log';
+  if (cause.name === 'RelayError') {
+    // The relay's own answers, not the map route's: each says what happened.
+    if (cause.relayStatus === 400 && /version/i.test(cause.message || '')) {
+      return 'this laptop and the home PC run different versions of Notation — update both';
+    }
+    if (cause.relayStatus === 503 && /restarted/i.test(cause.message || '')) {
+      return 'the home server restarted while making it';
+    }
+    return 'the home server failed — see its log';
+  }
   if (/Google Drive/i.test(text)) return 'Google Drive refused the request — see the log';
   return '';
 }
@@ -379,36 +394,58 @@ function scheduleNow(delayMs) {
  * switch), the first rebuild pays for loading it, which its longer timeout
  * allows for.
  */
+/** Take the map's half of /live/config. False when it switches the map off
+ *  (and the TV has been told why). */
+function applyConfig(remote) {
+  const mapCfg = (remote && remote.map) || null;
+  if (!mapCfg) {
+    enabled = false;
+    status('off', 'This home server is too old to build a meeting map.');
+    return false;
+  }
+  if (mapCfg.enabled === false) {
+    enabled = false;
+    status('off', 'The meeting map is switched off on the home server.');
+    return false;
+  }
+  if (mapCfg.style !== 'rebuild') {
+    // A v0.22-0.23 server answers with a list of changes this window no
+    // longer draws. Say so plainly instead of drawing nothing.
+    enabled = false;
+    status('off', 'Update the home server to see the meeting map — it runs an older version.');
+    return false;
+  }
+  cfg = {
+    intervalSec: positive(mapCfg.intervalSec, DEFAULTS.intervalSec),
+    windowChars: positive(mapCfg.windowChars, DEFAULTS.windowChars),
+    clientTimeoutSec: positive(mapCfg.clientTimeoutSec, DEFAULTS.clientTimeoutSec),
+    nowIntervalSec: positive(mapCfg.nowIntervalSec, DEFAULTS.nowIntervalSec),
+    nowWindowChars: positive(mapCfg.nowWindowChars, DEFAULTS.nowWindowChars),
+    nowClientTimeoutSec: positive(mapCfg.nowClientTimeoutSec, DEFAULTS.nowClientTimeoutSec),
+  };
+  configLoaded = true;
+  return true;
+}
+
+/** /live/config failed at the start (the home PC asleep): ask again once a
+ *  rebuild has worked. Found by review: the 2,000-character fallback was
+ *  kept for the whole meeting, so every rebuild after the PC woke carried
+ *  a fifth of a normal one and the map fell further behind the room. */
+function reloadConfig(gen) {
+  homeClient.getLiveConfig().then((remote) => {
+    if (!isCurrent(gen) || configLoaded) return;
+    if (!applyConfig(remote)) {
+      clearTimers();
+      nextRebuildAt = 0;
+    }
+  }).catch((err) => console.warn('[liveMap] /live/config failed again:', short(err)));
+}
+
 async function prepare(gen) {
   try {
     const remote = await homeClient.getLiveConfig();
     if (!isCurrent(gen)) return;
-    const mapCfg = (remote && remote.map) || null;
-    if (!mapCfg) {
-      enabled = false;
-      status('off', 'This home server is too old to build a meeting map.');
-      return;
-    }
-    if (mapCfg.enabled === false) {
-      enabled = false;
-      status('off', 'The meeting map is switched off on the home server.');
-      return;
-    }
-    if (mapCfg.style !== 'rebuild') {
-      // A v0.22-0.23 server answers with a list of changes this window no
-      // longer draws. Say so plainly instead of drawing nothing.
-      enabled = false;
-      status('off', 'Update the home server to see the meeting map — it runs an older version.');
-      return;
-    }
-    cfg = {
-      intervalSec: positive(mapCfg.intervalSec, DEFAULTS.intervalSec),
-      windowChars: positive(mapCfg.windowChars, DEFAULTS.windowChars),
-      clientTimeoutSec: positive(mapCfg.clientTimeoutSec, DEFAULTS.clientTimeoutSec),
-      nowIntervalSec: positive(mapCfg.nowIntervalSec, DEFAULTS.nowIntervalSec),
-      nowWindowChars: positive(mapCfg.nowWindowChars, DEFAULTS.nowWindowChars),
-      nowClientTimeoutSec: positive(mapCfg.nowClientTimeoutSec, DEFAULTS.nowClientTimeoutSec),
-    };
+    if (!applyConfig(remote)) return;
   } catch (err) {
     if (!isCurrent(gen)) return;
     if (err && err.status === 503) {
@@ -480,6 +517,13 @@ async function rebuildTick() {
   // (the server keeps its end), rather than the slice stopping in the overlap
   // and the map never moving again.
   const chunk = liveTranscriber.getTimedText(from, cfg.windowChars, rebuild.mark);
+  // What there was to send when it was sent. Behind is only what this ask
+  // could not carry: speech that arrives while it runs is the next interval's,
+  // like any other. Measured after the answer instead, one slow rebuild (a
+  // big map, or Drive in between) read the room's own talk as a backlog and
+  // the map rebuilt every 80-90 s for the rest of the meeting, starving the
+  // Now line and live suggestions of the GPU (found by review).
+  const textAtAsk = liveTranscriber.getTextLength();
   let caughtUp = true;
   let emptyAnswer = false;
   try {
@@ -504,7 +548,8 @@ async function rebuildTick() {
     if (!isCurrent(gen)) return;
     rebuild.failures = 0;
     rebuild.mark = chunk.end;
-    caughtUp = chunk.end >= liveTranscriber.getTextLength() - MIN_NEW_CHARS;
+    caughtUp = chunk.end >= textAtAsk - MIN_NEW_CHARS;
+    if (!configLoaded) reloadConfig(gen);
     // An empty answer (small talk so far) is not a first map: kept as one,
     // the next try waited a full interval and the TV stayed blank until
     // minute fifteen.

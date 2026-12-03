@@ -172,9 +172,12 @@
 }
 
 .mstat > span {
+  /* A bound, not a layout: the longest status (cause and next step) takes
+     five lines at Text size 1.25 in the default window, and a clamp at three
+     cut off the part that says what to do. */
   display: -webkit-box;
   -webkit-box-orient: vertical;
-  -webkit-line-clamp: 3;
+  -webkit-line-clamp: 6;
   overflow: hidden;
 }
 

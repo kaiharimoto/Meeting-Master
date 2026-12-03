@@ -411,10 +411,17 @@ every answer against the previous map before it leaves, deterministically:
    and the map stops growing while looking as if it works.
 3. A subject whose title matches another's word for word is that subject,
    whatever id the model gave it. So is a newly-titled subject that shares a
-   visit with a previous subject the answer otherwise left out, **and** either
-   a point or most of its title ("Contract labor costs" → "Agency and contract
-   labor"): the model renamed it and handed it a new id too, and without this
-   the TV showed it twice, the copy as a chapter at a minute nothing was said.
+   visit (to the minute, give or take one) with a previous subject the answer
+   otherwise left out, **and** either a point, reworded or not, or most of its
+   title ("Contract labor costs" → "Agency and contract labor"): the model
+   renamed it and handed it a new id too, and without this the TV showed it
+   twice, the copy as a chapter at a minute nothing was said. A visit before
+   the previous mark is enough on its own — the model can only have copied it
+   from the map — unless a point dated then says something the old subject
+   never did. A rename that also copied the minute a minute out, reworded the
+   point or dropped the visits ("Vacation requests" at 11 → "PTO approval
+   backlog" at 12) split the subject in two before this, under a new id or
+   its own.
 4. Visits never un-happen, and a new visit earlier than the previous rebuild's
    mark (less a little overlap) is dropped: the model had no new speech from
    then. Nor can one be later than the newest minute marker: a made-up minute
@@ -426,7 +433,19 @@ every answer against the previous map before it leaves, deterministically:
    same kind in that subject about the same thing (the same figures, more than
    half the words): that is the old one reworded ("Agency nurses barred from
    ICU" → "No agency nurses in ICU") or overturned ("Tom will not cover Dec
-   25; Ana will"), and the new one stands, one for one. A subject with more
+   25; Ana will"), and the new one stands, one for one. So does one with a
+   figure revised — a sum, a count, a percentage, or one date moved ("Q1
+   budget capped at $2.1M" → "$2.3M", "Badge go-live set for Jan 12" → "moved
+   to Feb 2", "Minutes out by Friday" → "by Monday"), when every other word,
+   the ward, unit or quarter, and the owner are the same. A changed date
+   counts only for one date (a deadline, a go-live, a start, or worded as
+   moved): "Per-diem pool covers Dec 24 nights" and "… Dec 31 nights" are two
+   nights covered. Fixed-date holidays read as their dates ("Christmas Eve" is
+   Dec 24). A decision also gives way to a question that asks it again ("Do
+   we still need two more night porters?") or a point that calls it off ("…
+   on hold"), when most of the words are its own. Not caught: a hold worded
+   with other words ("Porter hiring on hold" for "Hire two more night
+   porters" shares one word in five), which stays beside the decision. A subject with more
    than three keeps the newest three — as when two subjects merge and their
    decisions add up — and the oldest goes. An open question or a plain point
    may go, answered or superseded; a subject copied forward with no points at
@@ -498,8 +517,13 @@ hour it stops working.
 **The laptop loop** (`app/src/main/liveMap.js`) holds the map. The server is
 stateless, so each rebuild sends the map back. A rebuild that fails is retried
 in two minutes (three in a row, then the usual backoff), a `409` in 30 seconds.
-A rebuild whose window was capped by `LIVE_MAP_EXCERPT_CHARS` catches up 20
-seconds later rather than waiting out the interval. The two asks share the
+A rebuild that leaves more than `MIN_NEW_CHARS` unread catches up 20 seconds
+later rather than waiting out the interval — measured against the speech there
+was when it ASKED, so a slow rebuild (two minutes of answer on a small GPU)
+does not read the talk during its own wait as a backlog and ask again and
+again. A `/live/config` that failed at the start is read again after the
+first rebuild that works, so a map that started on the defaults picks up the
+dashboard's settings. The two asks share the
 GPU try-lock and hold it **by token**, so an ask abandoned by `stop()` cannot
 release a lock a later ask took. Before the first map, too little speech
 means looking again in a minute, not waiting out the interval, so a slow start

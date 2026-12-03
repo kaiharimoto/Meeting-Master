@@ -295,6 +295,8 @@ test('the header shows the minutes so far, and the Now line what is being said',
 
   await push(page, state({ live: false }));
   await expect(page.locator('#map-elapsed')).toHaveText('Ended');
+  // Found by review: after the meeting nothing said how far the map got.
+  await expect(page.locator('#map-rebuilt')).toHaveText('Map up to 10:30');
 });
 
 test('turning the Now line off brings back how fresh the map is, and is remembered', async ({ page }) => {
@@ -1228,10 +1230,13 @@ test('a point that already names its owner does not name them twice', async ({ p
     map: { upTo: 20, subjects: [{ id: 's1', title: 'Holiday coverage', visits: [0], points: [
       P('decided', 'Tom covers the Dec 25 night', 3, 'Tom'),
       P('action', 'Post the holiday grid', 6, 'Kim'),
+      // Found by review: a full name never matched its first name in the text.
+      P('action', 'Ana drafts the January rota', 8, 'Ana Ruiz'),
     ] }] },
     now: null,
   }));
   const texts = await page.locator('.ch .pt').evaluateAll((els) => els.map((e) => e.textContent.trim()));
   expect(texts).toContain('Tom covers the Dec 25 night');
   expect(texts).toContain('Kim: Post the holiday grid');
+  expect(texts).toContain('Ana drafts the January rota');
 });

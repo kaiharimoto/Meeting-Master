@@ -169,8 +169,13 @@ function pointsOf(subject) {
 
 /** Does the text already name the person? "Tom: Tom covers Dec 25" says it twice. */
 function names(text, who) {
-  const re = new RegExp(`(^|[^\\p{L}])${who.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}($|[^\\p{L}])`, 'iu');
-  return re.test(text);
+  // The whole name, or any part of it of three letters or more: "Tom Smith"
+  // is named by "Tom covers the Dec 25 night" as much as "Tom" is.
+  const parts = [who, ...who.split(/\s+/).map((w) => w.replace(/[^\p{L}'-]/gu, '')).filter((w) => w.length >= 3)];
+  return parts.some((part) => {
+    const re = new RegExp(`(^|[^\\p{L}])${part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}($|[^\\p{L}])`, 'iu');
+    return re.test(text);
+  });
 }
 
 function pointHTML(p, short, byId, { link = true, full = false } = {}) {
@@ -633,9 +638,11 @@ function renderHeader() {
     els.elapsed.textContent = '';
   }
   // How fresh the map is. With the Now line showing, its own "as of" says
-  // what is current, and this line gives way to the map.
+  // what is current, and this line gives way to the map — until the meeting
+  // ends: then it says how far the map got, because the last minutes may
+  // not be on it.
   const nowShown = showNow && now && now.gist;
-  if (hasMap() && !nowShown) {
+  if (hasMap() && (!nowShown || !live)) {
     // A time already past (a rebuild in flight, slow through Google Drive)
     // reads as a promise broken; it says what is happening instead.
     let next = '';

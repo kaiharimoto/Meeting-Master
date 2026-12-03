@@ -588,8 +588,17 @@ test('failures are named by kind, never by their raw text', () => {
     kind(relayed(Object.assign(new Error('Google Drive did not answer (getaddrinfo ENOTFOUND www.googleapis.com).'), { name: 'DriveError' }))),
     'Google Drive could not be reached from this network'
   );
+  // The relay's own 503 and 400 say what happened, not "see its log".
   assert.equal(
-    kind(relayed(Object.assign(new Error('the home server restarted while handling this'), { name: 'RelayError', relayStatus: 503 }))),
+    kind(relayed(Object.assign(new Error('The home server restarted while handling this. Try again.'), { name: 'RelayError', relayStatus: 503 }))),
+    'the home server restarted while making it'
+  );
+  assert.equal(
+    kind(relayed(Object.assign(new Error('This laptop speaks a different relay version — update both.'), { name: 'RelayError', relayStatus: 400 }))),
+    'this laptop and the home PC run different versions of Notation — update both'
+  );
+  assert.equal(
+    kind(relayed(Object.assign(new Error('The Drive relay failed (500).'), { name: 'RelayError', relayStatus: 500 }))),
     'the home server failed — see its log'
   );
   const timeout = new Error('timed out');
@@ -749,6 +758,52 @@ test('the excerpt size comes from /live/config, and more speech is caught up in 
   await advance(t, 20000);
   assert.equal(h.calls.map.length, 2, 'the rest comes 20 s later');
   assert.match(h.calls.map[1].payload.transcriptWindow, /part2|part3/);
+});
+
+test('a slow rebuild does not read the talk during it as a backlog', async (t) => {
+  // Found by review: "behind" was measured after the answer, so a 60 s
+  // rebuild over a busy room counted the room's own talk as more than one
+  // ask could carry, and the map rebuilt every 80-90 s for the rest of the
+  // meeting, starving the Now line and live suggestions of the GPU.
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const h = load();
+  await startLoops(h);
+  const slow = () => new Promise((resolve) => {
+    // While it runs the room goes on talking: 900 characters a minute.
+    h.say(900, 'during');
+    setTimeout(() => resolve(MAP_A), 60000);
+  });
+  h.replies.map.push(slow, slow, slow);
+  for (let i = 0; i < 5; i += 1) h.say(900, `minute${i}`);
+  await advance(t, 5 * MIN + 61000);
+  assert.equal(h.calls.map.length, 1);
+  await advance(t, 5 * MIN);
+  assert.equal(h.calls.map.length, 1, 'no catch-up: everything there was went in that ask');
+  h.say(900, 'later');
+  await advance(t, 6 * MIN);
+  assert.equal(h.calls.map.length, 2, 'the next one at the interval');
+});
+
+test('a /live/config that failed at the start is read again once a rebuild works', async (t) => {
+  // Found by review: the PC asleep at the start left the 2,000-character
+  // fallback for the whole meeting, a fifth of a normal excerpt, and the map
+  // fell further behind the room.
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  let asleep = true;
+  const h = load({ config: null });
+  const home = require.cache[HOME_CLIENT].exports;
+  home.getLiveConfig = async () => {
+    if (asleep) throw new Error('Could not reach the home server while reading the live settings (fetch failed).');
+    return CONFIG;
+  };
+  await startLoops(h);
+  asleep = false;
+  for (let i = 0; i < 12; i += 1) h.say(900, `part${i}`);
+  await advance(t, 5 * MIN);
+  assert.ok(h.calls.map[0].payload.transcriptWindow.length <= 2000, 'the fallback until then');
+  await advance(t, 20000); // behind: the fallback could not carry it all
+  assert.equal(h.calls.map.length, 2);
+  assert.ok(h.calls.map[1].payload.transcriptWindow.length > 2000, `the server's size now (${h.calls.map[1].payload.transcriptWindow.length})`);
 });
 
 test('the Now ask takes the GPU lock, and skips while the questions loop has it', async (t) => {
