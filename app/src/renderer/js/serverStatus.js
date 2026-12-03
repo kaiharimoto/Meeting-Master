@@ -70,6 +70,8 @@ function liveEventsText(s) {
 }
 
 function renderPopover() {
+  // Status pushes re-render an open popover; keep the keyboard on its button.
+  const hadButtonFocus = popoverEl.contains(document.activeElement) && document.activeElement !== popoverEl;
   popoverEl.replaceChildren();
   const s = status || {};
   popoverEl.append(
@@ -97,6 +99,7 @@ function renderPopover() {
     if (btn) btn.click();
   });
   popoverEl.append(openSettings);
+  if (hadButtonFocus) openSettings.focus();
 }
 
 function openPopover() {
@@ -104,14 +107,23 @@ function openPopover() {
   const pill = document.getElementById('server-pill');
   popoverEl = document.createElement('div');
   popoverEl.className = 'server-popover';
+  // A labelled dialog the keyboard lands in, so a screen reader hears the
+  // details (the Why line above all) instead of nothing after the click.
+  popoverEl.id = 'server-popover';
+  popoverEl.setAttribute('role', 'dialog');
+  popoverEl.setAttribute('aria-label', 'Home server details');
+  popoverEl.tabIndex = -1;
   renderPopover();
   document.body.append(popoverEl);
+  pill.setAttribute('aria-expanded', 'true');
+  pill.setAttribute('aria-controls', 'server-popover');
 
   // Anchor above the pill.
   const rect = pill.getBoundingClientRect();
   const height = popoverEl.offsetHeight;
   popoverEl.style.left = `${Math.max(8, rect.left)}px`;
   popoverEl.style.top = `${Math.max(8, rect.top - height - 8)}px`;
+  popoverEl.focus();
 
   setTimeout(() => {
     document.addEventListener('mousedown', onOutside);
@@ -129,13 +141,23 @@ function onOutside(e) {
 }
 
 function onEscape(e) {
-  if (e.key === 'Escape') closePopover();
+  if (e.key !== 'Escape') return;
+  const back = popoverEl && popoverEl.contains(document.activeElement);
+  closePopover();
+  // Focus was inside; without this it falls to <body> and the keyboard
+  // user starts again from the top of the window.
+  if (back) {
+    const pill = document.getElementById('server-pill');
+    if (pill) pill.focus();
+  }
 }
 
 function closePopover() {
   if (!popoverEl) return;
   popoverEl.remove();
   popoverEl = null;
+  const pill = document.getElementById('server-pill');
+  if (pill) pill.setAttribute('aria-expanded', 'false');
   document.removeEventListener('mousedown', onOutside);
   document.removeEventListener('keydown', onEscape);
 }
@@ -144,6 +166,8 @@ export function initServerStatus(context) {
   ctx = context;
   const pill = document.getElementById('server-pill');
   if (!pill) return;
+  pill.setAttribute('aria-haspopup', 'dialog');
+  pill.setAttribute('aria-expanded', 'false');
   pill.addEventListener('click', openPopover);
 
   const api = ctx.api;

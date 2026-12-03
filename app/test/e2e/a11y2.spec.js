@@ -121,6 +121,21 @@ test("the server pill's name follows its state", async ({ page }) => {
   expect(name).not.toBe('Home server status');
 });
 
+test('the server details open as a labelled dialog the keyboard lands in, and Escape returns', async ({ page }) => {
+  const pill = page.locator('#server-pill');
+  await expect(pill).toHaveAttribute('aria-expanded', 'false');
+  await pill.focus();
+  await page.keyboard.press('Enter');
+  const pop = page.getByRole('dialog', { name: 'Home server details' });
+  await expect(pop).toBeVisible();
+  await expect(pill).toHaveAttribute('aria-expanded', 'true');
+  await expect(pop).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(pop).toHaveCount(0);
+  await expect(pill).toHaveAttribute('aria-expanded', 'false');
+  await expect(pill).toBeFocused();
+});
+
 test('the live suggestions rail announces arrivals and counts them out loud', async ({ page }) => {
   await expect(page.locator('#live-rail-list')).toHaveAttribute('aria-live', 'polite');
 

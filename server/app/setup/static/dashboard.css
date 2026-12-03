@@ -10,7 +10,9 @@
   --surface-3: #edf1f7;
   --ink: #1c222b;
   --ink-soft: #57606d;
-  --ink-faint: #8a93a1;
+  /* AA (4.5:1) for small text on every surface: --bg and --surface-3 are
+     the darkest it sits on. */
+  --ink-faint: #5f6876;
   --brand: #1a2b4a;
   --accent: #2563eb;
   --accent-strong: #1d4ed8;
@@ -38,7 +40,7 @@
   --surface-3: #232b38;
   --ink: #e7ebf2;
   --ink-soft: #9aa4b2;
-  --ink-faint: #6b7585;
+  --ink-faint: #8b95a4; /* AA on --surface-3, the lightest dark surface */
   --brand: #d5deed;
   --accent: #6b9aff;
   --accent-strong: #86acff;

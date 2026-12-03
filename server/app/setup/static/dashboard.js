@@ -1002,7 +1002,8 @@
     var st = $("#drive-st"), cst = $("#drive-client-st");
     say(cst, d.clientSaved ? "Saved: " + d.clientId : "No client file saved yet.");
     $("#drive-connect").disabled = !d.clientSaved;
-    $("#drive-connect").textContent = d.signedIn ? "Sign in again" : "Connect Google Drive";
+    // The same words the laptop and the guide use for it.
+    $("#drive-connect").textContent = d.signedIn ? "Connect Google Drive again" : "Connect Google Drive";
     $("#drive-disconnect").hidden = !d.signedIn;
     var r = d.relay || {};
     var line = "", bad = false;
