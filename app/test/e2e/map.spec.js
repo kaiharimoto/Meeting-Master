@@ -219,7 +219,8 @@ test('a two-hour meeting folds its oldest parts and still fits', async ({ page }
     return document.getElementById('map-inner').offsetHeight <= body.clientHeight;
   });
   expect(fits).toBe(true);
-  await expect(page.locator('.folded')).toContainText(/\d+ earlier parts? not shown/);
+  // What was folded is still named, so "did we cover X?" has an answer.
+  await expect(page.locator('.folded')).toContainText(/^Earlier: Subject number 0 · /);
   await expect(page.locator('.ch.cur .ttl')).toHaveText('Subject number 23');
   await expect(page.locator('.ch.cur')).toContainText('Decision 23 that was agreed');
 });
@@ -313,4 +314,129 @@ test('the map stays light in the dark app theme', async ({ page }) => {
   expect(await page.evaluate(() => document.documentElement.dataset.theme)).toBe('dark');
   const bg = await page.locator('.tv').evaluate((el) => getComputedStyle(el).backgroundColor);
   expect(bg).toBe('rgb(255, 255, 255)');
+});
+
+test('a window wider than the TV column gets longer lines, never fewer decisions', async ({ page }) => {
+  // Scaling by width alone made a wide window show LESS of the meeting the
+  // bigger it got: the type grew until the 90-minute map stopped fitting.
+  await page.setViewportSize({ width: 1600, height: 900 });
+  await boot(page, state());
+  const scale = await page.locator('#map-stage').evaluate((el) => new DOMMatrix(getComputedStyle(el).transform).a);
+  expect(scale).toBeCloseTo(900 / 1080, 3);
+  await expect(page.locator('.pt svg[aria-label="Decided"]')).toHaveCount(5);
+  const fits = await page.evaluate(() =>
+    document.getElementById('map-inner').offsetHeight <= document.getElementById('map-body').clientHeight);
+  expect(fits).toBe(true);
+});
+
+test('the largest Text size still fits, and the times stay clear of the rail', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('meetingmaster.textscale.v1', '1.25'));
+  await boot(page, state());
+  const r = await page.evaluate(() => {
+    const body = document.getElementById('map-body');
+    const inner = document.getElementById('map-inner');
+    const clash = [...document.querySelectorAll('.ch')].filter((ch) => {
+      const tm = ch.querySelector('.tm').getBoundingClientRect();
+      const dot = ch.querySelector('.dot').getBoundingClientRect();
+      return tm.right > dot.left;
+    }).length;
+    return {
+      fits: inner.offsetHeight <= body.clientHeight,
+      clash,
+      cur: document.querySelector('.ch.cur .ttl')?.textContent,
+    };
+  });
+  expect(r.fits).toBe(true);
+  expect(r.clash).toBe(0);
+  expect(r.cur).toBe('Next steps');
+});
+
+test('a smaller Text size does not shrink the room\'s type below the board sizes', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('meetingmaster.textscale.v1', '0.9'));
+  await boot(page, state());
+  const min = await page.evaluate(() => {
+    let m = Infinity;
+    document.querySelectorAll('.tv *').forEach((el) => {
+      if (el.closest('svg') || el.closest('.vh')) return;
+      if ([...el.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim())) {
+        m = Math.min(m, parseFloat(getComputedStyle(el).fontSize));
+      }
+    });
+    return m;
+  });
+  expect(min).toBeGreaterThanOrEqual(24);
+});
+
+test('a current subject too long for the column keeps its newest points, not its oldest', async ({ page }) => {
+  // Each subject shows at most three points (the board's rule), so only long
+  // points at a large Text size can overflow the current chapter on its own.
+  await page.addInitScript(() => localStorage.setItem('meetingmaster.textscale.v1', '1.25'));
+  const long = (i) => `Decision ${i}: ` + 'with a great many words in it that wrap onto line after line of the column '.repeat(3).trim();
+  await boot(page, state({
+    map: {
+      subjects: [
+        subject('a', 'Opening', [0]),
+        subject('b', 'One very long subject', [5],
+          point('decided', long(1), 6), point('decided', long(2), 8), point('decided', long(3), 9)),
+      ],
+      upTo: 30,
+    },
+  }));
+  const r = await page.evaluate(() => ({
+    fits: document.getElementById('map-inner').offsetHeight <= document.getElementById('map-body').clientHeight,
+    shown: [...document.querySelectorAll('.ch.cur .pt')].map((el) => el.textContent),
+  }));
+  expect(r.fits).toBe(true);
+  expect(r.shown.length).toBeGreaterThan(0);
+  expect(r.shown.length).toBeLessThan(3);
+  expect(r.shown.at(-1)).toContain('Decision 3:');
+  expect(r.shown.join('|')).not.toContain('Decision 1:');
+  await expect(page.locator('.ch.cur .ttl')).toHaveText('One very long subject');
+});
+
+test('when even the current title will not fit, every line is clamped rather than cut off', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('meetingmaster.textscale.v1', '1.25'));
+  const title = 'An absurdly long subject title '.repeat(14).trim();
+  await boot(page, state({
+    map: { subjects: [subject('b', title, [5], point('decided', 'Hold the signature', 6))], upTo: 30 },
+    status: { state: 'error', message: 'The last rebuild failed — timeout. Retrying in two minutes.' },
+  }));
+  const r = await page.evaluate(() => ({
+    fits: document.getElementById('map-inner').offsetHeight <= document.getElementById('map-body').clientHeight,
+    tight: document.getElementById('map-inner').classList.contains('tight'),
+  }));
+  expect(r.tight).toBe(true);
+  expect(r.fits).toBe(true);
+});
+
+test('after the meeting the Now line reads as the last thing discussed', async ({ page }) => {
+  await boot(page, state({ live: false }));
+  await expect(page.locator('#map-now-title')).toHaveText('Last discussed · Next steps');
+  await expect(page.locator('#map-now')).toHaveAttribute('data-stale', 'ended');
+});
+
+test('a Now line the loop has not refreshed for a while stops claiming to be now', async ({ page }) => {
+  await page.clock.install({ time: NINE + 92 * 60000 });
+  await boot(page, state());
+  await expect(page.locator('#map-now-title')).toHaveText('Now · Next steps');
+  await expect(page.locator('#map-now')).not.toHaveAttribute('data-stale', /.+/);
+  // Eight minutes with no fresh line: the header ticks on its own timer.
+  await page.clock.runFor(6 * 60000);
+  await expect(page.locator('#map-now-title')).toHaveText('Earlier · Next steps');
+  await expect(page.locator('#map-now')).toHaveAttribute('data-stale', 'old');
+});
+
+test('the status line is one permanent live region, empty when all is well', async ({ page }) => {
+  // A region that is unhidden and filled in the same task is not reliably
+  // announced; one that exists from the start and changes its text is.
+  await boot(page, state());
+  const status = page.locator('#map-status');
+  await expect(status).toHaveAttribute('role', 'status');
+  await expect(status).toHaveText('');
+  await push(page, state({ status: { state: 'error', message: 'The last rebuild failed — timeout.' } }));
+  await expect(status).toHaveText(/last rebuild failed/);
+  await push(page, state());
+  await expect(status).toHaveText('');
+  await expect(status).toBeHidden();
+  await expect(page.locator('h1')).toHaveText('Meeting map');
 });

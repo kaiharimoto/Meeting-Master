@@ -195,6 +195,67 @@ def test_the_prompt_is_bounded_by_subject_count_not_meeting_length(client, monke
     assert len(resp.json()["subjects"]) <= livemap.MAX_SUBJECTS
 
 
+
+def test_the_rebuild_prompt_fits_a_small_context_window(client, monkeypatch):
+    """The rebuild is one prompt, never chunked, and Ollama does not refuse a
+    prompt that is too long: it drops the START, which is the instructions and
+    the map to keep. On an 8k window the excerpt and the previous map shrink
+    to fit, and the laptop is told the smaller excerpt so it catches up over
+    more rebuilds instead of skipping speech."""
+    from app.config import get_settings
+    from app.pipeline import _ollama, extract, livemap
+
+    seen = {}
+
+    async def spy(client_, settings, system, user, **kwargs):
+        seen["system"], seen["user"], seen["num_predict"] = system, user, kwargs["num_predict"]
+        return {"subjects": []}
+
+    monkeypatch.setattr(extract._ollama, "chat_json", spy)
+    # At the default 32k window, with the default map settings, nothing shrinks.
+    from app.config import Settings
+
+    fields = Settings.model_fields
+    defaults = get_settings().model_copy(update={
+        k: fields[k].default for k in (
+            "NUM_CTX", "LIVE_MAP_REBUILD_NUM_PREDICT",
+            "LIVE_MAP_EXCERPT_CHARS", "LIVE_MAP_PREVIOUS_CHARS",
+        )
+    })
+    assert defaults.NUM_CTX == 32768
+    assert livemap.prompt_budget(defaults) == (
+        defaults.LIVE_MAP_EXCERPT_CHARS, defaults.LIVE_MAP_PREVIOUS_CHARS,
+    )
+
+    monkeypatch.setenv("NUM_CTX", "8192")
+    _clear_all_settings_caches()
+    try:
+        settings = get_settings()
+        excerpt, previous_chars = livemap.prompt_budget(settings)
+        assert excerpt < settings.LIVE_MAP_EXCERPT_CHARS
+        assert client.get("/live/config", headers=AUTH).json()["map"]["windowChars"] == excerpt
+
+        subjects = [
+            _subj(f"s{i}", f"Topic number {i}", [i * 3],
+                  _pt("decided", f"A long decision about topic {i} " + "word " * 12, i * 3))
+            for i in range(30)
+        ]
+        resp = client.post(
+            "/live/map",
+            json=_payload(previous={"subjects": subjects, "upTo": 90},
+                          transcriptWindow=WINDOW * 400, elapsedMin=100),
+            headers=AUTH,
+        )
+        assert resp.status_code == 200
+        used = _ollama.estimate_tokens(seen["system"]) + _ollama.estimate_tokens(seen["user"])
+        assert used + seen["num_predict"] <= settings.NUM_CTX, "the whole ask fits the window"
+        assert "hold the signature" in seen["user"], "the newest speech survived"
+    finally:
+        # Unset BEFORE clearing, or the next test re-caches the 8k settings.
+        monkeypatch.delenv("NUM_CTX")
+        _clear_all_settings_caches()
+
+
 def test_the_map_runs_on_ollama_with_the_live_model(client, monkeypatch):
     """Not _provider, and not a model of its own.
 
@@ -626,6 +687,35 @@ def test_rule8_the_subject_count_is_capped_keeping_decisions():
     assert len(ids) == livemap.MAX_SUBJECTS
     assert "s1" in ids, "a subject with a decision outlives newer ones without"
     assert "s24" in ids and "s2" not in ids
+
+
+
+def test_rule8_the_cap_never_drops_what_the_room_is_discussing_now():
+    """Sixteen subjects, each with a decision, and the meeting moves on to a
+    seventeenth where nothing is decided yet. "Undecided goes first" must not
+    throw out the subject being discussed, nor one just returned to."""
+    from app.pipeline import livemap
+
+    words = ["coverage", "vacation", "agency", "badge", "transport", "beds",
+             "parking", "payroll", "training", "audit", "pharmacy", "laundry",
+             "security", "catering", "linen", "radiology"]
+    prev_subjects = [
+        _subj(f"s{i + 1}", f"{w.title()} review", [i * 5], _pt("decided", f"{w} settled", i * 5 + 1))
+        for i, w in enumerate(words)
+    ]
+    # s1 has no decision of its own: returned to in the new speech, it is
+    # fresh, so it outlives older subjects that do have one.
+    prev_subjects[0]["points"] = [_pt("point", "coverage discussed", 1)]
+    prev = _map(*prev_subjects, up_to=80)
+    proposed = [dict(s) for s in prev_subjects]
+    proposed[0] = _subj("s1", "Coverage review", [0, 82], _pt("point", "coverage discussed", 1))
+    proposed.append(_subj("s17", "Elevator outage", [86]))
+    out = _reconcile(prev, proposed, up_to=90)
+    ids = _by_id(out)
+    assert len(ids) == livemap.MAX_SUBJECTS
+    assert "s17" in ids, "the subject being discussed now stays"
+    assert "s1" in ids, "and so does the one just returned to"
+    assert "s2" not in ids, "the oldest one not touched since goes instead"
 
 
 def test_garbage_leaves_the_previous_map_standing():

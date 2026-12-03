@@ -76,6 +76,8 @@ const QUIET_NOTICE_MS = 300000;
 let emit = () => {};
 let timer = null;
 let inFlight = false;
+// This loop's GPU-lock hold while an ask is out (liveGpuLock.js).
+let lockToken = null;
 let consecutiveFailures = 0;
 let flaggedQuestions = []; // question texts already returned this session
 let highWaterMark = 0; // transcript length at the last successful call
@@ -123,7 +125,8 @@ function stop() {
   // An ask abandoned by the generation bump would otherwise hold the lock until
   // its HTTP call returned, locking the map loop out of a session it is not
   // even part of any more.
-  if (inFlight) gpuLock.release();
+  if (lockToken) gpuLock.release(lockToken);
+  lockToken = null;
   inFlight = false;
 }
 
@@ -289,10 +292,12 @@ async function tick() {
   // unread speech keeps its place behind the high-water mark and goes into the
   // next ask whole, whereas a queued ask would wait out the other's timeout and
   // then ask about a window that went stale while it waited.
-  if (!gpuLock.tryAcquire('questions')) {
+  const token = gpuLock.tryAcquire('questions');
+  if (!token) {
     schedule(nextDelay());
     return;
   }
+  lockToken = token;
 
   inFlight = true;
   busyUntilNextTry = false;
@@ -348,7 +353,10 @@ async function tick() {
         : `Last request failed — ${short(err)}. Retrying.`
     );
   } finally {
-    gpuLock.release();
+    // This ask's own hold only: if stop() abandoned it, the lock may belong
+    // to the next meeting's ask by now.
+    gpuLock.release(token);
+    if (lockToken === token) lockToken = null;
     inFlight = false;
     if (isCurrent(gen) && enabled) schedule(nextDelay());
   }

@@ -28,6 +28,7 @@ log = logging.getLogger(__name__)
 # so they must be counted at full weight or a long non-English transcript would
 # silently overflow num_ctx — the exact truncation bug these stages guard against.
 _ASCII_CHARS_PER_TOKEN = 3
+ASCII_CHARS_PER_TOKEN = _ASCII_CHARS_PER_TOKEN  # for stages that size a prompt up front
 
 # Headroom reserved for the system prompt, meeting context, and chat framing.
 PROMPT_OVERHEAD_TOKENS = 1000

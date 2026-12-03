@@ -61,13 +61,19 @@ the **meeting progress map**. This is the only place either is configured — th
 laptop asks this server for these settings at the start of each meeting.
 
 The two have separate switches and run as separate loops, so one can be off (or
-failing) without touching the other. The map asks less often by default, because
-topics turn over far more slowly than questions get answered and both share this
-machine's GPU. **Test live map** proves the real path over a fixed sample and
-reports the question that actually matters: whether the model ADDED to the topic
-it was shown or opened a parallel one. A model that only ever adds is the
-failure that looks like success — it answers fluently and produces a map that
-restarts every ninety seconds.
+failing) without touching the other. The map is rebuilt whole every ten minutes
+by default (**Rebuild every**), because subjects turn over far more slowly than
+questions get answered and both share this machine's GPU; its Now line asks
+every two minutes, and only while a map window is open with the line on.
+**Test live map** proves the real path over a fixed sample and reports the
+question that actually matters: whether the server had to REPAIR the model's
+answer — a subject it forgot, or an old id reused for a new subject. Repairs
+keep the TV right, so the map still works; frequent ones mean the model is
+struggling to copy the map forward, and a larger live model will do better.
+
+The map's prompt is the previous map plus the speech since, sent whole. On a
+small **Context window** the server shrinks both to fit rather than letting
+Ollama cut the start off; the laptop then catches up over more rebuilds.
 
 Defaults work, with one thing worth checking: the summary model (`gemma4:26b`)
 is sized for quality after the meeting, not for answering inside one. If

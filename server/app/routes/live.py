@@ -188,9 +188,11 @@ async def live_config() -> dict:
             # does not know this word should not draw what comes back.
             "style": "rebuild",
             "intervalSec": max(60, settings.LIVE_MAP_REBUILD_SEC),
-            "windowChars": max(
-                1000, min(_MAX_MAP_WINDOW_CHARS, settings.LIVE_MAP_EXCERPT_CHARS)
-            ),
+            # What fits the context window beside the previous map and the
+            # answer, not just the setting (livemap.prompt_budget).
+            "windowChars": livemap.prompt_budget(
+                settings, min(_MAX_MAP_WINDOW_CHARS, settings.LIVE_MAP_EXCERPT_CHARS)
+            )[0],
             # A rebuild answers with a whole map, so it has a longer budget
             # than a questions ask (livemap.map_timeout_sec).
             "clientTimeoutSec": livemap.map_timeout_sec(settings)
@@ -273,10 +275,10 @@ async def live_map(request: Request, body: LiveMapRequest) -> TimelineMap:
         raise HTTPException(status_code=422, detail="transcriptWindow is empty.")
     # The OLDEST speech goes first when there is too much: the previous map
     # already holds what came before it.
-    window = window[-_MAX_MAP_WINDOW_CHARS:]
+    settings = get_settings()
+    window = window[-livemap.prompt_budget(settings, _MAX_MAP_WINDOW_CHARS)[0]:]
     attendees = [a.strip() for a in body.attendees[:_MAX_LIST_ITEMS] if a and a.strip()]
 
-    settings = get_settings()
     try:
         return await livemap.run_map(
             window, attendees, body.previous, body.elapsedMin, settings

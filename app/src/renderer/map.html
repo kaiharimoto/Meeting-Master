@@ -33,7 +33,10 @@
         <div id="map-rebuilt" class="reb"></div>
       </header>
 
-      <p id="map-status" class="mstat" aria-live="off" hidden></p>
+      <h1 class="vh">Meeting map</h1>
+      <!-- A permanent live region: only its text changes (map.js). Empty, it
+           takes no room. -->
+      <p id="map-status" class="mstat" role="status" aria-live="polite"></p>
 
       <!-- aria-live off: this changes every few minutes beside a live meeting,
            and a screen reader narrating each change would talk over the room.

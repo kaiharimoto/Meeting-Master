@@ -80,9 +80,19 @@ let now = null; // { subject, title, gist, atMin } — the last Now line
 let startedAt = 0; // epoch ms the recording's live session began
 let nextRebuildAt = 0; // epoch ms, so the TV can say "next about 9:53"
 let loopStatus = { state: 'idle', message: '' };
-// The one GPU-lock hold either ask may have. A token, not a flag, so an ask
-// abandoned by stop() cannot release a lock that a later ask now holds.
+// The one GPU-lock hold either ask may have (liveGpuLock's token), so stop()
+// can free a hold an abandoned ask still has.
 let lockToken = null;
+// True from start() to stop(). The snapshot's `live` reads it as well as the
+// transcriber: ipc.js stops the map BEFORE the transcriber, and the last
+// thing pushed must already say the meeting is over, or the TV goes on
+// counting minutes and never says "Ended".
+let running = false;
+// Whether anyone wants the Now line: the map window says so when it opens and
+// when its toggle changes, and closing it says no. Off, the Now loop does not
+// ask at all — turning the line off frees the GPU it would have used.
+let nowWanted = false;
+const NOW_RESUME_MS = 5000;
 
 function freshLoop() {
   return { timer: null, inFlight: false, failures: 0, mark: 0, busy: false };
@@ -99,7 +109,7 @@ function snapshot() {
     map,
     now,
     status: loopStatus,
-    live: liveTranscriber.isActive(),
+    live: running && liveTranscriber.isActive(),
     startedAt,
     nextRebuildAt,
   };
@@ -123,16 +133,16 @@ function status(state, message) {
 // ---- Lock --------------------------------------------------------------------
 
 function takeLock(name) {
-  if (!gpuLock.tryAcquire(name)) return null;
-  lockToken = {};
-  return lockToken;
+  const token = gpuLock.tryAcquire(name);
+  if (token) lockToken = token;
+  return token;
 }
 
+/** Release THIS ask's hold. A late finally from an abandoned ask releases
+ *  nothing: its token no longer holds the lock. */
 function dropLock(token) {
-  if (token && lockToken === token) {
-    lockToken = null;
-    gpuLock.release();
-  }
+  gpuLock.release(token);
+  if (lockToken === token) lockToken = null;
 }
 
 // ---- Lifecycle ---------------------------------------------------------------
@@ -155,6 +165,7 @@ function start() {
   nowLoop = freshLoop();
   startedAt = liveTranscriber.getStartedAt() || Date.now();
   nextRebuildAt = 0;
+  running = true;
   status('starting', 'Waiting for the meeting to get going…');
   prepare(gen);
 }
@@ -166,12 +177,13 @@ function start() {
  */
 function stop() {
   sessionGeneration += 1;
+  running = false;
   clearTimers();
   // An ask abandoned mid-flight still holds the GPU lock; free it, or the
   // questions loop of the NEXT meeting would find it taken forever.
   if (lockToken) {
+    gpuLock.release(lockToken);
     lockToken = null;
-    gpuLock.release();
   }
   rebuild.inFlight = false;
   nowLoop.inFlight = false;
@@ -180,6 +192,24 @@ function stop() {
     status('stopped', 'The meeting has ended.');
   } else if (loopStatus.state !== 'off') {
     status('idle', '');
+  } else {
+    push(); // `live` changed even if nothing else did
+  }
+}
+
+/** The map window wants the Now line (open, toggle on) or not. */
+function setNowWanted(on) {
+  const want = Boolean(on);
+  if (want === nowWanted) return;
+  nowWanted = want;
+  if (!want) {
+    if (nowLoop.timer) clearTimeout(nowLoop.timer);
+    nowLoop.timer = null;
+    return;
+  }
+  // Back on mid-meeting: a fresh line shortly, not at the next interval.
+  if (enabled && isCurrent(sessionGeneration) && !nowLoop.inFlight && !nowLoop.timer) {
+    scheduleNow(NOW_RESUME_MS);
   }
 }
 
@@ -219,10 +249,13 @@ function scheduleRebuild(delayMs) {
   if (rebuild.timer) clearTimeout(rebuild.timer);
   nextRebuildAt = Date.now() + delayMs;
   rebuild.timer = setTimeout(rebuildTick, delayMs);
+  push(); // the TV says when the next map comes; keep it true
 }
 
 function scheduleNow(delayMs) {
   if (nowLoop.timer) clearTimeout(nowLoop.timer);
+  nowLoop.timer = null;
+  if (!nowWanted) return;
   nowLoop.timer = setTimeout(nowTick, delayMs);
 }
 
@@ -354,10 +387,7 @@ async function rebuildTick() {
   } finally {
     dropLock(token);
     rebuild.inFlight = false;
-    if (isCurrent(gen) && enabled) {
-      scheduleRebuild(caughtUp ? rebuildDelay() : CATCH_UP_MS);
-      push(); // nextRebuildAt changed
-    }
+    if (isCurrent(gen) && enabled) scheduleRebuild(caughtUp ? rebuildDelay() : CATCH_UP_MS);
   }
 }
 
@@ -373,7 +403,7 @@ function nowDelay() {
 async function nowTick() {
   nowLoop.timer = null;
   const gen = sessionGeneration;
-  if (!enabled || !isCurrent(gen)) return;
+  if (!enabled || !nowWanted || !isCurrent(gen)) return;
   if (nowLoop.inFlight || liveTranscriber.getTextLength() - nowLoop.mark < MIN_NOW_CHARS) {
     scheduleNow(nowDelay());
     return;
@@ -418,7 +448,12 @@ async function nowTick() {
   } catch (err) {
     if (!isCurrent(gen)) return;
     if (err && err.status === 503) {
-      // The map's switch; the rebuild loop reports it.
+      // The map's switch, flipped mid-meeting: stop both loops now, not at
+      // the next rebuild up to ten minutes away.
+      enabled = false;
+      clearTimers();
+      nextRebuildAt = 0;
+      status('off', 'The meeting map is switched off on the home server.');
       return;
     }
     if (err && err.status === 409) {
@@ -441,6 +476,7 @@ module.exports = {
   stop,
   idle,
   getState,
+  setNowWanted,
   // For the unit tests: drive the loops with stubbed modules and no timers.
   __test: {
     rebuildTick,
@@ -449,6 +485,7 @@ module.exports = {
     generation: () => sessionGeneration,
     loops: () => ({ rebuild, nowLoop }),
     lockHeld: () => lockToken !== null,
+    nowWanted: () => nowWanted,
     constants: { MIN_NEW_CHARS, MIN_NOW_CHARS, OVERLAP_CHARS, FIRST_REBUILD_MAX_MS },
   },
 };

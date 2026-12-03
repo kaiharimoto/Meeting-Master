@@ -95,6 +95,7 @@ const CHANNELS = Object.freeze({
   // Map window -> main: capture the window as a PNG (main-side capturePage,
   // because the Timeline is HTML now, not an SVG to rasterise in-page).
   MAP_CAPTURE: 'map:capture',
+  MAP_NOW_WANTED: 'map:nowWanted',
   // Generic sibling of FILE_SAVE_TEXT, for the map's PNG export.
   FILE_SAVE_BINARY: 'file:saveBinary',
   // Offline finish (v0.23.0): read a transcript made off the home server.

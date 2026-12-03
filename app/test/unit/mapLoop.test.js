@@ -135,7 +135,7 @@ test.afterEach(() => {
   delete require.cache[HOME_CLIENT];
   delete require.cache[TRANSCRIBER];
   delete require.cache[LIVE_MAP];
-  gpuLock.release();
+  gpuLock.resetForTests();
 });
 
 test('the first rebuild comes five minutes in, with minute markers and no previous map', async (t) => {
@@ -255,10 +255,11 @@ test('a rebuild skips while the questions loop holds the GPU, and never queues',
   const h = load();
   await startLoops(h);
   h.say(900);
-  assert.ok(gpuLock.tryAcquire('questions'));
+  const held = gpuLock.tryAcquire('questions');
+  assert.ok(held);
   await advance(t, 5 * MIN);
   assert.equal(h.calls.map.length, 0);
-  gpuLock.release();
+  gpuLock.release(held);
   await advance(t, 30000);
   assert.equal(h.calls.map.length, 1);
   assert.equal(gpuLock.heldBy(), null, 'released after the ask');
@@ -285,6 +286,7 @@ test('stop() mid-ask frees the lock, and the abandoned answer neither lands nor 
 test('the Now line asks with the map subjects and keeps its last line through a pause', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
   const h = load();
+  h.liveMap.setNowWanted(true); // the map window is open with the line on
   await startLoops(h);
   h.say(300);
   await advance(t, MIN);
@@ -332,6 +334,64 @@ test('stop() keeps the map; idle() clears it and says why', async (t) => {
   assert.equal(h.last().map, null, 'not the last meeting shown as this one');
   assert.equal(h.last().status.state, 'off');
   assert.match(h.last().status.message, /Turn on Live transcript/);
+});
+
+test('the Now line is only asked for while a map window wants it', async (t) => {
+  // Off is a setting, not a hidden strip: asking for a line nobody shows
+  // would spend the GPU the rebuild needs. Closed or toggled off, no asks;
+  // back on mid-meeting, a fresh line in seconds rather than minutes.
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const h = load();
+  await startLoops(h);
+  h.say(300);
+  await advance(t, 4 * MIN);
+  assert.equal(h.calls.now.length, 0, 'no window, no Now asks');
+
+  h.liveMap.setNowWanted(true);
+  await advance(t, 4999);
+  assert.equal(h.calls.now.length, 0);
+  await advance(t, 1);
+  assert.equal(h.calls.now.length, 1, 'turned on: asked five seconds later');
+
+  h.liveMap.setNowWanted(false);
+  h.say(900);
+  await advance(t, 10 * MIN);
+  assert.equal(h.calls.now.length, 1, 'turned off: no more asks');
+  assert.ok(h.calls.map.length >= 1, 'while the rebuild carries on');
+});
+
+test('a 503 on the Now line switches the whole map off at once', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const h = load();
+  h.liveMap.setNowWanted(true);
+  await startLoops(h);
+  h.say(300);
+  h.replies.now.push(httpError(503));
+  await advance(t, MIN);
+  assert.equal(h.calls.now.length, 1);
+  assert.equal(h.last().status.state, 'off');
+  assert.equal(h.last().nextRebuildAt, 0, 'the TV stops promising a next map');
+  h.say(2000);
+  await advance(t, 20 * MIN);
+  assert.equal(h.calls.now.length, 1, 'not asked again');
+  assert.equal(h.calls.map.length, 0, 'and the rebuild did not wait ten minutes to notice');
+});
+
+test('the TV is told when the next map comes, and that the meeting ended', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const h = load();
+  await startLoops(h);
+  h.say(900);
+  const first = h.events.findLast((e) => e.nextRebuildAt);
+  assert.ok(first, 'the first rebuild time is pushed');
+  assert.equal(first.nextRebuildAt, h.draft.startedAt + 5 * MIN);
+  assert.equal(first.live, true);
+  await advance(t, 5 * MIN);
+  assert.equal(h.last().nextRebuildAt, h.draft.startedAt + 15 * MIN, 'and each one after');
+
+  h.liveMap.stop();
+  assert.equal(h.last().live, false, 'stop() says the meeting is over');
+  assert.equal(h.last().nextRebuildAt, 0);
 });
 
 // ---- timedText.js: the excerpt a rebuild reads ----------------------------------

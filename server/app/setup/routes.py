@@ -529,16 +529,26 @@ def _reject_impossible_context(values: dict, saved) -> None:
     """422 when NUM_CTX can't hold its own reserved output plus a transcript."""
     from ..pipeline import _ollama
 
+    from ..pipeline import livemap
+
     num_ctx = int(values.get("NUM_CTX", saved.NUM_CTX))
+    # The map's prompt is never chunked: it needs room for at least a minimal
+    # excerpt and a minimal copy of the previous map at once. Above that,
+    # livemap.prompt_budget shrinks both to whatever the window holds.
+    map_input = max(
+        _ollama.MIN_INPUT_BUDGET_TOKENS,
+        -(-(livemap.MIN_EXCERPT_CHARS + livemap.MIN_PREVIOUS_CHARS) // _ollama.ASCII_CHARS_PER_TOKEN),
+    )
     stages = (
-        ("summary", int(values.get("SUMMARY_NUM_PREDICT", saved.SUMMARY_NUM_PREDICT))),
-        ("Q&A extraction", int(values.get("EXTRACT_NUM_PREDICT", saved.EXTRACT_NUM_PREDICT))),
+        ("summary", int(values.get("SUMMARY_NUM_PREDICT", saved.SUMMARY_NUM_PREDICT)), None),
+        ("Q&A extraction", int(values.get("EXTRACT_NUM_PREDICT", saved.EXTRACT_NUM_PREDICT)), None),
         # The live stage shares NUM_CTX and was missing from this check. It is
         # the one where an unusable setting is discovered at the worst possible
         # moment — the operator is in the meeting when the ticks start failing.
         (
             "live suggestions",
             int(values.get("LIVE_EXTRACT_NUM_PREDICT", saved.LIVE_EXTRACT_NUM_PREDICT)),
+            None,
         ),
         (
             "meeting map",
@@ -547,13 +557,14 @@ def _reject_impossible_context(values: dict, saved) -> None:
                     "LIVE_MAP_REBUILD_NUM_PREDICT", saved.LIVE_MAP_REBUILD_NUM_PREDICT
                 )
             ),
+            map_input,
         ),
     )
-    for stage, num_predict in stages:
+    for stage, num_predict, input_tokens in stages:
         needed = (
             num_predict
             + _ollama.PROMPT_OVERHEAD_TOKENS
-            + _ollama.MIN_INPUT_BUDGET_TOKENS
+            + (input_tokens or _ollama.MIN_INPUT_BUDGET_TOKENS)
         )
         if num_ctx < needed:
             raise HTTPException(

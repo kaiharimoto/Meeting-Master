@@ -167,6 +167,41 @@ NOW_SYSTEM_PROMPT = (
 
 # ---- Small helpers -----------------------------------------------------------
 
+# The fewest characters of new speech a rebuild is worth asking with, and the
+# smallest copy of the previous map worth sending. Below these the context
+# window is simply too small for the map (the save-time check refuses it).
+MIN_EXCERPT_CHARS = 2000
+MIN_PREVIOUS_CHARS = 1000
+
+
+def prompt_budget(settings: Settings, max_excerpt: int | None = None) -> tuple[int, int]:
+    """(excerpt chars, previous-map chars) that fit the context window.
+
+    ``max_excerpt`` replaces LIVE_MAP_EXCERPT_CHARS as the excerpt's ceiling
+    (the route's tolerance for a laptop sending more than it was told).
+
+    The rebuild is one prompt, never chunked: the previous map and the new
+    speech go in whole, beside the answer's reserved tokens. Their settings are
+    sized for the default 32k window, and Ollama does not refuse a prompt that
+    is too long — it drops the START of it, which is the instructions and the
+    map the model was meant to keep. So both shrink to fit NUM_CTX here: the
+    previous map keeps its share first (losing it is what un-happens history),
+    and the excerpt gets the rest. The laptop is told the excerpt size
+    (/live/config ``windowChars``), so a smaller excerpt means it catches up
+    over more rebuilds, never that speech is skipped.
+    """
+    tokens = (
+        int(settings.NUM_CTX)
+        - int(settings.LIVE_MAP_REBUILD_NUM_PREDICT)
+        - _ollama.PROMPT_OVERHEAD_TOKENS
+    )
+    chars = max(0, tokens) * _ollama.ASCII_CHARS_PER_TOKEN
+    excerpt_cap = int(settings.LIVE_MAP_EXCERPT_CHARS if max_excerpt is None else max_excerpt)
+    previous = max(MIN_PREVIOUS_CHARS, min(int(settings.LIVE_MAP_PREVIOUS_CHARS), chars // 3))
+    excerpt = max(MIN_EXCERPT_CHARS, min(excerpt_cap, chars - previous))
+    return excerpt, previous
+
+
 def map_timeout_sec(settings: Settings) -> int:
     """Server-side budget for one rebuild. The laptop adds its margin to this."""
     return max(MAP_TIMEOUT_FLOOR_SEC, int(settings.LIVE_TIMEOUT_SEC))
@@ -498,7 +533,7 @@ def reconcile_map(
     report["restored"] = restored
     report["renumbered"] = renumbered
     report["merged"] = absorbed
-    return _finish(subjects, up_to)
+    return _finish(subjects, up_to, fresh_from=floor if since else None)
 
 
 def _by_exact_title(title: str, prev: dict, result: dict):
@@ -557,18 +592,36 @@ def chapters(subjects: list[MapSubject]) -> list[tuple[int, str]]:
     return out
 
 
-def _finish(subjects: list[MapSubject], up_to: int) -> TimelineMap:
-    """Rule 8: normalise visits to chapters, cap, and order by first visit."""
+def _finish(subjects: list[MapSubject], up_to: int, *, fresh_from: int | None = None) -> TimelineMap:
+    """Rule 8: normalise visits to chapters, cap, and order by first visit.
+
+    ``fresh_from`` is the minute this rebuild's new speech starts. A subject
+    visited since then, and above all the one being discussed now, is never
+    the one the cap drops while anything older is left to drop: the "nothing
+    decided goes first" preference would otherwise throw out the subject the
+    room is in the middle of, because nothing has been decided in it YET.
+    """
     subjects = [s for s in subjects if s.visits]
 
     def weight(s: MapSubject) -> int:
         return 0 if any(p.kind in _STICKY for p in s.points) else 1
 
-    while len(subjects) > MAX_SUBJECTS:
+    def droppable(pool: list[MapSubject]) -> list[MapSubject]:
+        latest = max(max(s.visits) for s in pool)
+        old = [s for s in pool if max(s.visits) < latest]
+        if fresh_from is not None:
+            older = [s for s in old if max(s.visits) < fresh_from]
+            if older:
+                return older
+        return old or pool
+
+    def drop_one(pool: list[MapSubject]) -> None:
         # The subject whose LATEST visit is oldest goes first, and one with
         # nothing decided or owed goes before one with.
-        drop = min(subjects, key=lambda s: (-weight(s), max(s.visits)))
-        subjects.remove(drop)
+        pool.remove(min(droppable(pool), key=lambda s: (-weight(s), max(s.visits))))
+
+    while len(subjects) > MAX_SUBJECTS:
+        drop_one(subjects)
 
     while True:
         chs = chapters(subjects)
@@ -585,8 +638,7 @@ def _finish(subjects: list[MapSubject], up_to: int) -> TimelineMap:
             subj = next(s for s in subjects if s.id == sid)
             subj.visits = [v for v in subj.visits if v != m]
         else:
-            drop = min(subjects, key=lambda s: (-weight(s), max(s.visits)))
-            subjects.remove(drop)
+            drop_one(subjects)
 
     subjects.sort(key=lambda s: (min(s.visits), s.id))
     ids = {s.id for s in subjects}
@@ -665,7 +717,8 @@ async def run_map(
     previous = sanitize_map(previous, up_to)
     since = previous.upTo
     attendee_line = ", ".join(attendees) if attendees else "(not listed)"
-    text, shown = render_previous(previous, max(500, int(settings.LIVE_MAP_PREVIOUS_CHARS)))
+    _, previous_chars = prompt_budget(settings)
+    text, shown = render_previous(previous, previous_chars)
     if text:
         map_block = f"MAP AS IT STOOD AT MINUTE {since} (one subject per line):\n{text}"
         if shown != {s.id for s in previous.subjects}:

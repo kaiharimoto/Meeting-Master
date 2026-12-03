@@ -370,7 +370,12 @@ function registerIpcHandlers(getMainWindow, hooks = {}) {
   // ---- Meeting map (v0.22.0; a rebuilt Timeline from v0.24.0) ----------------
 
   handleLocal(CHANNELS.MAP_OPEN, () =>
-    mapWindow.open({ loadBounds: hooks.loadBounds, saveBounds: hooks.saveBounds })
+    mapWindow.open({
+      loadBounds: hooks.loadBounds,
+      saveBounds: hooks.saveBounds,
+      // Nobody is left to read the Now line: stop asking for it.
+      onClosed: () => liveMap.setNowWanted(false),
+    })
   );
   handleLocal(CHANNELS.MAP_CLOSE, () => {
     mapWindow.close();
@@ -386,6 +391,12 @@ function registerIpcHandlers(getMainWindow, hooks = {}) {
   });
   // Save as PNG: the main process captures the window itself.
   handleLocal(CHANNELS.MAP_CAPTURE, () => mapWindow.capturePng());
+  // The window's Now toggle, on load and on every change. Off means the Now
+  // loop stops asking, not just that the line is hidden.
+  handleLocal(CHANNELS.MAP_NOW_WANTED, (on) => {
+    liveMap.setNowWanted(Boolean(on));
+    return { ok: true };
+  });
   // A PULL as well as the push above. The map window is opened mid-meeting,
   // after rebuilds have already landed, so a push-only design would leave it
   // blank until the next one — up to ten minutes of looking broken.

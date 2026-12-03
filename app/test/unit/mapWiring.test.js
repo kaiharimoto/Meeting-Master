@@ -18,7 +18,7 @@ const read = (rel) => fs.readFileSync(path.join(APP, rel), 'utf8');
 
 const { CHANNELS } = require('../../src/shared/schema');
 
-const MAP_CHANNELS = ['MAP_OPEN', 'MAP_CLOSE', 'MAP_PIN', 'MAP_GET', 'MAP_NOTICE', 'MAP_CAPTURE'];
+const MAP_CHANNELS = ['MAP_OPEN', 'MAP_CLOSE', 'MAP_PIN', 'MAP_GET', 'MAP_NOTICE', 'MAP_CAPTURE', 'MAP_NOW_WANTED'];
 
 test('every map channel is declared, handled and exposed', () => {
   const ipc = read('src/main/ipc.js');
@@ -115,16 +115,18 @@ test('both live loops take the GPU lock, and release it in a finally', () => {
   // Two asks in flight against one home GPU is the thrash the server's own
   // 409 guard exists to prevent; the server cannot see it, because from its
   // side these are two unrelated clients.
+  // Every hold is a TOKEN (liveGpuLock.js): an ask abandoned by stop() runs
+  // its finally later, and a bare release() there would free a lock a LATER
+  // ask had taken. mapLoop.test.js runs that case; this pins the shape.
   const flagger = read('src/main/liveFlagger.js');
-  assert.match(flagger, /gpuLock\.tryAcquire\(/, 'the questions loop takes the lock');
-  assert.match(flagger.slice(flagger.indexOf('} finally {')), /gpuLock\.release\(\)/,
-    'and releases it in finally');
-  assert.match(flagger, /if \(inFlight\) gpuLock\.release\(\);/,
-    'and releases a lock its abandoned ask still holds on stop()');
+  assert.match(flagger, /const token = gpuLock\.tryAcquire\(/, 'the questions loop takes the lock');
+  assert.match(flagger.slice(flagger.indexOf('} finally {')), /gpuLock\.release\(token\)/,
+    'and releases its own hold in finally');
+  assert.match(flagger, /if \(lockToken\) gpuLock\.release\(lockToken\);/,
+    'and frees a lock its abandoned ask still holds on stop()');
+  assert.doesNotMatch(flagger, /gpuLock\.release\(\)/, 'never a release without a token');
 
-  // The map runs two asks (rebuild and Now) against the same lock, so it holds
-  // it by TOKEN: an ask abandoned by stop() must not release a lock a later
-  // ask took. mapLoop.test.js runs that case; this pins the shape.
+  // The map runs two asks (rebuild and Now) against the same lock.
   const map = read('src/main/liveMap.js');
   assert.match(map, /gpuLock\.tryAcquire\(/, 'the map takes the lock');
   const finallies = map.split('} finally {').slice(1);
@@ -132,11 +134,12 @@ test('both live loops take the GPU lock, and release it in a finally', () => {
   for (const block of finallies) {
     assert.match(block.slice(0, 200), /dropLock\(token\)/, 'each ask releases its own hold in finally');
   }
-  assert.match(map, /lockToken === token\)[\s\S]{0,80}gpuLock\.release\(\)/,
+  assert.match(map, /function dropLock\(token\) \{[\s\S]{0,120}gpuLock\.release\(token\)/,
     'and only its own');
   const stop = map.slice(map.indexOf('function stop()'), map.indexOf('function idle('));
-  assert.match(stop, /if \(lockToken\) \{[\s\S]{0,60}gpuLock\.release\(\)/,
+  assert.match(stop, /if \(lockToken\) \{[\s\S]{0,60}gpuLock\.release\(lockToken\)/,
     'stop() frees a lock an abandoned ask still holds');
+  assert.doesNotMatch(map, /gpuLock\.release\(\)/, 'never a release without a token');
 });
 
 test('a recording without live transcription tells the map why', () => {
@@ -190,10 +193,17 @@ test('the map is built at the TV column size, in AHMC light, and scaled to the w
   // Option A as the owner chose it: a 576 px column (30 % of a 1920 px TV),
   // light in every app theme. The type sizes are TV tokens, never literals.
   const css = read('src/renderer/styles/map.css');
+  // Text size reaches the TV, but only upward: the board-approved sizes are
+  // the floor for someone reading from the back of the room, so a smaller
+  // setting chosen for the operator's laptop does not shrink them.
+  assert.match(css, /--tv-scale:\s*max\(1, var\(--fs-scale, 1\)\);/);
   for (const token of ['--fs-tv-xs', '--fs-tv-m', '--fs-tv-l', '--fs-tv-xl']) {
-    assert.match(css, new RegExp(`${token}:\\s*calc\\([0-9]+px \\* var\\(--fs-scale`),
+    assert.match(css, new RegExp(`${token}:\\s*calc\\([0-9]+px \\* var\\(--tv-scale\\)\\)`),
       `${token} follows the Text size setting`);
   }
+  // The time column grows with the type, or a larger setting runs the times
+  // into the rail.
+  assert.match(css, /--tv-when:\s*calc\([0-9]+px \* var\(--tv-scale\)\)/);
   assert.match(read('src/renderer/js/map.js'), /const DESIGN_WIDTH = 576;/);
   assert.match(read('src/main/mapWindow.js'), /backgroundColor: '#ffffff'/);
 });

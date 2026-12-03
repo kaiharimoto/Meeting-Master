@@ -26,8 +26,11 @@
 const api = window.api || {};
 
 const DESIGN_WIDTH = 576; // CSS px: the column on a 1920 px TV
+const DESIGN_HEIGHT = 1080; // …and its height
 const PIN_KEY = 'meetingmaster.map.pinned.v1';
 const NOW_KEY = 'meetingmaster.map.now.v1';
+// A Now line older than this reads as "Earlier", muted.
+const STALE_NOW_MIN = 6;
 
 const els = {
   stage: document.getElementById('map-stage'),
@@ -147,8 +150,11 @@ function pointHTML(p, short, byId) {
 }
 
 function timelineHTML(chapters, ptsFor, cur, shortened, folded, byId) {
+  // The folded parts are named, oldest first, so "which ideas came first"
+  // survives even when there is no room for their points.
+  const foldedTitles = [...new Set(chapters.slice(0, folded).map((v) => v.s.title))];
   const fold = folded
-    ? `<div class="folded">${folded} earlier part${folded === 1 ? '' : 's'} not shown</div>`
+    ? `<p class="folded">Earlier: ${esc(foldedTitles.join(' · '))}</p>`
     : '';
   const rows = chapters
     .map((v, i) => {
@@ -160,14 +166,14 @@ function timelineHTML(chapters, ptsFor, cur, shortened, folded, byId) {
       const back = v.back
         ? `<svg class="back" viewBox="0 0 32 32" role="img" aria-label="back to">${BACK_PATH}</svg>`
         : '';
-      return `<div class="${cls}"><div class="when"><span class="tm${i === cur ? ' cur' : ''}">${clock(
+      return `<li class="${cls}"><div class="when"><span class="tm${i === cur ? ' cur' : ''}">${clock(
         v.m
-      )}</span></div><div class="body"><div class="ttl">${back}${esc(v.s.title)}</div>${pts
+      )}</span></div><div class="body"><h2 class="ttl">${back}${esc(v.s.title)}</h2>${pts
         .map((p) => pointHTML(p, shortened.has(p), byId))
-        .join('')}</div><span class="dot"></span></div>`;
+        .join('')}</div><span class="dot" aria-hidden="true"></span></li>`;
     })
     .join('');
-  return `<div class="A"><div class="rail"></div>${fold}${rows}</div>`;
+  return `<div class="A"><div class="rail" aria-hidden="true"></div>${fold}<ol class="chs">${rows}</ol></div>`;
 }
 
 function legendHTML() {
@@ -190,8 +196,10 @@ function drawMap(map) {
   const shortened = new Set();
   let folded = 0;
   const ptsFor = (i) => unitPts[i].filter((p) => !hidden.has(p));
+  let tight = false;
   const draw = () => {
     els.inner.innerHTML = timelineHTML(chapters, ptsFor, cur, shortened, folded, byId);
+    els.inner.classList.toggle('tight', tight);
   };
   const fits = () => els.inner.offsetHeight <= els.body.clientHeight;
 
@@ -239,6 +247,22 @@ function drawMap(map) {
       else if (folded < cur) folded += 1;
       else break;
     }
+    draw();
+  }
+  // Last resort, when the current chapter alone is taller than the screen (a
+  // large Text size, long points, a status line): its points go too, least
+  // important first, and finally every line is clamped. A TV cannot scroll,
+  // and a column cut off mid-line is worse than one that left a point out.
+  if (!fits()) {
+    const curHide = [...curPts].sort((a, b) => KEEP[a.k] - KEEP[b.k] || a.m - b.m);
+    for (const p of curHide) {
+      if (fits()) break;
+      hidden.add(p);
+      draw();
+    }
+  }
+  if (!fits()) {
+    tight = true;
     draw();
   }
   // Give back what fits, most important first, and never a lesser point
@@ -315,15 +339,12 @@ function renderStatus() {
   // "this is not working" get a line — and only once there is a map to keep
   // showing; before that, the body says it.
   const loud = status.state === 'error' || status.state === 'off' || status.state === 'waiting';
-  if (!loud || !status.message || !hasMap()) {
-    els.status.hidden = true;
-    els.status.textContent = '';
-    return;
-  }
-  els.status.hidden = false;
-  els.status.textContent = status.message;
-  els.status.dataset.state = status.state;
-  els.status.setAttribute('aria-live', status.state === 'waiting' ? 'off' : 'polite');
+  // The element is a permanent live region (map.html) and only its text
+  // changes: unhiding a region and filling it in the same task is not
+  // reliably announced. Empty, CSS takes it out of the layout.
+  const text = loud && status.message && hasMap() ? status.message : '';
+  if (els.status.textContent !== text) els.status.textContent = text;
+  els.status.dataset.state = text ? status.state : '';
 }
 
 function emptyMessage() {
@@ -348,14 +369,31 @@ function renderNow() {
     return;
   }
   els.now.hidden = false;
-  els.nowTitle.textContent = now.title ? `Now · ${now.title}` : 'Now';
-  els.nowAt.textContent = `as of ${clock(Number(now.atMin) || 0)}`;
+  // After the meeting it is the last thing discussed, not "now"; and a line
+  // the loop has not refreshed for a while (the server failing, or a long
+  // silence) stops looking like the present.
+  const at = Number(now.atMin) || 0;
+  const elapsed = current.startedAt ? (Date.now() - current.startedAt) / 60000 : at;
+  const ended = !current.live;
+  const stale = ended || elapsed - at > STALE_NOW_MIN;
+  const label = ended ? 'Last discussed' : stale ? 'Earlier' : 'Now';
+  els.nowTitle.textContent = now.title ? `${label} · ${now.title}` : label;
+  els.nowAt.textContent = `as of ${clock(at)}`;
   els.nowGist.textContent = now.gist;
+  if (stale) els.now.dataset.stale = ended ? 'ended' : 'old';
+  else delete els.now.dataset.stale;
 }
 
+/**
+ * Scale the TV column to the window. By the SMALLER of the two ratios, so a
+ * window wider than the TV's 576:1080 gets longer lines rather than taller
+ * type — scaling by width alone made a wide window show less of the meeting
+ * the bigger it got.
+ */
 function fitStage() {
-  const scale = window.innerWidth / DESIGN_WIDTH;
+  const scale = Math.min(window.innerWidth / DESIGN_WIDTH, window.innerHeight / DESIGN_HEIGHT);
   els.stage.style.transform = `scale(${scale})`;
+  els.stage.style.width = `${window.innerWidth / scale}px`;
   els.stage.style.height = `${window.innerHeight / scale}px`;
 }
 
@@ -439,6 +477,9 @@ function setNow(on, { persist = true } = {}) {
   showNow = on;
   els.nowToggle.setAttribute('aria-pressed', on ? 'true' : 'false');
   els.nowToggle.classList.toggle('is-on', on);
+  // Off is a setting, not just a hidden strip: the main process stops asking
+  // the home server for the line, which frees the GPU for the map itself.
+  if (api.mapNowWanted) api.mapNowWanted(on);
   if (persist) remember(NOW_KEY, on);
 }
 
@@ -477,8 +518,16 @@ function init() {
   // The fit measures text, so it is redone once the AHMC faces have loaded:
   // a column fitted in the fallback font is fitted for the wrong letters.
   if (document.fonts && document.fonts.ready) document.fonts.ready.then(render);
-  // The elapsed minutes in the header move on their own.
-  setInterval(renderHeader, 20000);
+  // The elapsed minutes in the header move on their own, and so does the age
+  // of the Now line.
+  setInterval(() => {
+    renderHeader();
+    const before = els.nowTitle.textContent;
+    renderNow();
+    // "Now" turning into "Earlier" can rewrap the line, and the map below
+    // was fitted to the height it had.
+    if (els.nowTitle.textContent !== before) render();
+  }, 20000);
 
   if (api.onMapState) api.onMapState(applyState);
   // The pull: a window opened mid-meeting draws at once.

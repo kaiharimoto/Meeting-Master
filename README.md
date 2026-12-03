@@ -76,15 +76,16 @@ explained in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
    while you are on another screen the waiting count rides on the sidebar's
    Meeting item.
 
-   Alongside it, the home server draws a **meeting progress map**: a tall
-   always-on-top window (**Meeting map**, beside Mini mode while recording)
-   showing where the meeting has got to. Topics flow downward as they come up,
-   newest at the bottom; older ones compress to a single sentence the AI keeps
-   current; and when someone circles back to something said twenty minutes ago,
-   an arc runs back up to it. It is meant to sit beside your slides on a second
-   screen. Nothing on it is saved — **Save** exports it as a PNG or SVG if you
-   want to keep it. The map and the suggestions rail are switched on and off
-   separately, so you can run either without the other.
+   Alongside it, the home server draws a **meeting map**: a tall always-on-top
+   window (**Meeting map**, beside Mini mode while recording) made for the
+   right 30 % of the meeting-room TV. The subjects the meeting has discussed run
+   down a time rail in the order it turned to them, with what was decided,
+   left open or handed to someone under each; a return to an earlier subject is
+   marked with a back arrow. It is rebuilt whole about every ten minutes, and a
+   **Now** line underneath says what the room is on at the moment (a setting on
+   the window, on by default). Nothing on it is saved — **Save** exports a PNG
+   if you want to keep it. The map and the suggestions rail are switched on and
+   off separately, so you can run either without the other.
 
    Everything about the loop
    (on/off, which model, how often, how patient) is configured in one place:

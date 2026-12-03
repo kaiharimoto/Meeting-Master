@@ -39,7 +39,7 @@ function get() {
   return isOpen() ? mapWindow : null;
 }
 
-function open({ loadBounds, saveBounds } = {}) {
+function open({ loadBounds, saveBounds, onClosed } = {}) {
   if (isOpen()) {
     mapWindow.focus();
     return { ok: true };
@@ -84,6 +84,7 @@ function open({ loadBounds, saveBounds } = {}) {
   }
   mapWindow.on('closed', () => {
     mapWindow = null;
+    if (typeof onClosed === 'function') onClosed();
   });
   return { ok: true };
 }

@@ -348,9 +348,10 @@ Asks also skip the network when there is nothing to ask about: fewer than ~200
 new characters of draft transcript since the last successful ask (~600 for a map
 rebuild, ~120 for its Now line), and the tick is spent on a status line
 instead. The window sent is anchored just before where
-the previous ask ended (with ~600 characters of overlap so a Q&A pair split
-across two asks survives whole) rather than being a blind tail slice — less
-prompt, and far less already-mined text to filter back out as duplicates.
+the previous ask ended (with ~600 characters of overlap for questions, so a Q&A
+pair split across two asks survives whole, and ~300 for a map rebuild, so a
+sentence is read whole) rather than being a blind tail slice — less prompt, and
+far less already-mined text to filter back out as duplicates.
 
 When `LIVE_SUGGESTIONS` is false, `/live/config` answers `enabled: false`
 (a normal answer, not an error) and `/live/questions` + `/live/warmup` return
@@ -414,9 +415,26 @@ every answer against the previous map before it leaves, deterministically:
    subject keeps at most three points, the most important first.
 7. A link must name another subject on the map.
 8. Adjacent visits to the same subject are one chapter, and chapters are
-   capped at 24 and subjects at 16.
+   capped at 24 and subjects at 16. The cap drops the subject whose latest
+   visit is oldest, an undecided one before a decided one — but never the
+   subject being discussed now, nor one visited in the speech this rebuild
+   read, while anything older is left to drop.
 
 `test_live_map.py` pins each rule.
+
+**The prompt fits the context window.** A rebuild is one prompt, never
+chunked, and Ollama does not refuse one that is too long: it drops the start,
+which is the instructions and the map to keep. `livemap.prompt_budget` sizes
+the previous map (its share first) and the excerpt to fit `NUM_CTX` beside the
+reserved answer, and `/live/config` tells the laptop the excerpt size, so a
+small window means more catching up, never skipped speech.
+
+**The Now line is asked for only while it is shown.** The map window tells the
+main process whether it wants the line (`map:nowWanted`: open and toggled on);
+closed or off, the loop stops asking, which leaves the GPU to the rebuild.
+Turned back on mid-meeting, the next line comes five seconds later. A Now line
+older than six minutes reads *Earlier*, and after the meeting *Last
+discussed*.
 
 **Bounded by subject count, not meeting length.** The previous map has its own
 budget, separate from the transcript window. Both grow, for unrelated reasons,

@@ -22,27 +22,39 @@
 // contract is "is the other loop mid-ask", and anything that can await is
 // something that can hold a lock past the session that took it.
 
-let holder = null;
+let holder = null; // { name, token } while held
 
 /**
  * Take the lock for `name`, or report that someone else has it.
- * @returns {boolean} true if the caller now holds it and must release().
+ * @returns {object|null} a token if the caller now holds it — pass it back to
+ *   release() — or null if someone else does.
+ *
+ * A TOKEN, not a boolean, because an ask can outlive the session that started
+ * it: stop() abandons an ask whose HTTP call is still out, and that call's
+ * `finally` runs later — by which time another ask may hold the lock. With a
+ * token, the late release frees only its own hold, never the newer one.
  */
 function tryAcquire(name) {
-  if (holder) return false;
-  holder = name || 'unknown';
-  return true;
+  if (holder) return null;
+  const token = { name: name || 'unknown' };
+  holder = token;
+  return token;
 }
 
-/** Release the lock. Safe to call when not held, and when held by someone else
- *  (stop() does exactly that, to clear a lock an abandoned ask still owns). */
-function release() {
-  holder = null;
+/** Release a hold. A token that no longer holds the lock (released already,
+ *  or never held it) is a no-op, which is what makes late releases safe. */
+function release(token) {
+  if (token && holder === token) holder = null;
 }
 
 /** Who holds it, or null. For status lines — never for control flow. */
 function heldBy() {
-  return holder;
+  return holder ? holder.name : null;
 }
 
-module.exports = { tryAcquire, release, heldBy };
+/** Tests only: forget any hold, as a fresh process would. */
+function resetForTests() {
+  holder = null;
+}
+
+module.exports = { tryAcquire, release, heldBy, resetForTests };

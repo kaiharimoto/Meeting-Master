@@ -152,9 +152,10 @@ the code, not the test.
   operator window.** The first is `liveGpuLock`, a TRY-lock (a queued ask would
   wait out the other's 110 s timeout and then ask with a stale window; a
   skipped tick costs nothing, because each loop keeps its own high-water mark).
-  The map runs two asks of its own (rebuild and Now line) and holds the lock
-  **by token**, so an ask abandoned by `stop()` cannot release a lock a later
-  ask took. The second is not housekeeping: `window-all-closed` only quits on
+  Every hold is a **token**, never a bare release: both loops can abandon an
+  ask in `stop()` whose HTTP call returns later, and its `finally` must not
+  release a lock a later ask took (the map alone runs two asks, rebuild and
+  Now line). The second is not housekeeping: `window-all-closed` only quits on
   the LAST window, so an always-on-top map left behind keeps the whole app
   alive with its loop still asking the home server about a meeting that ended.
 - **`/setup` is loopback-only and unauthenticated; `/admin` is the same

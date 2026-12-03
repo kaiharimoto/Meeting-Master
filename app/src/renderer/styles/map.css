@@ -65,12 +65,19 @@
   --tv-serif: "AHMC Serif", Georgia, serif;
   /* The column's type scale: 24 labels and times · 30 points and earlier
      visits · 34 titles · 40 the subject being discussed now. */
-  --fs-tv-xs: calc(24px * var(--fs-scale, 1));
-  --fs-tv-m: calc(30px * var(--fs-scale, 1));
-  --fs-tv-l: calc(34px * var(--fs-scale, 1));
-  --fs-tv-xl: calc(40px * var(--fs-scale, 1));
+  /* Text size can make the TV larger, never smaller than these: they were
+     set for reading distance, and a smaller laptop setting is no reason to
+     shrink a wall display. */
+  --tv-scale: max(1, var(--fs-scale, 1));
+  --fs-tv-xs: calc(24px * var(--tv-scale));
+  --fs-tv-m: calc(30px * var(--tv-scale));
+  --fs-tv-l: calc(34px * var(--tv-scale));
+  --fs-tv-xl: calc(40px * var(--tv-scale));
+  /* The time column grows with the type, and the rail and its stops are
+     placed from it, so a larger Text size cannot push times onto the rail. */
+  --tv-when: calc(96px * var(--tv-scale));
 
-  width: 576px;
+  width: 100%;
   height: 100%;
   display: flex;
   flex-direction: column;
@@ -153,6 +160,14 @@
   color: var(--tv-ink);
   background: var(--tv-wash);
   border-bottom: 2px solid var(--tv-hair);
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+
+.mstat:empty {
+  display: none;
 }
 
 .mstat[data-state="error"],
@@ -241,6 +256,13 @@
   color: var(--tv-delft-deep);
 }
 
+.nk span:first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .nk span:last-child {
   font-weight: 400;
   color: var(--tv-ink2);
@@ -251,6 +273,22 @@
 .nt {
   font-size: var(--fs-tv-m);
   line-height: 1.2;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+
+/* The Now line has not been refreshed for a while, or the meeting is over:
+   it stays readable but stops looking like the present. */
+.now[data-stale] {
+  border-top-color: var(--tv-line);
+  background: #ffffff;
+}
+
+.now[data-stale] .nk,
+.now[data-stale] .nt {
+  color: var(--tv-ink2);
 }
 
 /* ---- Markers ------------------------------------------------------------- */
@@ -313,9 +351,15 @@
   padding: 16px 24px 0 16px;
 }
 
+.chs {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
 .rail {
   position: absolute;
-  left: 129px;
+  left: calc(var(--tv-when) + 33px);
   top: 0;
   bottom: 0;
   width: 3px;
@@ -325,7 +369,7 @@
 .ch {
   position: relative;
   display: grid;
-  grid-template-columns: 96px 1fr;
+  grid-template-columns: var(--tv-when) 1fr;
   padding-bottom: 16px;
   align-items: first baseline;
 }
@@ -362,6 +406,7 @@
 }
 
 .ttl {
+  margin: 0;
   font-family: var(--tv-serif);
   font-size: var(--fs-tv-l);
   font-weight: 400;
@@ -392,8 +437,8 @@
 
 .dot {
   position: absolute;
-  left: 107px;
-  top: 13px;
+  left: calc(var(--tv-when) + 11px);
+  top: calc(13px * var(--tv-scale));
   width: 15px;
   height: 15px;
   border-radius: 50%;
@@ -401,12 +446,12 @@
 }
 
 .ch.old .dot {
-  top: 11px;
+  top: calc(11px * var(--tv-scale));
 }
 
 .ch.cur .dot {
-  left: 103px;
-  top: 12px;
+  left: calc(var(--tv-when) + 7px);
+  top: calc(12px * var(--tv-scale));
   width: 23px;
   height: 23px;
   outline: 4px solid var(--tv-rail);
@@ -414,10 +459,41 @@
 
 /* The oldest parts, folded away when a long meeting outgrows the screen. */
 .folded {
-  padding: 0 0 12px 136px;
+  margin: 0;
+  padding: 0 0 12px calc(var(--tv-when) + 40px);
   font-size: var(--fs-tv-xs);
   line-height: 1.2;
   color: var(--tv-muted);
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+
+/* Last resort, when even the current chapter alone is taller than the
+   screen: every line is clamped, so nothing is ever sliced mid-glyph. */
+.tight .pt > div {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 1;
+  overflow: hidden;
+}
+
+.tight .ttl {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+
+/* For screen readers only: the page's heading. */
+.vh {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
 /* ---- Window controls: out of sight on the TV ----------------------------- */
@@ -452,7 +528,8 @@
   display: grid;
   place-items: center;
   padding: 0;
-  border: 0;
+  box-sizing: border-box;
+  border: 2px solid transparent;
   border-radius: 4px;
   background: transparent;
   color: #3f4450;
@@ -469,8 +546,11 @@
   color: #1a1a18;
 }
 
+/* On reads by shape as well as hue: a washed, outlined button. */
 .map-icon-btn.is-on {
   color: #2349a0;
+  background: #e8eefb;
+  border-color: #2349a0;
 }
 
 .map-icon-btn:focus-visible {

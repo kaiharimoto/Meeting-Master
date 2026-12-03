@@ -119,6 +119,7 @@ contextBridge.exposeInMainWorld('api', {
   getMap: () => call(CHANNELS.MAP_GET),
   mapNotice: (reason) => call(CHANNELS.MAP_NOTICE, reason),
   mapCapture: () => call(CHANNELS.MAP_CAPTURE),
+  mapNowWanted: (on) => call(CHANNELS.MAP_NOW_WANTED, Boolean(on)),
   onMapState: (cb) => {
     const listener = (_event, payload) => cb(payload);
     ipcRenderer.on(CHANNELS.MAP_STATE, listener);

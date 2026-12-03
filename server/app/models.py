@@ -106,7 +106,7 @@ class TimelineMap(BaseModel):
     it. ``upTo`` is the minute of the meeting the map covers to.
 
     The server reconciles every answer against the previous map before it
-    leaves (extract.reconcile_map), so a small model that forgets a subject,
+    leaves (livemap.reconcile_map), so a small model that forgets a subject,
     or reuses an id for a new one, cannot take history off the map.
 
     Nothing here is persisted server-side. The laptop holds the map, sends it
