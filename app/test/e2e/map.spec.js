@@ -1221,3 +1221,17 @@ test('empty titles fold one at a time to bring a decision back, never the whole 
   // that title is worth less than the decision, so it folds first.
   if (/decided/.test(seen.unshown)) expect(seen.topIsBare).toBe(false);
 });
+
+test('a point that already names its owner does not name them twice', async ({ page }) => {
+  const P = (kind, text, at, who) => ({ kind, text, at, short: '', who, link: '' });
+  await boot(page, state({
+    map: { upTo: 20, subjects: [{ id: 's1', title: 'Holiday coverage', visits: [0], points: [
+      P('decided', 'Tom covers the Dec 25 night', 3, 'Tom'),
+      P('action', 'Post the holiday grid', 6, 'Kim'),
+    ] }] },
+    now: null,
+  }));
+  const texts = await page.locator('.ch .pt').evaluateAll((els) => els.map((e) => e.textContent.trim()));
+  expect(texts).toContain('Tom covers the Dec 25 night');
+  expect(texts).toContain('Kim: Post the holiday grid');
+});

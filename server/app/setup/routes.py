@@ -525,13 +525,13 @@ async def apply_save(body: SaveBody, *, allow_token: bool = True, redact: bool =
     return await build_state(redact=redact)
 
 
-def _reject_impossible_context(values: dict, saved) -> None:
-    """422 when NUM_CTX can't hold its own reserved output plus a transcript."""
+def _context_needs(values: dict, saved) -> list[tuple[str, int, int]]:
+    """(stage, reserved answer, smallest NUM_CTX it works in) for every stage
+    the settings run."""
     from ..pipeline import _ollama
 
     from ..pipeline import livemap
 
-    num_ctx = int(values.get("NUM_CTX", saved.NUM_CTX))
     # The map's prompt is never chunked: it needs room for at least a minimal
     # excerpt and a minimal copy of the previous map at once. Above that,
     # livemap.prompt_budget shrinks both to whatever the window holds.
@@ -566,12 +566,27 @@ def _reject_impossible_context(values: dict, saved) -> None:
                 map_input,
             ),
         )
-    for stage, num_predict, input_tokens in stages:
-        needed = (
-            num_predict
-            + _ollama.PROMPT_OVERHEAD_TOKENS
-            + (input_tokens or _ollama.MIN_INPUT_BUDGET_TOKENS)
+    return [
+        (
+            stage,
+            num_predict,
+            num_predict + _ollama.PROMPT_OVERHEAD_TOKENS + (input_tokens or _ollama.MIN_INPUT_BUDGET_TOKENS),
         )
+        for stage, num_predict, input_tokens in stages
+    ]
+
+
+def min_context(values: dict, saved) -> int:
+    """The smallest NUM_CTX that Save accepts with these settings."""
+    return max(needed for _, _, needed in _context_needs(values, saved))
+
+
+def _reject_impossible_context(values: dict, saved) -> None:
+    """422 when NUM_CTX can't hold its own reserved output plus a transcript."""
+    from ..pipeline import livemap
+
+    num_ctx = int(values.get("NUM_CTX", saved.NUM_CTX))
+    for stage, num_predict, needed in _context_needs(values, saved):
         if num_ctx < needed:
             raise HTTPException(
                 status_code=422,
@@ -733,7 +748,9 @@ async def setup_model_fit(vramGB: float = 24.0, kvCache: str = "f16") -> dict:
         "currentModel": settings.OLLAMA_MODEL,
         "liveModel": settings.live_model,
         "numCtx": settings.NUM_CTX,
-        "minUsableCtx": modelfit.MIN_USABLE_CTX,
+        # What Save accepts with the current settings, so no suggestion is
+        # one Save then refuses (the meeting map's answer raises it).
+        "minUsableCtx": max(modelfit.MIN_USABLE_CTX, min_context({}, settings)),
         "error": None,
     }
 
@@ -764,6 +781,7 @@ async def setup_model_fit(vramGB: float = 24.0, kvCache: str = "f16") -> dict:
                         cache_type=cache_type,
                         quantization=str(details.get("quantization_level") or ""),
                         param_size=str(details.get("parameter_size") or ""),
+                        min_ctx=result["minUsableCtx"],
                     )
                 )
             result["models"] = modelfit.rank(result["models"])

@@ -1,6 +1,6 @@
 """Live (mid-meeting) endpoints.
 
-The laptop's live-transcription loop drives all three of these while a meeting
+The laptop's live loops (suggestions, the meeting map, its Now line) drive these while a meeting
 is being recorded:
 
   GET  /live/config    how to run the loop (interval, window, timeout, whether

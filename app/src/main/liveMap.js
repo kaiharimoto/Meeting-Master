@@ -84,6 +84,9 @@ let sessionGeneration = 0;
 let enabled = true;
 let cfg = { ...DEFAULTS };
 let map = null; // the server's TimelineMap, or null before the first rebuild
+// Set by a caller that says what happened itself, for the one stop() call it
+// makes (transcriptionLost): a status from stop() in between flashed "Ended".
+let stopSilently = false;
 let now = null; // { subject, title, gist, atMin } — the last Now line
 let startedAt = 0; // epoch ms the recording's live session began
 let nextRebuildAt = 0; // epoch ms, so the TV can say "next about 9:53"
@@ -184,6 +187,8 @@ function start() {
  * (or idle()) is what clears it.
  */
 function stop() {
+  const silent = stopSilently;
+  stopSilently = false;
   const wasRunning = running;
   const last = loopStatus;
   const lastWhy = rebuild.why;
@@ -199,7 +204,20 @@ function stop() {
   rebuild.inFlight = false;
   nowLoop.inFlight = false;
   nextRebuildAt = 0;
-  if (map && map.subjects && map.subjects.length > 0) {
+  if (silent) {
+    // The caller says what happened next; a status in between flashed
+    // "Ended" on the TV before "Map stopped".
+  } else if (loopStatus.state === 'lost' && !wasRunning) {
+    // Transcription was lost earlier in this meeting and the recording has
+    // now stopped: keep saying why there is no new map, rather than falling
+    // back to "appears during a recording with Live transcript on" — it was on.
+    status(
+      'stopped',
+      map && map.subjects && map.subjects.length
+        ? 'The meeting has ended. Live transcription had stopped during it, so the map stopped updating then.'
+        : 'The meeting ended with no map: live transcription stopped during it.'
+    );
+  } else if (map && map.subjects && map.subjects.length > 0) {
     status('stopped', 'The meeting has ended.');
   } else if (wasRunning && loopStatus.state !== 'off') {
     // A meeting ended with no map. Say why, not "turn on Live transcript":
@@ -227,6 +245,7 @@ function stop() {
 function transcriptionLost() {
   if (!running) return;
   const had = Boolean(map && map.subjects && map.subjects.length);
+  stopSilently = true;
   stop();
   status(
     'lost',
@@ -284,6 +303,10 @@ function failureKind(err) {
   const text = String((err && err.message) || '');
   const code = err && err.status;
   if (code === 401) return "the home server did not accept this laptop's connection code — paste it again in Settings";
+  if (code === 502 && /cut off at its \d+-token output limit/i.test(text)) {
+    // The server already knows the fix; say it in the dashboard's own words.
+    return 'the map outgrew the AI\'s answer limit — raise "Max output tokens per rebuild" on the home PC dashboard';
+  }
   if (code === 502) return 'the AI on the home server failed — see its log';
   if (code >= 500) return 'the home server failed — see its log';
   if (code) return `home server error ${code}`;
@@ -457,6 +480,7 @@ async function rebuildTick() {
   // and the map never moving again.
   const chunk = liveTranscriber.getTimedText(from, cfg.windowChars, rebuild.mark);
   let caughtUp = true;
+  let emptyAnswer = false;
   try {
     // A retry keeps saying what is wrong until it has worked: blanking the
     // line for the length of each ask made it flicker every 30 s while the
@@ -480,7 +504,11 @@ async function rebuildTick() {
     rebuild.failures = 0;
     rebuild.mark = chunk.end;
     caughtUp = chunk.end >= liveTranscriber.getTextLength() - MIN_NEW_CHARS;
-    if (result && Array.isArray(result.subjects)) map = result;
+    // An empty answer (small talk so far) is not a first map: kept as one,
+    // the next try waited a full interval and the TV stayed blank until
+    // minute fifteen.
+    if (result && Array.isArray(result.subjects) && result.subjects.length) map = result;
+    emptyAnswer = !map;
     status('listening', '');
   } catch (err) {
     if (!isCurrent(gen)) return;
@@ -512,7 +540,11 @@ async function rebuildTick() {
   } finally {
     dropLock(token);
     loop.inFlight = false;
-    if (isCurrent(gen) && enabled) scheduleRebuild(caughtUp ? rebuildDelay() : CATCH_UP_MS);
+    if (isCurrent(gen) && enabled) {
+      scheduleRebuild(
+        !caughtUp ? CATCH_UP_MS : emptyAnswer ? Math.min(QUIET_RETRY_MS, rebuildDelay()) : rebuildDelay()
+      );
+    }
   }
 }
 

@@ -167,10 +167,17 @@ function pointsOf(subject) {
 
 // ---- Drawing -----------------------------------------------------------------
 
+/** Does the text already name the person? "Tom: Tom covers Dec 25" says it twice. */
+function names(text, who) {
+  const re = new RegExp(`(^|[^\\p{L}])${who.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}($|[^\\p{L}])`, 'iu');
+  return re.test(text);
+}
+
 function pointHTML(p, short, byId, { link = true, full = false } = {}) {
   const linked = link && p.link && byId.get(p.link);
   const text = short && p.s ? p.s : p.t;
-  return `<div class="pt">${marker(p.k)}<div${full ? ' class="full"' : ''}>${p.who ? `<b>${esc(p.who)}:</b> ` : ''}${esc(text)}${
+  const who = p.who && !names(text, p.who) ? `<b>${esc(p.who)}:</b> ` : '';
+  return `<div class="pt">${marker(p.k)}<div${full ? ' class="full"' : ''}>${who}${esc(text)}${
     linked
       ? `<span class="rel"><svg viewBox="0 0 24 24" aria-hidden="true">${LINK_PATH}</svg>links to ${esc(linked.title)}</span>`
       : ''

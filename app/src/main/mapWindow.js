@@ -61,7 +61,11 @@ function placement(saved, scr) {
   const x = hasXY
     ? inside(saved.x, workArea.x, width, workArea.width)
     : workArea.x + workArea.width - width - 24;
-  const y = hasXY ? inside(saved.y, workArea.y, height, workArea.height) : workArea.y + 24;
+  // A window as tall as the screen starts at its top: 24 px down, its last
+  // line (the Now line) sat under the taskbar.
+  const y = hasXY
+    ? inside(saved.y, workArea.y, height, workArea.height)
+    : workArea.y + Math.min(24, Math.max(0, workArea.height - height));
   return { width, height, x: Math.round(x), y: Math.round(y) };
 }
 

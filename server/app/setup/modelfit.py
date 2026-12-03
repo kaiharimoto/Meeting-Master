@@ -107,9 +107,15 @@ def plan_model(
     quantization: str = "",
     param_size: str = "",
     headroom_bytes: int = HEADROOM_BYTES,
+    min_ctx: int = MIN_USABLE_CTX,
 ) -> dict:
     """One model's verdict on this card. Never raises — an unknown shape is
-    reported as unknown, because a missing number must not look like a fit."""
+    reported as unknown, because a missing number must not look like a fit.
+
+    ``min_ctx`` is the smallest window the current settings will save (the
+    meeting map's answer is the largest reservation while the map is on): a
+    suggestion below it would be refused by the very Save it was for."""
+    min_ctx = max(MIN_USABLE_CTX, int(min_ctx))
     kv_per_token = kv_bytes_per_token(model_info, cache_type)
     trained_ctx = _metric(model_info, ".context_length") or 0
     spare = vram_bytes - weights_bytes - headroom_bytes
@@ -151,12 +157,17 @@ def plan_model(
         fits = min(fits, _floor_to(trained_ctx))
     out["maxCtx"] = fits
 
-    if fits < MIN_USABLE_CTX:
+    if fits < min_ctx:
         out["verdict"] = "too big"
         out["note"] = (
             f"Only {fits} tokens of context fit after the weights, below the "
-            f"{MIN_USABLE_CTX} this pipeline needs to work in. A smaller model "
-            "or quantization, or a quantized KV cache, would fix it."
+            f"{min_ctx} the current settings need to work in. A smaller model "
+            "or quantization, or a quantized KV cache, would fix it"
+            + (
+                "; so would turning the meeting map off, or lowering its max "
+                "output tokens."
+                if min_ctx > MIN_USABLE_CTX else "."
+            )
         )
         return out
 
@@ -169,7 +180,7 @@ def plan_model(
         # a measurement, and a context that *just* fits is the one that spills
         # to the CPU on a bad day.
         recommended = _floor_to(int(fits * 0.85))
-    out["recommendedCtx"] = max(recommended, MIN_USABLE_CTX)
+    out["recommendedCtx"] = max(recommended, min_ctx)
 
     if fits >= TARGET_CTX:
         out["verdict"] = "comfortable"

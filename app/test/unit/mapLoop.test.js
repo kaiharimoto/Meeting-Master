@@ -544,6 +544,11 @@ test('failures are named by kind, never by their raw text', () => {
   const kind = liveMap.__test.failureKind;
   assert.equal(kind(httpError(500)), 'the home server failed — see its log');
   assert.equal(kind(httpError(502)), 'the AI on the home server failed — see its log');
+  const cutOff = Object.assign(
+    new Error("Home server returned 502 while asking for the meeting map — {\"detail\":\"Meeting map failed: Ollama's answer was cut off at its 4096-token output limit before the JSON was complete.\"}"),
+    { status: 502 }
+  );
+  assert.equal(kind(cutOff), 'the map outgrew the AI\'s answer limit — raise "Max output tokens per rebuild" on the home PC dashboard');
   assert.equal(kind(httpError(401)), "the home server did not accept this laptop's connection code — paste it again in Settings");
   assert.equal(kind(httpError(404)), 'home server error 404');
   // A Tailscale peer that cannot be reached: undici's connect timeout, inside
@@ -618,6 +623,51 @@ test('live transcription lost before the first map says the map cannot be built'
   h.liveMap.transcriptionLost();
   assert.equal(h.last().status.state, 'lost');
   assert.equal(h.last().status.message, 'Live transcription stopped, so the map cannot be built. The recording goes on.');
+});
+
+test('lost before the first map, then Stop: the TV keeps saying why there is no map', async (t) => {
+  // Found by review: Stop fell through to idle, and the TV said the map
+  // "appears during a recording with Live transcript on" — it was on.
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const h = load();
+  await startLoops(h);
+  h.draft.active = false;
+  h.liveMap.transcriptionLost();
+  h.liveMap.stop(); // the operator presses Stop
+  assert.equal(h.last().status.state, 'stopped');
+  assert.equal(h.last().status.message, 'The meeting ended with no map: live transcription stopped during it.');
+});
+
+test('losing transcription over a map goes straight to "stopped updating", with no "ended" in between', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const h = load();
+  await startLoops(h);
+  h.say(900);
+  await advance(t, 5 * MIN);
+  const before = h.events.length;
+  h.draft.active = false;
+  h.liveMap.transcriptionLost();
+  const states = h.events.slice(before).map((e) => e.status.state);
+  assert.deepEqual(states, ['lost']);
+  h.liveMap.stop();
+  assert.equal(h.last().status.state, 'stopped');
+  assert.match(h.last().status.message, /Live transcription had stopped during it/);
+});
+
+test('an empty first answer is not a map: the next try comes at the quiet cadence, not ten minutes on', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const h = load();
+  h.replies.map.push({ subjects: [], upTo: 2 }); // small talk so far
+  await startLoops(h);
+  h.say(900);
+  await advance(t, 5 * MIN); // the first rebuild
+  assert.equal(h.calls.map.length, 1);
+  assert.equal(h.last().map, null, 'nothing to show yet');
+  h.say(900);
+  await advance(t, 2 * MIN);
+  assert.equal(h.calls.map.length, 2, 'asked again within a couple of minutes');
+  assert.equal(h.calls.map[1].payload.previous, null);
+  assert.deepEqual(h.last().map, MAP_A);
 });
 
 test('a loop that finds the transcriber gone stops too, hook or no hook', async (t) => {

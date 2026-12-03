@@ -302,6 +302,10 @@ test('the map window opens inside the display it is on, whatever size was saved'
   assert.ok(p.x >= laptop.x && p.x + p.width <= laptop.x + laptop.width, JSON.stringify(p));
   // A saved window that fits stays exactly where it was.
   assert.deepEqual(placement({ x: 900, y: 20, width: 500, height: 700 }, scr), { x: 900, y: 20, width: 500, height: 700 });
+  // A saved size with no place (found by review): full height, it opened
+  // 24 px down and its Now line sat under the taskbar.
+  const tall = placement({ width: 576, height: 2100 }, scr);
+  assert.ok(tall.y + tall.height <= laptop.y + laptop.height, JSON.stringify(tall));
   // Nothing saved: portrait against the right edge.
   const d = placement(null, scr);
   assert.equal(d.x + d.width, laptop.width - 24);

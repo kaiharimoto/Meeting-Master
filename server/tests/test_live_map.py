@@ -1442,6 +1442,44 @@ def test_the_context_check_counts_the_maps_answer_only_while_the_map_is_on(clien
     local.post("/setup/save", json={**base, "numCtx": 32768, "liveMap": True})
 
 
+def test_fit_to_your_gpu_never_suggests_a_window_save_would_refuse(client):
+    """Found by review: with the map on, Save refused 4096 and pointed to Fit,
+    which could itself suggest 4096."""
+    from fastapi.testclient import TestClient
+
+    from app import config
+    from app.setup import modelfit, routes
+
+    need = routes.min_context({"LIVE_MAP": True, "LIVE_MAP_REBUILD_NUM_PREDICT": 4096}, config.get_settings())
+    assert need > modelfit.MIN_USABLE_CTX
+    info = {"llama.block_count": 32, "llama.attention.head_count_kv": 8,
+            "llama.attention.key_length": 128, "llama.attention.value_length": 128,
+            "llama.context_length": 131072}
+    kv = modelfit.kv_bytes_per_token(info, "f16")
+    # A card with room for a little over 4096 tokens, but not for the map.
+    weights = 4 * modelfit.GB
+    small = weights + modelfit.HEADROOM_BYTES + int(kv * 5000)
+    plan = modelfit.plan_model(name="m", weights_bytes=weights, model_info=info,
+                               vram_bytes=small, min_ctx=need)
+    assert plan["verdict"] == "too big" and "meeting map off" in plan["note"]
+    roomy = weights + modelfit.HEADROOM_BYTES + int(kv * (need + 1200))
+    plan = modelfit.plan_model(name="m", weights_bytes=weights, model_info=info,
+                               vram_bytes=roomy, min_ctx=need)
+    assert plan["recommendedCtx"] >= need
+
+    # And the number is Save's own: one token short is refused, it is accepted.
+    local = TestClient(client.app, base_url="http://127.0.0.1:8080", client=("127.0.0.1", 40777))
+    before = local.get("/setup/state").json()
+    base = {"recipients": before.get("recipients") or [],
+            "emailTemplate": before.get("emailTemplate") or "",
+            "summaryNumPredict": 1400, "extractNumPredict": 1500, "liveExtractNumPredict": 600,
+            "liveMapRebuildNumPredict": 4096, "liveMap": True}
+    assert local.post("/setup/save", json={**base, "numCtx": need - 1}).status_code == 422
+    ok = local.post("/setup/save", json={**base, "numCtx": need})
+    assert ok.status_code == 200, ok.text
+    local.post("/setup/save", json={**base, "numCtx": 32768})
+
+
 # ---- The Now ask -------------------------------------------------------------
 
 def test_the_now_ask_is_bounded_whatever_the_laptop_sends(client, monkeypatch):
