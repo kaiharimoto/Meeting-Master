@@ -115,11 +115,23 @@ function wrapBody(panel, summary) {
   summary.after(body);
 }
 
+/** A summary with something in it. A failed AI step can leave an empty one
+ *  (every section blank), and the strip then said "Summary ready — generate
+ *  the PDF" beside the card saying the AI had failed. Found by review. */
+function summarized(sum) {
+  if (!sum || typeof sum !== 'object') return Boolean(sum);
+  return Object.values(sum).some((v) =>
+    Array.isArray(v) ? v.length > 0 : v && typeof v === 'object' ? summarized(v) : Boolean(v));
+}
+
 function computeStage() {
   const s = ctx.state;
   const job = s.job || {};
   if (typeof ctx.recActive === 'function' && ctx.recActive()) return 'live';
   if (job.id && BUSY_JOB_STATES.includes(job.state)) return 'processing';
+  // A picked file on its way has no job yet: it read as a fresh meeting,
+  // "Fill in the details". Found by review.
+  if (!job.id && typeof ctx.uploadInFlight === 'function' && ctx.uploadInFlight()) return 'processing';
   if (job.state === 'emailed') return 'done';
   if (s.transcript || s.summary || s.pdfPath || job.state === 'ready' || job.state === 'pdf_received') {
     return 'review';
@@ -146,6 +158,9 @@ function nextStep(stage) {
       if (!(s.job && s.job.id)) return ['The recording was not sent — what to do is under Generate.', null];
       return ['The home PC could not finish this recording — what to do is under Generate.', null];
     case 'processing':
+      if (!(s.job && s.job.id)) {
+        return ['Sending the recording — keep Notation open until it has gone.', null];
+      }
       if (ctx.driveSignedOut && s.job && String(s.job.id).startsWith('drive:')) {
         // Nobody can tell from here what the home PC is doing.
         return ['This laptop is signed out of Google Drive, so it cannot follow this meeting — connect it again in Settings.', null];
@@ -156,10 +171,13 @@ function nextStep(stage) {
       }
       return ['The home server is working on it — progress shows below.', null];
     case 'review':
-      if (s.transcript && !s.summary) {
+      if (s.transcript && !summarized(s.summary)) {
+        if (s.job && s.job.summaryError) {
+          return ['The AI step failed — the transcript is safe. What to do is under Generate.', null];
+        }
         return ['Transcript ready — check the names, then Start AI.', 'start-ai-btn'];
       }
-      if (s.summary && !s.pdfPath) {
+      if (summarized(s.summary) && !s.pdfPath) {
         return ['Summary ready — review it, then generate the PDF.', 'generate-pdf-btn'];
       }
       if (s.pdfPath) return ['PDF ready — open it, then send the email.', 'send-email-btn'];

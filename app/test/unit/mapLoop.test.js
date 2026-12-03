@@ -567,7 +567,7 @@ test('failures are named by kind, never by their raw text', () => {
     { cause, via: 'drive' }, extra
   );
   assert.equal(
-    kind(Object.assign(new Error('The home server did not collect the request from Google Drive in time — it may be asleep or off. (while asking for the meeting map, through Google Drive)'), { relay: 'uncollected' })),
+    kind(Object.assign(new Error('The home PC did not pick up this request from Google Drive in time — it may be asleep or off. (while asking for the meeting map, through Google Drive)'), { relay: 'uncollected' })),
     'the home PC has not picked it up from Google Drive — it may be asleep or off'
   );
   assert.equal(

@@ -6,7 +6,7 @@ import { setStatus, showError, friendlyState, isBusyState } from './status.js';
 import { renderExtractPrompt, captureExtracted } from './extractReview.js';
 import { saveCurrentToHistory, setHistoryJob } from './history.js';
 import { showToast } from './toast.js';
-import { showProblem, clearProblem } from './problems.js';
+import { showProblem, clearProblem, clearAllProblems } from './problems.js';
 import { openSettings } from './settings.js';
 import { FIRST_TRANSCRIPT_KEY } from './checklist.js';
 import { copyText } from './clipboard.js';
@@ -54,6 +54,12 @@ export function initGenerate(context) {
   ctx = context;
   // History asks, when another meeting is opened mid-upload (history.js).
   ctx.uploadInFlight = uploadInFlight;
+  // Every change of the meeting on screen (New meeting, Undo, opening one
+  // from History): the cards on screen belong to the meeting that was there.
+  // Found by review: a failed upload's card stayed up on the meeting opened
+  // next, and its "Upload again" sent the first meeting's recording into the
+  // second, replacing that one's notes under its title and recipients.
+  document.addEventListener('mm:meeting', onMeetingChanged);
   els = {
     pick: document.getElementById('pick-audio-btn'),
     generate: document.getElementById('generate-pdf-btn'),
@@ -266,12 +272,14 @@ async function uploadAudio(filePath) {
   const meetingId = ctx.state.meetingId;
   uploading = true;
   updateButtons(ctx);
+  document.dispatchEvent(new CustomEvent('mm:stage')); // the strip: on its way
   // A fresh upload is a fresh attempt — retire the previous failure cards.
   clearProblem('pipeline');
   clearProblem('email');
   clearProblem('upload');
   ctx.uploadFailed = null;
-  setStatus('Uploading the recording to the home server…', { busy: true });
+  // Neutral: through Drive it is not the home server it goes to (yet).
+  setStatus('Sending the recording…', { busy: true });
   try {
     const { jobId } = await api.uploadMeeting(buildMeetingJson(), filePath);
     // Undo after "New meeting" brings the same meeting back as a copy: still
@@ -312,19 +320,49 @@ async function uploadAudio(filePath) {
     // same file one press away, and a stage that unfolds it.
     if (ctx.state.meetingId !== meetingId) throw err; // that meeting is gone
     const message = err && err.message ? err.message : String(err);
-    ctx.uploadFailed = { meetingId, filePath };
-    showProblem({
-      id: 'upload',
-      title: 'The recording was not sent',
-      detail: message,
-      actions: [{ label: 'Upload again', primary: true, onClick: () => guarded(() => uploadAudio(filePath)) }],
-    });
+    ctx.uploadFailed = { meetingId, filePath, message };
+    showUploadFailed();
     setStatus('The recording was not sent — what to do is under Generate.');
     document.dispatchEvent(new CustomEvent('mm:stage'));
   } finally {
     uploading = false;
     updateButtons(ctx);
+    document.dispatchEvent(new CustomEvent('mm:stage'));
   }
+}
+
+/** The failed-upload card, for the meeting on screen only. */
+function showUploadFailed() {
+  const failed = ctx.uploadFailed;
+  if (!failed || failed.meetingId !== ctx.state.meetingId) return;
+  showProblem({
+    id: 'upload',
+    title: 'The recording was not sent',
+    detail: failed.message,
+    actions: [{
+      label: 'Upload again',
+      primary: true,
+      onClick: () => guarded(async () => {
+        // The card is the meeting's own, and the file with it: never send
+        // one meeting's recording into another.
+        if (ctx.state.meetingId !== failed.meetingId) {
+          clearProblem('upload');
+          setStatus('That card belonged to another meeting — open that meeting to send its recording.');
+          return;
+        }
+        await uploadAudio(failed.filePath);
+      }),
+    }, ...(/signed this laptop out of Drive|not connected to Google Drive/i.test(failed.message || '')
+      // Sending it again cannot work until the laptop is connected again.
+      ? [{ label: 'Open Settings', onClick: () => openSettings() }]
+      : [])],
+  });
+}
+
+function onMeetingChanged() {
+  clearAllProblems();
+  // A meeting whose upload failed, opened again, says so again.
+  showUploadFailed();
 }
 
 // ---- Polling ----------------------------------------------------------------
@@ -409,6 +447,8 @@ async function pollOnce() {
 
   ctx.state.job.state = job.state;
   ctx.state.job.progress = typeof job.progress === 'number' ? job.progress : null;
+  // Kept for the strip (stage.js): "the AI failed", not "summary ready".
+  ctx.state.job.summaryError = job.summaryError ? String(job.summaryError) : '';
   if (job.state !== lastPolledState) {
     lastPolledState = job.state;
     transcribeStartedAt = job.state === 'transcribing' ? Date.now() : null;

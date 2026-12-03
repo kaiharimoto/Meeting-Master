@@ -110,7 +110,7 @@ function registerIpcHandlers(getMainWindow, hooks = {}) {
     sendProgress({
       jobId: null,
       state: 'uploading',
-      message: 'Uploading the recording to the home server… (large files take a while)',
+      message: 'Sending the recording… (large files take a while)',
     });
     const done = uploads.begin(); // main.js asks before closing on it
     try {
@@ -184,6 +184,11 @@ function registerIpcHandlers(getMainWindow, hooks = {}) {
     const win = getMainWindow();
     return Boolean(win && !win.isDestroyed() && win.isFocused());
   };
+  // Watched: in a window in front AND on screen. The window's own check
+  // counts too only for the job on screen: one that answered "ready" just
+  // after New meeting was recorded as seen, its stale answer was dropped by
+  // the window, and no notification came. Found by review.
+  const watched = (jobId) => windowFocused() && jobId === windowJob;
   // The job the Meeting screen shows, as the window reports it on every
   // change: its own toast covers that one, and only that one. It used to be
   // the job the window last ASKED about, which stayed set after New meeting
@@ -198,7 +203,7 @@ function registerIpcHandlers(getMainWindow, hooks = {}) {
 
   handle(CHANNELS.JOB_STATUS, async (jobId) => {
     const job = await homeClient.getJob(jobId);
-    observeJob(jobId, job, { focused: windowFocused() });
+    observeJob(jobId, job, { focused: watched(jobId) });
     return job;
   });
 
@@ -207,7 +212,7 @@ function registerIpcHandlers(getMainWindow, hooks = {}) {
   const follower = createFollower({
     jobs: () => driveLink.getJobs(),
     getJob: (jobId) => homeClient.getJob(jobId),
-    observe: (jobId, job) => observeJob(jobId, job, { focused: windowFocused() && jobId === windowJob }),
+    observe: (jobId, job) => observeJob(jobId, job, { focused: watched(jobId) }),
     ready: () => config.get().mode !== 'server' && transport.driveReady(),
   });
   follower.start();

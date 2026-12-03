@@ -58,6 +58,9 @@ class FakeGoogle:
         # Answer a ranged download with the whole file and 200, as an HTTP
         # server that ignores Range may; and the Range each download asked for.
         self.ignore_range = False
+        # The token endpoint drops the connection this many times (a home
+        # network blip when the hour's access token falls due).
+        self.drop_token = 0
         self.range_asks: list[str | None] = []
         # The next upload piece is stored, and then the connection drops
         # before its answer arrives.
@@ -116,12 +119,17 @@ class FakeGoogle:
         for rule in self.failures:
             if rule[3] > 0 and rule[0] == request.method and re.search(rule[1], str(url)):
                 rule[3] -= 1
+                if rule[2] == 0:  # the connection dropped: no answer at all
+                    raise httpx.ConnectError("connection reset", request=request)
                 # The documented error shape: errors[].reason names the cause.
                 return httpx.Response(rule[2], json={"error": {
                     "code": rule[2], "message": "Backend Error",
                     "errors": [{"domain": "usageLimits", "reason": rule[4]}],
                 }})
         if url.host == "oauth2.googleapis.com" and url.path == "/token":
+            if self.drop_token:
+                self.drop_token -= 1
+                raise httpx.ConnectError("network is unreachable", request=request)
             return self._token(request)
         q = parse_qs(url.query.decode())
         path = url.path
@@ -165,6 +173,13 @@ class FakeGoogle:
             self.range_asks.append(request.headers.get("range"))
             m = re.fullmatch(r"bytes=(\d+)-", request.headers.get("range") or "")
             if m and not self.ignore_range:
+                if int(m.group(1)) >= len(content):
+                    # Plain HTTP (RFC 9110) for a Range that starts past the
+                    # end; Google's download page does not say otherwise.
+                    return httpx.Response(
+                        416, headers={"content-range": f"bytes */{len(content)}"},
+                        json={"error": {"code": 416, "message": "Request range not satisfiable"}},
+                    )
                 content, status = content[int(m.group(1)):], 206
             if self.break_download and self.break_download[0] == fid:
                 cut = self.break_download[1]

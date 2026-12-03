@@ -160,6 +160,8 @@ test('an upload of a picked file that never got there says so, with the same fil
   // meeting ("Fill in the details") with the reason folded inside Generate.
   await page.locator('#pick-audio-btn').dispatchEvent('click'); // in a later step of the page
   await page.waitForFunction(() => typeof window.__failUpload === 'function');
+  // While it goes, the strip says so — not "Fill in the details".
+  await expect(page.locator('#next-step-text')).toContainText('Sending the recording');
   await page.evaluate(() => window.__failUpload(
     'Could not put the recording in Google Drive: The upload to Google Drive kept breaking off (fetch failed), so it stopped. ' +
     'Nothing reached the home PC; press Upload again to send it again.'));
@@ -172,6 +174,39 @@ test('an upload of a picked file that never got there says so, with the same fil
   await expect(card).toHaveCount(0);
   await page.evaluate(() => window.__finishUpload());
   await expect(page.locator('#next-step-text')).toContainText('waiting for the home PC');
+});
+
+test('a failed upload\'s card stays with its own meeting', async ({ page }) => {
+  // Found by review: the card stayed up on the meeting opened next from
+  // History, and its Upload again sent the first meeting's recording into
+  // the second, replacing that one's notes under its title and recipients.
+  await page.evaluate(() => {
+    localStorage.setItem('meetingmaster.history.v1', JSON.stringify([{
+      meetingId: 'm-saved', savedAt: new Date().toISOString(),
+      details: { title: 'Board review', date: '2026-11-30', time: '11:00', attendees: [] },
+      cards: [], recipients: [], options: {}, job: { id: 'drive:done', state: 'review' }, recording: null,
+    }]));
+  });
+  await page.locator('#meeting-title-input').fill('Quarterly huddle');
+  await page.locator('#pick-audio-btn').dispatchEvent('click'); // in a later step of the page
+  await page.waitForFunction(() => typeof window.__failUpload === 'function');
+  await page.evaluate(() => window.__failUpload('The upload to Google Drive kept breaking off.'));
+  await expect(problem(page, 'upload')).toBeVisible();
+  page.on('dialog', (d) => d.accept());
+
+  await page.getByRole('button', { name: 'History' }).click();
+  await page.locator('.history-row', { hasText: 'Board review' }).getByRole('button', { name: 'Open' }).click();
+  await expect(page.locator('#meeting-title-input')).toHaveValue('Board review');
+  await expect(problem(page, 'upload')).toHaveCount(0);
+
+  // Opened again, the meeting that failed says so again, and sends its own file.
+  await page.getByRole('button', { name: 'History' }).click();
+  await page.locator('.history-row', { hasText: 'Quarterly huddle' }).getByRole('button', { name: 'Open' }).click();
+  await expect(page.locator('#meeting-title-input')).toHaveValue('Quarterly huddle');
+  await problem(page, 'upload').getByRole('button', { name: 'Upload again' }).click();
+  await expect.poll(() => page.evaluate(() => window.__uploads)).toEqual(['/tmp/meeting.wav', '/tmp/meeting.wav']);
+  const history = await page.evaluate(() => JSON.parse(localStorage.getItem('meetingmaster.history.v1') || '[]'));
+  expect(history.find((s) => s.meetingId === 'm-saved').job.id, 'the other meeting keeps its notes').toBe('drive:done');
 });
 
 test('a job that failed before its transcript offers Upload again, not Retry AI', async ({ page }) => {
@@ -201,6 +236,23 @@ test('a job that failed after its transcript offers Retry AI', async ({ page }) 
   const card = problem(page, 'pipeline');
   await expect(card).toContainText('AI processing failed on the home server');
   await expect(card.getByRole('button', { name: 'Retry AI' })).toBeVisible();
+});
+
+test('a ready job whose AI step failed says so on the strip, not "Summary ready"', async ({ page }) => {
+  // Found by review: the failed summary came back as an empty one, and the
+  // strip promoted Generate PDF beside the card saying the AI had failed.
+  await page.evaluate(() => {
+    window.__job = {
+      id: 'drive:abc', state: 'ready', transcript: { text: 'hello', segments: [] },
+      summary: { keyTakeaways: [], decisions: [], actionItems: [], openQuestions: [] },
+      summaryError: 'The AI on the home server did not answer in time',
+    };
+  });
+  await page.locator('#pick-audio-btn').dispatchEvent('click'); // in a later step of the page
+  await page.evaluate(() => window.__finishUpload());
+  await expect(problem(page, 'pipeline')).toContainText('AI summary failed');
+  await expect(page.locator('#next-step-text')).toContainText('The AI step failed');
+  await expect(page.locator('#next-step-text')).not.toContainText('Summary ready');
 });
 
 test('a lost answer is titled as what happened', async ({ page }) => {

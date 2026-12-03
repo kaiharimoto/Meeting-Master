@@ -758,22 +758,42 @@ listing the folder, reading an answer, deleting: a 5xx, 429, 408 or
 rate-limit 403 is followed by the same growing wait, six tries in all (about
 half a minute), before it counts as a failure. A dropped connection is tried
 again only where a second try cannot make a second file — every call but a
-plain create, whose first try may have landed. Each call gets five minutes. A
-request whose file cannot be made has its uploaded recording deleted again,
-so nothing is left in Drive for no one. And while the laptop waits for an
+plain create, whose first try may have landed. The request file is the one
+create that matters, and it carries its own id: when its POST goes
+unanswered, the laptop waits a moment, looks for it by that id, and makes it
+again only if it is not there (three tries); the home PC runs one request per
+id, and deletes a second copy a lagging listing let through. One dropped
+connection there, after an hour's recording had gone up, used to throw the
+recording away. Each call gets five minutes, and the token refresh inside it
+one minute, tried again like the call. A request whose file cannot be made
+has its uploaded recording deleted again, so nothing is left in Drive for no
+one. A listing whose body breaks off is a passing error too, never an empty
+folder. And while the laptop waits for an
 answer, a look that fails is only a look that failed: the home PC may be
 running the request that minute, and giving up there made the caller ask
-again and run it twice. It looks again until the deadline; only a lost
-sign-in ends the wait early, and a wait that ends with Drive still failing
-says so (`relay: 'unreadable'`), not that the home PC was slow.
+again and run it twice. It looks again until the deadline, and once more
+after it — an answer written just after the last look took its request with
+it, and read as "not collected" it was left unread and the caller invited to
+ask again; only a lost sign-in ends the wait early, and a wait that ends
+with Drive still failing says so (`relay: 'unreadable'`), not that the home
+PC was slow. `jobs.json`, the only record of which job each recording
+became, is written beside and renamed over, with a copy kept and read when
+the file cannot be.
 
 The home PC's download of a recording resumes the same way, from the byte it
 reached (`Range`, `206`), and six tries that get no further hand it on: a
 passing failure before the route has run (reading the request, fetching the
 recording) leaves the request where it is for the next cycle rather than
 answering it, because answering deleted the recording with it, and one blip
-on the home network cost the owner a 600 MB upload. After six cycles (about
-five minutes) the laptop is told, with `502`.
+on the home network cost the owner a 600 MB upload. After at least six
+cycles **and** five minutes the laptop is told, with `502` — both, because a
+claimed request puts the poller on its 5-second cycle, and six of those alone
+gave a Google outage about 25 seconds. The token refresh inside any of these
+calls is held to the same rules: a dropped connection there is passing too,
+on both computers, and the laptop's is tried again and time-limited like the
+call it serves. A resume that asks for a `Range` past the end (every byte had
+arrived when the connection broke) is answered `416` by plain HTTP, and read
+as a finished download.
 
 **An upload through Drive does not wait for its job.** The home PC may be
 asleep. The upload returns as soon as the recording is in Drive, with a

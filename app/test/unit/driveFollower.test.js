@@ -200,7 +200,13 @@ test('only the job on screen, in a window in front, counts as watched', () => {
   // ipc.js hands the notifier "focused" only for the window's own job: a job
   // followed in the background must still notify while another is on screen.
   const ipc = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'main', 'ipc.js'), 'utf8');
-  assert.match(ipc, /observe: \(jobId, job\) => observeJob\(jobId, job, \{ focused: windowFocused\(\) && jobId === windowJob \}\)/);
+  assert.match(ipc, /const watched = \(jobId\) => windowFocused\(\) && jobId === windowJob;/);
+  assert.match(ipc, /observe: \(jobId, job\) => observeJob\(jobId, job, \{ focused: watched\(jobId\) \}\)/);
+  // The window's own check too: a job that answered "ready" just after New
+  // meeting was recorded as seen, and its notification never came. Found by
+  // review.
+  const focusedArgs = ipc.match(/focused: [^}]+\}/g) || [];
+  assert.deepEqual(focusedArgs, ['focused: watched(jobId) }', 'focused: watched(jobId) }']);
   // ...and "on screen" is what the window SHOWS, reported on every change,
   // never the job it last asked about: that stayed set after New meeting, so
   // the previous meeting's notification was held back. Found by review.
@@ -241,4 +247,59 @@ test('the main process tells the window where followed jobs stand, and opens the
   assert.match(ipc, /const observeJob = \(jobId, job, opts\) => \{[\s\S]*?webContents\.send\(CHANNELS\.JOB_FOLLOWED, \{ jobId, state: job\.state \}\)/);
   const home = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'main', 'homeClient.js'), 'utf8');
   assert.match(home, /link\.getJobs\(\)\.sent\(rid, title\)/);
+});
+
+test('a torn jobs file does not lose which job each recording became', () => {
+  // Found by review: the file was rewritten in place and read back as empty
+  // when torn, so the next upload saved over every meeting's job.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jobs-torn-'));
+  const file = path.join(dir, 'jobs.json');
+  const jobs = createJobMap(file);
+  for (let i = 0; i < 3; i += 1) {
+    jobs.sent(`r${i}`);
+    jobs.resolved(`r${i}`, `job-${i}`);
+  }
+  const whole = fs.readFileSync(file, 'utf8');
+  fs.writeFileSync(file, whole.slice(0, Math.floor(whole.length / 2))); // power lost mid-write
+  jobs.sent('r3');
+  assert.deepEqual([0, 1, 2].map((i) => jobs.jobId(`r${i}`)), ['job-0', 'job-1', 'job-2']);
+  assert.deepEqual(fs.readdirSync(dir).sort(), ['jobs.json', 'jobs.json.bak'], 'no temporary file left behind');
+});
+
+test('one meeting whose look keeps failing does not silence the ones after it, and one tick runs at a time', async () => {
+  const jobs = jobMap();
+  const a = jobs.sent('ra');
+  const b = jobs.sent('rb');
+  const shown = [];
+  const notify = createJobNotifier({ show: (n) => shown.push(n) });
+  let release;
+  let held = false;
+  let looks = 0;
+  let bState = 'transcribing';
+  const follower = createFollower({
+    jobs: () => jobs,
+    getJob: async (id) => {
+      looks += 1;
+      if (held) {
+        held = false; // only the first look of the tick waits
+        await new Promise((r) => { release = r; });
+      }
+      if (id === a) throw new Error('Google Drive did not answer');
+      return { id, state: bState, summary: bState === 'ready' ? { a: 1 } : null };
+    },
+    observe: (id, job) => notify(id, job, { focused: false }),
+    ready: () => true,
+  });
+  await follower.tick();
+  bState = 'ready';
+  await follower.tick();
+  assert.deepEqual(shown.map((n) => n.jobId), [b], 'B is announced though A failed first, every time');
+  // A tick still waiting on Google: the next one does not start beside it.
+  held = true;
+  looks = 0;
+  const first = follower.tick();
+  await follower.tick();
+  assert.equal(looks, 1, 'the second tick did not ask while the first waits');
+  release();
+  await first;
 });

@@ -295,6 +295,33 @@ test('an upload that keeps breaking off gives up and says how much got there; a 
   );
 });
 
+test('a token refresh that fails in passing, drops or hangs is tried again', async () => {
+  // Found by review: the refresh ran outside the call's retries and time
+  // limit, so after an hour-long upload one 503 at the token endpoint failed
+  // the request file and took the recording back out of Drive.
+  for (const status of [503, 0, 'hang']) {
+    const fake = new FakeGoogle();
+    fake.fail('POST', /^\/token$/, status, 1);
+    const waits = [];
+    const files = await drive(fake, { callTimeoutMs: 50, sleep: async (ms) => waits.push(ms) })
+      .find({ notation: 'root' });
+    assert.deepEqual(files, [], `after a ${status} at the token endpoint`);
+    assert.equal(waits.length, 1, `one wait after a ${status}`);
+  }
+  // A lost sign-in is not passing: it is said at once.
+  const fake = new FakeGoogle();
+  await assert.rejects(
+    new google.Drive({ fetch: fake.fetch, client: CLIENT, refreshToken: 'revoked',
+      sleep: async () => assert.fail('a lost sign-in is not waited on') }).find({ notation: 'root' }),
+    (err) => err.name === 'DriveAuthError'
+  );
+  // Nor is it tried for ever.
+  const down = new FakeGoogle();
+  down.fail('POST', /^\/token$/, 503, 99);
+  await assert.rejects(drive(down, { sleep: async () => {} }).find({ notation: 'root' }),
+    /Could not refresh the Google sign-in \(503\)/);
+});
+
 test('a piece that hangs is given up on and resumed, without waiting for ever', async () => {
   const fake = new FakeGoogle();
   const bytes = crypto.randomBytes(256 * 1024 * 2);

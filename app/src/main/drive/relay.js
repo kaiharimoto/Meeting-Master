@@ -69,6 +69,11 @@ async function relayFailure(res) {
   return err;
 }
 
+// A request file whose POST got no answer: looked for (after a moment, for
+// Google's listing to catch up) and made again, this many times in all.
+const SUBMIT_TRIES = 3;
+const SUBMIT_LOOK_MS = 5000;
+
 class Relay {
   /**
    * @param {object} opts
@@ -129,15 +134,31 @@ class Relay {
     } else if (req.form) {
       doc.form = req.form;
     }
-    try {
-      await this.drive.create(`req-${rid}.json`, JSON.stringify(doc), { [KIND]: 'req', rid });
-    } catch (err) {
-      // Without its request the recording is an orphan nobody will collect:
-      // take it back out of Drive (best effort) before saying so.
-      for (const f of Object.values(doc.files || {})) await this.drive.delete(f.id).catch(() => {});
-      throw err;
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        await this.drive.create(`req-${rid}.json`, JSON.stringify(doc), { [KIND]: 'req', rid });
+        return rid;
+      } catch (err) {
+        // A POST that got no answer may still have landed, so it is not
+        // simply sent again (call() will not): the request carries its own
+        // id, so look for it first, and make it again only if it is not
+        // there. One dropped connection here, after an hour's recording had
+        // gone up, used to throw the recording away. (The home PC runs one
+        // request per id, should a lagging listing still make two.)
+        if (err && err.name === 'DriveError' && !err.status && attempt < SUBMIT_TRIES) {
+          await this.sleep(SUBMIT_LOOK_MS);
+          const found = await this.drive
+            .find({ [KIND]: 'req', rid }, { fields: 'id', limit: 2 })
+            .catch(() => null);
+          if (found && found.length) return rid;
+          if (found) continue;
+        }
+        // Without its request the recording is an orphan nobody will
+        // collect: take it back out of Drive (best effort) before saying so.
+        for (const f of Object.values(doc.files || {})) await this.drive.delete(f.id).catch(() => {});
+        throw err;
+      }
     }
-    return rid;
   }
 
   /**
@@ -219,11 +240,19 @@ class Relay {
       }
       if (this.now() >= deadline) {
         const withdrawn = await this.withdraw(rid).catch(() => false);
+        // A request already gone may have been ANSWERED since the last look:
+        // read as "not collected", its answer was left unread in Drive and
+        // the caller invited to ask again — running it twice. Look once more.
+        const late = await this.collect(rid).catch(() => null);
+        if (late) {
+          if (late.headers.get('x-notation-relay') && late.status >= 500) throw await relayFailure(late);
+          return late;
+        }
         const err = new Error(
           lastLookError && !withdrawn
             ? `Google Drive kept failing while this laptop waited for the home server's answer (${lastLookError.message})`
             : withdrawn
-              ? 'The home server did not collect the request from Google Drive in time — it may be asleep or off.'
+              ? 'The home PC did not pick up this request from Google Drive in time — it may be asleep or off.'
               : 'The home server took the request from Google Drive but did not answer in time.'
         );
         err.name = 'TimeoutError';

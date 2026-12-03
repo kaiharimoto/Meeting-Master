@@ -314,6 +314,23 @@ test('collected but not answered yet says so; an answer that went missing fails 
   assert.equal((await homeClient.getJob(id)).state, 'failed', 'and stays failed');
 });
 
+test('a request seen gone once and then back starts the lost-answer clock again', async () => {
+  // One listing that lagged hours ago must not make a later lag fail the
+  // meeting at once, and for good.
+  const { fake, homeClient, dir } = load();
+  const id = await homeClient.uploadMeeting({ details: {} }, wav(dir));
+  const rid = id.slice('drive:'.length);
+  const [req] = fake.byKind('req');
+  fake.files.delete(req.id); // a listing that lags: the request looks gone
+  homeClient.__test.recentChecks.clear();
+  assert.equal((await homeClient.getJob(id)).state, 'drive_waiting');
+  assert.ok(homeClient.__test.lostSince.has(rid));
+  fake.files.set(req.id, req); // ...and is back
+  homeClient.__test.recentChecks.clear();
+  assert.equal((await homeClient.getJob(id)).state, 'drive_waiting');
+  assert.equal(homeClient.__test.lostSince.has(rid), false, 'the clock is reset');
+});
+
 test('an answer that arrives between the two looks is not taken for lost', async () => {
   const { fake, homeClient, dir } = load();
   const id = await homeClient.uploadMeeting({ details: {} }, wav(dir));

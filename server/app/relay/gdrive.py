@@ -286,6 +286,12 @@ def props_query(props: dict[str, str]) -> str:
 # ---- The Drive calls ------------------------------------------------------------
 
 
+def _range_size(content_range: str) -> int | None:
+    """The total size in a 416's ``Content-Range: bytes */<size>``."""
+    m = re.fullmatch(r"\s*bytes\s+\*/(\d+)\s*", content_range or "")
+    return int(m.group(1)) if m else None
+
+
 class Drive:
     """An authorised Drive session. One per poller, reused across cycles."""
 
@@ -300,15 +306,23 @@ class Drive:
     async def _bearer(self) -> str:
         if self._access and time.monotonic() < self._expires - 60:
             return self._access
-        res = await self.http.post(
-            TOKEN_URL,
-            data={
-                "client_id": self.client.client_id,
-                "client_secret": self.client.client_secret,
-                "refresh_token": self.token.refresh_token,
-                "grant_type": "refresh_token",
-            },
-        )
+        try:
+            res = await self.http.post(
+                TOKEN_URL,
+                data={
+                    "client_id": self.client.client_id,
+                    "client_secret": self.client.client_secret,
+                    "refresh_token": self.token.refresh_token,
+                    "grant_type": "refresh_token",
+                },
+            )
+        except httpx.HTTPError as exc:
+            # A dropped connection here is as passing as one on any other
+            # call. Escaping as a raw httpx error, it was answered 500 and the
+            # recording deleted — whenever the token fell due mid-download.
+            raise DriveError(
+                f"Could not reach Google to refresh the sign-in ({exc.__class__.__name__})."
+            ) from exc
         body = _json_or_empty(res)
         if res.status_code != 200 or not body.get("access_token"):
             if body.get("error") in ("invalid_grant", "unauthorized_client", "invalid_client"):
@@ -318,7 +332,7 @@ class Drive:
                 # the likeliest cause if this recurs weekly.
                 raise DriveAuthError(
                     "Google signed this server out of Drive "
-                    f"({body.get('error_description') or body.get('error')}). "
+                    f"({str(body.get('error_description') or body.get('error')).rstrip('.')}). "
                     "Connect Google Drive again on this dashboard. If it happens "
                     "every week, the Google Cloud project's consent screen is "
                     "still in Testing: set it to In production.",
@@ -504,6 +518,14 @@ class Drive:
                 async with self.http.stream("GET", url, params={"alt": "media"}, headers=headers) as res:
                     if res.status_code == 200 and written:
                         written = 0  # the Range was ignored: the whole file again
+                    if res.status_code == 416 and written:
+                        # Every byte had arrived when the connection broke (a
+                        # file an exact multiple of a piece): a Range past
+                        # the end is "nothing left", as plain HTTP answers it.
+                        await res.aread()
+                        size = _range_size(res.headers.get("content-range", ""))
+                        if size is None or size == written:
+                            return written
                     if res.status_code not in (200, 206):
                         text = (await res.aread()).decode("utf-8", "replace")
                         if res.status_code == 401:

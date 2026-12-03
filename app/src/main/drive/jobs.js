@@ -27,14 +27,29 @@ function ridOf(jobId) {
   return isDriveId(jobId) ? jobId.slice(PREFIX.length) : '';
 }
 
+// This file is the only record of which job each recording became: the
+// answer that said so is deleted from Drive once it is read. So it is never
+// rewritten in place — a laptop that lost power mid-write left half a file,
+// read back as empty, and the next upload saved over every meeting's job.
+// It is written beside and renamed over, then copied the same way (.bak),
+// and the copy is read when the file itself cannot be.
+function readMap(name) {
+  const data = JSON.parse(fs.readFileSync(name, 'utf8'));
+  if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('not a map');
+  return data;
+}
+
 function createJobMap(file, now = () => Date.now()) {
+  const backup = `${file}.bak`;
   function load() {
-    try {
-      const data = JSON.parse(fs.readFileSync(file, 'utf8'));
-      return data && typeof data === 'object' ? data : {};
-    } catch {
-      return {};
+    for (const name of [file, backup]) {
+      try {
+        return readMap(name);
+      } catch {
+        // missing or torn: try the last good copy
+      }
     }
+    return {};
   }
   function save(data) {
     const cutoff = now() - KEEP_MS;
@@ -42,7 +57,14 @@ function createJobMap(file, now = () => Date.now()) {
       if (!entry || entry.at < cutoff) delete data[rid];
     }
     fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, JSON.stringify(data, null, 1));
+    const text = JSON.stringify(data, null, 1);
+    const tmp = `${file}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, text);
+    fs.renameSync(tmp, file);
+    // The copy, the same way: whichever of the two a crash catches, the
+    // other is whole.
+    fs.writeFileSync(tmp, text);
+    fs.renameSync(tmp, backup);
   }
   return {
     /** A recording just left for Drive, with its meeting's title (for the

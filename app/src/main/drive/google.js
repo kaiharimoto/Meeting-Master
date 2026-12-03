@@ -62,6 +62,8 @@ const CALL_TRIES = 6;
 // And how long one may take: a call that never answers held the meeting's
 // follower, and the window's polling, for the rest of the session.
 const CALL_TIMEOUT_MS = 5 * 60 * 1000;
+// A token refresh is a few hundred bytes: a minute is generous.
+const TOKEN_TIMEOUT_MS = 60 * 1000;
 
 /** Google's documented passing errors. */
 function passing(status, text = '') {
@@ -229,25 +231,52 @@ class Drive {
     this.authError = '';
   }
 
+  /**
+   * A fresh access token. The refresh is tried again on a passing error and
+   * held to a time limit like every other call: it runs inside the call that
+   * needed it, so after an hour-long upload ONE 503 at the token endpoint
+   * used to fail the request file and take the recording back out, and one
+   * that never answered held the follower and the window's checks for good.
+   * Asking again is harmless — it only mints another token.
+   */
   async bearer() {
     if (this.access && this.now() < this.expires - 60000) return this.access;
-    let res;
-    try {
-      res = await this.fetch(TOKEN_URL, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: new URLSearchParams({
-          client_id: this.client.clientId,
-          client_secret: this.client.clientSecret,
-          refresh_token: this.refreshToken,
-          grant_type: 'refresh_token',
-        }).toString(),
-      });
-    } catch (err) {
-      throw new DriveError(`Could not reach Google to refresh the sign-in (${err.message}).`);
-    }
-    const body = await jsonOrEmpty(res);
-    if (res.status !== 200 || !body.access_token) {
+    let failures = 0;
+    for (;;) {
+      const stall = new AbortController();
+      const timer = setTimeout(() => stall.abort(), Math.min(this.callTimeoutMs, TOKEN_TIMEOUT_MS));
+      let res;
+      let body;
+      try {
+        res = await this.fetch(TOKEN_URL, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams({
+            client_id: this.client.clientId,
+            client_secret: this.client.clientSecret,
+            refresh_token: this.refreshToken,
+            grant_type: 'refresh_token',
+          }).toString(),
+          signal: stall.signal,
+        });
+        body = await jsonOrEmpty(res);
+      } catch (err) {
+        const why = stall.signal.aborted ? 'no answer in time' : err.message;
+        failures += 1;
+        if (failures < CALL_TRIES) {
+          await this.sleep(Math.min(BACKOFF_MAX_MS, 1000 * 2 ** (failures - 1)));
+          continue;
+        }
+        throw new DriveError(`Could not reach Google to refresh the sign-in (${why}).`);
+      } finally {
+        clearTimeout(timer);
+      }
+      if (res.status === 200 && body.access_token) {
+        this.access = body.access_token;
+        this.expires = this.now() + Number(body.expires_in || 3600) * 1000;
+        this.authError = '';
+        return this.access;
+      }
       if (['invalid_grant', 'unauthorized_client', 'invalid_client'].includes(body.error)) {
         this.authError = body.error;
         // invalid_grant is OAuth's word for a refresh token that was revoked
@@ -261,12 +290,13 @@ class Drive {
           res.status
         );
       }
+      // A passing error, or a 200 whose body broke on the way: ask again.
+      if ((passing(res.status) || res.status === 200) && ++failures < CALL_TRIES) {
+        await this.sleep(Math.min(BACKOFF_MAX_MS, 1000 * 2 ** (failures - 1)));
+        continue;
+      }
       throw new DriveError(`Could not refresh the Google sign-in (${res.status}).`, res.status);
     }
-    this.access = body.access_token;
-    this.expires = this.now() + Number(body.expires_in || 3600) * 1000;
-    this.authError = '';
-    return this.access;
   }
 
   /**
@@ -340,8 +370,24 @@ class Drive {
       pageSize: String(limit),
       spaces: 'drive',
     });
-    const res = await this.call('GET', `${API}/files?${params}`);
-    return (await jsonOrEmpty(res)).files || [];
+    // A listing whose body breaks off is NOT an empty folder: read as one, a
+    // request still in Drive looked "gone", the week deadline said a
+    // recording was taken back that was not, and a waiting upload failed as
+    // "answer went missing". It is a passing error, tried again like one.
+    for (let failures = 1; ; failures += 1) {
+      const res = await this.call('GET', `${API}/files?${params}`);
+      let body;
+      try {
+        body = await res.json();
+      } catch {
+        body = null;
+      }
+      if (body && Array.isArray(body.files)) return body.files;
+      if (failures >= CALL_TRIES) {
+        throw new DriveError(`Google Drive's list of files kept breaking off, ${CALL_TRIES} tries over about half a minute.`);
+      }
+      await this.sleep(Math.min(BACKOFF_MAX_MS, 1000 * 2 ** (failures - 1)));
+    }
   }
 
   /** The Notation folder. Whichever end gets here first makes it; the oldest

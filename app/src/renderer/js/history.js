@@ -293,8 +293,8 @@ function openSnapshot(snap) {
   const cur = ctx.state;
   const dirty = hasContent() && (!cur.meetingId || cur.meetingId !== snap.meetingId);
   if (dirty && !confirm(
-    'Open this saved meeting? Save the current one first if you want to keep it — ' +
-    'it will be replaced by what you open.'
+    'Open this saved meeting? The one on screen is kept in History, and you ' +
+    'can open it again from there.'
   )) {
     return false;
   }
@@ -310,6 +310,8 @@ function openSnapshot(snap) {
   // meeting's recording attached to the one just opened.
   if (snap.recording === undefined) ctx.state.recording = null;
   ctx.persist();
+  // Another meeting is on screen: the last one's cards go (generate.js).
+  document.dispatchEvent(new CustomEvent('mm:meeting'));
   close();
   onOpened();
   return true;

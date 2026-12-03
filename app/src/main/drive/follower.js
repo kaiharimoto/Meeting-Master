@@ -9,9 +9,11 @@
 // one case the relay exists for, a recording handed over at work and
 // finished at home while nobody watched.
 //
-// Each look is homeClient.getJob, the same call the window makes; repeats
-// within a few seconds are answered from the last look (homeClient), so the
-// window and this loop never pay twice.
+// Each look is homeClient.getJob, the same call the window makes; a repeat
+// within a few seconds of the last look's START is answered from it
+// (homeClient), so the two seldom pay twice — but a look through Drive can
+// take longer than that, and then they do. That costs a request, not a
+// result.
 
 const SETTLED = new Set(['ready', 'pdf_received', 'emailed', 'failed']);
 const EVERY_MS = 60 * 1000;

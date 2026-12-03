@@ -219,7 +219,8 @@ function createOperatorWindow() {
         message: 'A recording is still being sent to the home PC.',
         detail:
           'Closing now stops it, and nothing will have reached the home PC. ' +
-          'The recording stays on this laptop; open the meeting and press Upload again.',
+          'The recording stays on this laptop: open the meeting later and send it again ' +
+          '(Generate transcript for a recording made here, Upload audio file for a picked one).',
       });
       if (choice === 1) {
         forceCloseWithUpload = true;

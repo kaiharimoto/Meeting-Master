@@ -233,6 +233,10 @@ function startHealthProbe() {
       }
       setStatus({
         reachability: configured ? 'unreachable' : 'unconfigured',
+        // Not reached: unless Settings say Drive only, no route is known, and
+        // an earlier "via Google Drive" read on in the popover as "Live
+        // events: none via Google Drive" while set to Directly. Found by review.
+        via: cfg.relayMode === 'drive' ? 'drive' : null,
         // Why, in the words homeClient.health() chose: "has never checked
         // Google Drive — connect Drive on its dashboard" is the fix; a bare
         // "unreachable" pointed nowhere.

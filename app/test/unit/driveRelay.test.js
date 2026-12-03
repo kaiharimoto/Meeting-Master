@@ -164,7 +164,7 @@ test('a request nobody collected in time is taken back, with its attachment', as
     (err) => {
       assert.equal(err.name, 'TimeoutError');
       assert.equal(err.relay, 'uncollected');
-      assert.match(err.message, /did not collect the request from Google Drive in time/);
+      assert.match(err.message, /did not pick up this request from Google Drive in time/);
       return true;
     }
   );
@@ -324,4 +324,58 @@ test('looks that keep failing to the deadline say Drive failed, not that the hom
     relay.send({ method: 'GET', path: '/health' }, { timeoutMs: 3 * 60000 }),
     (err) => err.relay === 'unreadable' && /Google Drive kept failing while this laptop waited/.test(err.message)
   );
+});
+
+test('an answer that lands after the last look, before the deadline, is read, not reported uncollected', async () => {
+  // Found by review: the server writes its answer, then deletes the request;
+  // withdraw() then found no request and said "taken back", the answer was
+  // left unread, and the caller was invited to ask again — running it twice.
+  const { fake, relay } = setup();
+  let t = 1_000_000;
+  relay.now = () => t;
+  relay.sleep = async (ms) => { t += ms; };
+  const look = relay.collect.bind(relay);
+  let lastLook = false;
+  relay.collect = async (rid) => {
+    const got = await look(rid);
+    if (!got && t >= 1_000_000 + 90_000 && !lastLook) {
+      lastLook = true;
+      fake.serve(() => ({ status: 200, body: { id: 'job-1', state: 'ready' } }));
+    }
+    return got;
+  };
+  const res = await relay.send({ method: 'GET', path: '/jobs/job-1', auth: 'Bearer x' }, { timeoutMs: 90_000 });
+  assert.equal(res.status, 200);
+  assert.equal(fake.byKind('res').length, 0, 'the answer was read');
+});
+
+test('a request file whose POST went unanswered is looked for, not lost and not made twice', async () => {
+  // Found by review: one dropped connection on the request file, after the
+  // whole recording had gone up, threw the recording away.
+  for (const landed of [true, false]) {
+    const { fake, relay } = setup();
+    const real = fake.fetch;
+    let dropped = false;
+    relay.drive.fetch = async (url, init = {}) => {
+      const isReq = (init.method || '') === 'POST' && /"notation":"req"/.test(String(init.body || '')) &&
+        /uploadType=multipart/.test(url);
+      if (isReq && !dropped) {
+        dropped = true;
+        if (landed) await real(url, init); // it got there; the answer did not come back
+        throw new TypeError('fetch failed', { cause: new Error('ECONNRESET') });
+      }
+      return real(url, init);
+    };
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-'));
+    const file = path.join(dir, 'm.wav');
+    fs.writeFileSync(file, Buffer.alloc(300 * 1024, 1));
+    const rid = await relay.submit({
+      method: 'POST', path: '/jobs', auth: 'Bearer x', form: { meeting: '{}' },
+      files: { file: { path: file } }, deadline: Date.now() + 60_000,
+    });
+    assert.ok(dropped, 'the drop happened');
+    assert.equal(fake.byKind('req').length, 1, `one request (${landed ? 'landed' : 'lost'})`);
+    assert.equal(fake.byKind('req')[0].appProperties.rid, rid);
+    assert.equal(fake.byKind('blob').length, 1, 'the recording stays');
+  }
 });

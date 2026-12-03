@@ -20,7 +20,7 @@ import { initLiveFlags, renderLiveFlags } from './liveFlags.js';
 import { initStage, refreshStage } from './stage.js';
 import { initPreflight, refreshPreflight } from './preflight.js';
 import { initChecklist, refreshChecklist } from './checklist.js';
-import { initProblems, clearAllProblems } from './problems.js';
+import { initProblems } from './problems.js';
 import { showToast } from './toast.js';
 import { initNav } from './nav.js';
 import { initTheme } from './theme.js';
@@ -316,7 +316,8 @@ function boot() {
     ctx.persist();
     hideLivePane(); // a new meeting starts with a clean live-transcript pane
     resetAttendeePrompts(); // a new roster, so ask about names again
-    clearAllProblems(); // stale failure cards belong to the previous meeting
+    // Stale failure cards belong to the previous meeting (generate.js).
+    document.dispatchEvent(new CustomEvent('mm:meeting'));
     ctx.renderAll();
     // Kill any interval still polling the previous meeting's job.
     maybeResumePolling();
@@ -335,6 +336,7 @@ function boot() {
           onClick: () => {
             Object.assign(state, previous);
             ctx.persist();
+            document.dispatchEvent(new CustomEvent('mm:meeting'));
             ctx.renderAll();
             maybeResumePolling();
             setStatus('Restored the previous meeting.');

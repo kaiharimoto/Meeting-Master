@@ -693,14 +693,21 @@ def test_a_download_that_breaks_off_goes_on_from_where_it_got(relay, google, no_
     assert got["bytes"] == audio, "whole, and in order"
 
 
-def test_google_failing_for_minutes_is_waited_out_then_reported(relay, google, no_waiting):
+def test_google_failing_for_minutes_is_waited_out_then_reported(relay, google, no_waiting, monkeypatch):
+    """At least six cycles AND five minutes. Found by review: a claimed
+    request puts the poller on its 5-second cycle, so six cycles alone gave a
+    Google outage about 25 seconds before the recording was given up."""
+    clock = [1000.0]
+    monkeypatch.setattr(poller, "_clock", lambda: clock[0])
     rid = ask(google, "POST", "/jobs", form={"meeting": json.dumps(MEETING)},
               files={"file": ("m.wav", b"RIFF" + b"\0" * 64, "audio/wav")})
     google.fail("GET", _blob_id(google, rid) + r".*alt=media", 503, times=10_000)
-    for _ in range(poller.AGAIN_TRIES - 1):
+    for _ in range(poller.AGAIN_TRIES * 3):  # many quick cycles: not yet
         relay.run()
+        clock[0] += poller.POLL_ACTIVE_SEC
         assert not [f for f in google.by_kind("res") if f["appProperties"].get("rid") == rid]
         assert google.by_kind("blob") and google.by_kind("req"), "nothing thrown away yet"
+    clock[0] = 1000.0 + poller.AGAIN_MIN_SEC
     relay.run()
     status, body, doc = answer(google, rid)
     assert status == 502 and "kept failing" in json.loads(body)["detail"]
@@ -714,6 +721,18 @@ def test_one_failed_read_of_the_request_waits_for_the_next_cycle(relay, google):
               files={"file": ("m.wav", b"RIFF" + b"\0" * 64, "audio/wav")})
     req = next(f["id"] for f in google.by_kind("req") if f["appProperties"]["rid"] == rid)
     google.fail("GET", req + r".*alt=media", 503, times=1)
+    relay.run()
+    assert not google.by_kind("res") and google.by_kind("blob"), "nothing answered, nothing thrown away"
+    relay.run()
+    assert answer(google, rid)[0] == 202
+
+
+def test_a_dropped_connection_reading_the_request_waits_for_the_next_cycle(relay, google):
+    """As a 503 does: no answer at all is as passing as a bad one."""
+    rid = ask(google, "POST", "/jobs", form={"meeting": json.dumps(MEETING)},
+              files={"file": ("m.wav", b"RIFF" + b"\0" * 64, "audio/wav")})
+    req = next(f["id"] for f in google.by_kind("req") if f["appProperties"]["rid"] == rid)
+    google.fail("GET", req + r".*alt=media", 0, times=1)
     relay.run()
     assert not google.by_kind("res") and google.by_kind("blob"), "nothing answered, nothing thrown away"
     relay.run()
@@ -959,3 +978,61 @@ def test_a_job_cut_off_by_a_restart_says_what_to_do_by_stage(tmp_path, transcrib
     job = store.get("job-1")
     assert job.state.value == "failed"
     assert job.error.endswith(says)
+
+
+@pytest.mark.parametrize("during", ["download", "read"])
+def test_a_dropped_connection_at_the_token_refresh_is_waited_out(relay, google, no_waiting, small_reads, during):
+    """Found by review: a dropped connection while the hour's access token was
+    refreshed escaped as a raw network error, was answered 500, and the
+    request and its recording were deleted — on the download (the token
+    falls due during a long one) and on reading the request alike."""
+    audio = b"RIFF" + bytes(range(256)) * 64
+    rid = ask(google, "POST", "/jobs", form={"meeting": json.dumps(MEETING)},
+              files={"file": ("m.wav", audio, "audio/wav")})
+    if during == "download":
+        google.break_download = (_blob_id(google, rid), 5000)
+    real = getattr(relay.drive, during)
+
+    async def due_then_drop(*args):
+        relay.drive._expires = 0  # the token falls due...
+        google.drop_token = 1  # ...while the network is down
+        setattr(relay.drive, during, real)
+        return await real(*args)
+
+    setattr(relay.drive, during, due_then_drop)
+    relay.run()
+    assert not [f for f in google.by_kind("res") if f["appProperties"].get("rid") == rid], (
+        "a passing failure before the route ran leaves the request for the next cycle")
+    assert google.by_kind("blob"), "the recording is still in Drive"
+    relay.run()
+    assert answer(google, rid)[0] == 202
+
+
+def test_a_break_after_the_last_byte_is_a_finished_download(relay, google, no_waiting, small_reads):
+    """Every byte had arrived when the connection broke (a recording an exact
+    multiple of a read): resuming asks for a Range past the end, which plain
+    HTTP answers 416. That is "nothing left", not a failed download."""
+    audio = b"RIFF" + bytes(range(256)) * 64 + b"\0" * 1020  # 17 KiB exactly
+    rid = ask(google, "POST", "/jobs", form={"meeting": json.dumps(MEETING)},
+              files={"file": ("m.wav", audio, "audio/wav")})
+    google.break_download = (_blob_id(google, rid), len(audio))
+    google.range_asks.clear()
+    relay.run()
+    assert answer(google, rid)[0] == 202
+    assert f"bytes={len(audio)}-" in google.range_asks, google.range_asks
+
+
+def test_two_files_for_one_request_run_once(relay, google, client):
+    """The laptop makes a request file again when its first POST went
+    unanswered and a lagging listing did not show it had landed. One request
+    id is one run: two made the notes twice."""
+    rid = ask(google, "POST", "/jobs", form={"meeting": json.dumps(MEETING)},
+              files={"file": ("m.wav", b"RIFF" + b"\0" * 64, "audio/wav")})
+    first = next(f for f in google.by_kind("req") if f["appProperties"]["rid"] == rid)
+    google.add(f"req-{rid}.json", first["content"], {"notation": "req", "rid": rid})
+    before = len(client.get("/jobs", headers={"Authorization": TOKEN}).json()["jobs"])
+    relay.run()
+    relay.run()
+    assert answer(google, rid)[0] == 202
+    assert not google.by_kind("req"), "both copies cleared"
+    assert len(client.get("/jobs", headers={"Authorization": TOKEN}).json()["jobs"]) == before + 1, "one job"

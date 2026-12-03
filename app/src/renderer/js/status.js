@@ -3,7 +3,7 @@
 // events pushed from the main process.
 
 const STATE_TEXT = {
-  uploading: 'Uploading the recording to the home server…',
+  uploading: 'Sending the recording…',
   queued: 'Waiting in the queue on the home PC…',
   // A recording sent through Google Drive that the home PC has not collected
   // yet (it may be asleep). The job record carries a fuller relayNote.

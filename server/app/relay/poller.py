@@ -88,14 +88,20 @@ POLL_ACTIVE_SEC = 5
 ACTIVE_FOR_SEC = 15 * 60
 HEARTBEAT_SEC = 60
 SWEEP_SEC = 10 * 60
-# Cycles a request may wait out Google failing (each after the download's own
-# retries) before the laptop is told. About five minutes when idle.
+# A request waits out Google failing (each cycle after the download's own
+# retries) for at least AGAIN_TRIES cycles AND AGAIN_MIN_SEC before the
+# laptop is told. Cycles alone were not a time: a claimed request puts the
+# poller on its 5-second cycle, and six of those gave a Google outage about
+# 25 seconds before the recording was given up.
 AGAIN_TRIES = 6
+AGAIN_MIN_SEC = 5 * 60
 STALE_SEC = 60 * 60
 # The answer to an upload (the job id), kept for a laptop that stays shut.
 JOB_ANSWER_KEEP_SEC = 30 * 24 * 60 * 60
 MAX_CONCURRENT = 4
 PROTOCOL = 1
+# The clock the waiting-out above is measured by (a test moves it).
+_clock = time.monotonic
 # The request ids the laptop makes (drive/relay.js newRid): base-36 time, a
 # dash, twelve hex digits. Anything else did not come from a laptop of ours.
 _RID = re.compile(r"[0-9a-z]{1,16}-[0-9a-f]{12}")
@@ -197,6 +203,9 @@ class Relay:
         # fid -> how many cycles Google has failed this request before its
         # route ran. It is tried again until AGAIN_TRIES, then answered 502.
         self.again: dict[str, int] = {}
+        # The first file seen for each request id: one request, one run.
+        self.by_rid: dict[str, str] = {}
+        self.again_since: dict[str, float] = {}
         # fids this run has tried to claim and not yet started: a claim whose
         # reply Google lost may still have landed, and the next cycle must
         # see it as this run's own, not as one a dead run left behind.
@@ -228,6 +237,21 @@ class Relay:
             props = f.get("appProperties") or {}
             rid = props.get("rid") or ""
             if fid in self.inflight or fid in self.finished:
+                continue
+            first = fid
+            if _RID.fullmatch(rid):
+                first = self.by_rid.setdefault(rid, fid)
+                while len(self.by_rid) > _FINISHED_KEEP:
+                    self.by_rid.pop(next(iter(self.by_rid)))  # the oldest: long answered
+            if first != fid and not props.get("claimed"):
+                # A second file for a request this run already has: the
+                # laptop made it again after its first POST went unanswered
+                # but had landed. Running both made the notes twice.
+                log.warning("Drive relay: dropped a second copy of request %s", rid)
+                try:
+                    await self.drive.delete(fid)
+                except DriveError:
+                    pass
                 continue
             if not _RID.fullmatch(rid):
                 # Not made by a laptop of ours: never run it, and never copy its id into an answer.
@@ -303,7 +327,8 @@ class Relay:
                 # cycle. Answering 502 deleted the request AND the recording,
                 # and one blip on the home network cost the owner the upload.
                 tries = self.again.get(fid, 0) + 1
-                if tries < AGAIN_TRIES:
+                since = self.again_since.setdefault(fid, _clock())
+                if tries < AGAIN_TRIES or _clock() - since < AGAIN_MIN_SEC:
                     self.again[fid] = tries
                     log.warning("Drive relay: %s; request %s waits for the next cycle", exc, rid)
                     return
@@ -317,6 +342,7 @@ class Relay:
                 log.exception("Drive relay: request %s failed", rid)
                 status, body, ctype, relay = 500, {"detail": f"The Drive relay failed: {exc}"}, None, True
         self.again.pop(fid, None)
+        self.again_since.pop(fid, None)
         # Recorded before anything can fail: from here on this request is
         # answered and deleted, however many cycles that takes, and never run
         # again.
