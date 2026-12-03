@@ -12,6 +12,8 @@ each test is a way a small model has been seen to go wrong or plainly could.
 
 import sys
 
+import pytest
+
 from .conftest import CANNED_MAP
 
 AUTH = {"Authorization": "Bearer test-token"}
@@ -1082,3 +1084,266 @@ def test_the_suite_never_touches_the_real_config_home():
     home = Path(os.environ["MEETING_MASTER_HOME"])
     assert "meeting-master-tests-" in str(home)
     assert app_config.ENV_FILE.parent == home
+
+
+# ---- Round 6: rule 6 keeps different decisions apart, and the rest ---------
+
+# Pairs that share most of their words and are two decisions. Each collapsed
+# to one before: the one listed first survived, so with the previous map's
+# decision listed first ("Keep earlier decisions"), the NEW one was lost — in
+# the reversal case the TV kept "Approve overtime" after the room said no.
+_TWO_DECISIONS = (
+    ("Night porter added on weekdays", "Night porter added on weekends"),
+    ("Per-diem nurses cover Christmas Eve", "Per-diem nurses cover Christmas night"),
+    ("Tom covers the Christmas Eve night shift", "Maria covers the Christmas Eve night shift"),
+    ("Approve overtime for the ED", "Do not approve overtime for the ED"),
+)
+
+
+@pytest.mark.parametrize("old,new", _TWO_DECISIONS)
+def test_rule6_two_decisions_one_word_apart_are_two_decisions(old, new):
+    # Across rebuilds, the earlier decision listed first as the prompt asks.
+    prev = _map(_subj("s1", "Holiday coverage", [0], _pt("decided", old, 2)))
+    out = _reconcile(prev, [_subj("s1", "Holiday coverage", [0, 12],
+                                  _pt("decided", old, 2), _pt("decided", new, 13))])
+    assert sorted(p.text for p in _by_id(out)["s1"].points) == sorted([old, new])
+    # And inside one answer, even the first build with no map before it.
+    first = _reconcile(_map(), [_subj("s1", "Holiday coverage", [0],
+                                      _pt("decided", old, 2), _pt("decided", new, 3))])
+    assert len(_by_id(first)["s1"].points) == 2
+
+
+@pytest.mark.parametrize("kind", ["action", "open"])
+def test_rule6_actions_and_open_questions_are_held_to_the_same(kind):
+    out = _reconcile(_map(), [_subj("s1", "Holiday coverage", [0],
+                                    _pt(kind, "Check agency rates for weekdays", 2),
+                                    _pt(kind, "Check agency rates for weekends", 3))])
+    assert len(_by_id(out)["s1"].points) == 2
+
+
+def test_rule6_a_restated_decision_is_still_one_and_keeps_its_detail():
+    prev = _map(_subj("s1", "Overtime", [0], _pt("decided", "Approve overtime for the ED", 2)))
+    reworded = _reconcile(prev, [_subj("s1", "Overtime", [0],
+                                       _pt("decided", "Overtime for the ED approved", 2))])
+    assert len(_by_id(reworded)["s1"].points) == 1
+    detail = _reconcile(prev, [_subj("s1", "Overtime", [0, 12],
+                                     _pt("decided", "Approve overtime for the ED", 2),
+                                     _pt("decided", "Approve overtime for the ED on weekends", 13))])
+    assert [p.text for p in _by_id(detail)["s1"].points] == [
+        "Approve overtime for the ED on weekends"
+    ], "one decision, with the detail the restatement added"
+
+
+def test_rule6_an_answered_question_still_gives_way_to_its_decision():
+    prev = _map(_subj("s1", "Weekend cover", [0], _pt("open", "Who covers weekends?", 2)))
+    out = _reconcile(prev, [_subj("s1", "Weekend cover", [0, 12],
+                                  _pt("decided", "Tom covers weekends", 13))])
+    assert [(p.kind, p.text) for p in _by_id(out)["s1"].points] == [
+        ("decided", "Tom covers weekends")
+    ]
+
+
+def test_rule6_plain_points_merge_at_three_fifths_of_their_words():
+    """The threshold for plain points, pinned from both sides: 3 shared of 5
+    is one point; 4 shared of 7 is two."""
+    same = _reconcile(_map(), [_subj("s1", "Porters", [0],
+                                     _pt("point", "porters cover east wing", 1),
+                                     _pt("point", "porters cover west wing", 2))])
+    assert len(_by_id(same)["s1"].points) == 1  # {porter, cover, wing} of 5
+    apart = _reconcile(_map(), [_subj("s1", "Porters", [0],
+                                      _pt("point", "porters cover east wing beds daily", 1),
+                                      _pt("point", "porters cover west wing beds nightly", 2))])
+    assert len(_by_id(apart)["s1"].points) == 2  # 4 of 8: below 0.6
+    # The subset rule: everything the shorter one says, in the longer.
+    subset = _reconcile(_map(), [_subj("s1", "Porters", [0],
+                                       _pt("point", "porters cover two floors", 1),
+                                       _pt("point", "porters cover two floors after midnight on weekdays", 2))])
+    assert len(_by_id(subset)["s1"].points) == 1
+
+
+def test_rule5_a_subject_keeps_the_newest_three_of_its_decisions():
+    prev = _map(_subj("s1", "Holiday coverage", [0],
+                      _pt("decided", "Tom takes Dec 24", 2),
+                      _pt("decided", "Maria takes Dec 25", 5),
+                      _pt("decided", "Dev takes Dec 26", 8)), up_to=10)
+    out = _reconcile(prev, [_subj("s1", "Holiday coverage", [0, 12],
+                                  _pt("decided", "Priya takes Dec 31", 13))])
+    assert [p.at for p in _by_id(out)["s1"].points] == [5, 8, 13], "the oldest goes"
+
+
+def test_rule8_the_chapter_cap_is_24_and_the_oldest_chapters_go():
+    from app.pipeline import livemap
+
+    assert (livemap.MAX_CHAPTERS, livemap.MAX_SUBJECTS) == (24, 16)
+    out = _reconcile(_map(), [
+        _subj("s1", "Holiday coverage", range(0, 60, 2)),
+        _subj("s2", "Vacation requests", range(1, 60, 2)),
+    ], up_to=60)
+    chs = livemap.chapters(out.subjects)
+    assert chs == [(m, "s1" if m % 2 == 0 else "s2") for m in range(36, 60)]
+
+
+def test_rule3_a_subject_renamed_under_a_new_id_is_not_shown_twice():
+    prev = _map(_subj("s1", "Holiday coverage", [0], _pt("decided", "Per-diem covers Dec 24", 2)),
+                _subj("s2", "Parking", [5]))
+    out = _reconcile(prev, [
+        _subj("s3", "Christmas staffing plan", [0, 12],
+              _pt("decided", "Per-diem covers Dec 24", 2)),
+        _subj("s2", "Parking", [5]),
+    ])
+    ids = _by_id(out)
+    assert set(ids) == {"s1", "s2"}
+    assert ids["s1"].title == "Christmas staffing plan"
+    assert ids["s1"].visits == [0, 12]
+    assert [p.text for p in ids["s1"].points] == ["Per-diem covers Dec 24"]
+
+
+def test_rule3_a_shared_visit_or_a_shared_point_alone_is_not_a_rename():
+    prev = _map(_subj("s1", "Holiday coverage", [0], _pt("decided", "Per-diem covers Dec 24", 2)))
+    # Same minute, nothing in common: a second subject that started then.
+    visit = _reconcile(prev, [_subj("s3", "Parking garage", [0], _pt("point", "Level 2 closes", 1))])
+    assert {s.title for s in visit.subjects} == {"Holiday coverage", "Parking garage"}
+    # Same point, never the same minute: not enough either.
+    point = _reconcile(prev, [_subj("s3", "Budget review", [14],
+                                    _pt("decided", "Per-diem covers Dec 24", 15))], up_to=20)
+    assert {s.title for s in point.subjects} == {"Holiday coverage", "Budget review"}
+
+
+def test_rule1_a_subject_listed_on_its_own_is_not_merged_away():
+    prev = _map(_subj("s1", "Holiday coverage", [0], _pt("decided", "Tom takes Dec 24", 2)),
+                _subj("s2", "Vacation requests", [5], _pt("decided", "Requests close Nov 30", 6)))
+    out = _reconcile(prev, [
+        {**_subj("s1", "Holiday coverage", [0]), "merged": ["s2"]},
+        _subj("s2", "Vacation requests", [5]),
+    ])
+    ids = _by_id(out)
+    assert set(ids) == {"s1", "s2"}
+    assert [p.text for p in ids["s1"].points] == ["Tom takes Dec 24"]
+
+
+def test_a_subject_listed_twice_is_one_subject_with_both_halves():
+    out = _reconcile(_map(), [
+        _subj("s1", "Holiday coverage", [0], _pt("decided", "Tom takes Dec 24", 2)),
+        _subj("s1", "Holiday coverage plan", [0], _pt("action", "post the rota", 3, who="Dev")),
+    ])
+    assert len(out.subjects) == 1
+    assert sorted(p.kind for p in out.subjects[0].points) == ["action", "decided"]
+
+
+def test_sanitize_reads_the_newest_end_of_an_overlong_map():
+    from app.models import TimelineMap
+    from app.pipeline import livemap
+
+    m = TimelineMap.model_validate({
+        "subjects": [{"id": f"s{i}", "title": f"Subject {i} title", "visits": [i], "points": []}
+                     for i in range(1, 101)],
+        "upTo": 120,
+    })
+    ids = {s.id for s in livemap.sanitize_map(m, 24 * 60).subjects}
+    assert "s100" in ids and "s1" not in ids
+
+
+# ---- The answer's own budget -------------------------------------------------
+
+def test_the_default_answer_budget_holds_a_map_at_every_cap():
+    """A rebuild answer cut off mid-object parses to nothing, and the next
+    rebuild, carrying the same map, is cut off in the same place. 1600 tokens
+    held about seven full subjects."""
+    import json
+
+    from app.config import Settings
+    from app.pipeline import livemap
+
+    answer = livemap.full_map_answer()
+    parsed = json.loads(answer)
+    # It really is at the caps: every subject and point survives reconcile.
+    out = livemap.reconcile_map(_map(), parsed, 300)
+    assert len(out.subjects) == livemap.MAX_SUBJECTS
+    assert all(len(s.points) == livemap.MAX_POINTS_PER_SUBJECT for s in out.subjects)
+    assert len(livemap.chapters(out.subjects)) == livemap.MAX_CHAPTERS
+    assert Settings.model_fields["LIVE_MAP_REBUILD_NUM_PREDICT"].default >= livemap.full_map_answer_tokens()
+
+
+def test_the_rebuild_asks_for_a_compact_answer():
+    from app.pipeline import livemap
+
+    assert "one subject per line" in livemap.MAP_SYSTEM_PROMPT
+    assert "only when they have something in them" in livemap.MAP_SYSTEM_PROMPT
+    # An answer that leaves the empty keys out is read as a whole one.
+    out = livemap.reconcile_map(_map(), {"subjects": [
+        {"id": "s1", "title": "Holiday coverage", "visits": [0],
+         "points": [{"kind": "decided", "text": "Tom takes Dec 24", "short": "Tom: Dec 24", "at": 2}]},
+    ]}, 10)
+    assert out.subjects[0].points[0].who == "" and out.subjects[0].points[0].link == ""
+
+
+def test_an_answer_cut_off_at_its_limit_says_so():
+    """Ollama's /api/chat reports done_reason "length" when num_predict ran
+    out (its API documentation). "Not parseable" sent the operator to the
+    model when the fix is the stage's max output tokens."""
+    import asyncio
+
+    import httpx
+
+    from app.config import get_settings
+    from app.pipeline import _ollama
+
+    def handler(request):
+        if request.url.path == "/api/show":
+            return httpx.Response(200, json={"capabilities": ["completion"]})
+        return httpx.Response(200, json={
+            "message": {"role": "assistant", "content": '{"subjects": [{"id": "s1", "ti'},
+            "done": True, "done_reason": "length",
+        })
+
+    async def go():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as c:
+            return await _ollama.chat_json(c, get_settings(), "sys", "user",
+                                           num_predict=4096, temperature=0.1)
+
+    with pytest.raises(ValueError, match="cut off at its 4096-token output limit"):
+        asyncio.run(go())
+
+
+def test_the_context_check_counts_the_maps_answer_only_while_the_map_is_on(client):
+    from fastapi.testclient import TestClient
+
+    local = TestClient(client.app, base_url="http://127.0.0.1:8080", client=("127.0.0.1", 40777))
+    before = local.get("/setup/state").json()
+    base = {"recipients": before.get("recipients") or [],
+            "emailTemplate": before.get("emailTemplate") or "",
+            "numCtx": 4096, "summaryNumPredict": 1400,
+            "extractNumPredict": 1500, "liveExtractNumPredict": 600,
+            # Sent, not assumed: an earlier test leaves a smaller one saved.
+            "liveMapRebuildNumPredict": 4096}
+    on = local.post("/setup/save", json={**base, "liveMap": True})
+    assert on.status_code == 422
+    assert "meeting map" in on.json()["detail"]
+    assert "turn the meeting map off" in on.json()["detail"]
+    off = local.post("/setup/save", json={**base, "liveMap": False})
+    assert off.status_code == 200, off.text
+    # Back as it was for the tests after this one.
+    local.post("/setup/save", json={**base, "numCtx": 32768, "liveMap": True})
+
+
+# ---- The Now ask -------------------------------------------------------------
+
+def test_the_now_ask_is_bounded_whatever_the_laptop_sends(client, monkeypatch):
+    from app.pipeline import _ollama
+
+    seen = {}
+
+    async def fake_chat_json(client_, settings, system, user, **kw):
+        seen["user"] = user
+        return {"subject": "", "title": "", "gist": ""}
+
+    monkeypatch.setattr(_ollama, "chat_json", fake_chat_json)
+    window = "[00] " + "x" * 20000 + " [09] the end"
+    r = client.post("/live/now", json=_now_payload(
+        transcriptWindow=window, attendees=["N" * 200 + str(i) for i in range(50)],
+    ), headers=AUTH)
+    assert r.status_code == 200, r.text
+    assert seen["user"].endswith("the end"), "the newest speech is what it reads"
+    from app.routes import live as live_route
+    assert len(seen["user"]) < live_route._MAX_NOW_WINDOW_CHARS + 1500
+    assert "more" in seen["user"], "names past the attendee budget are counted, not listed"

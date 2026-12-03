@@ -299,7 +299,7 @@ Three answers the laptop must tell apart, hence three status codes — a single
 | --- | --- | --- |
 | `503` | Switched off on the dashboard | Says so in the rail and stops asking |
 | `409` | A pipeline job holds the GPU | Says the home server is busy, retries sooner than its interval (45 s for questions, 30 s for the map and its Now line), and does **not** count a failure. A busy Now ask on its own is silent; the map's status line says so when a rebuild is turned away. |
-| `502` | The AI genuinely failed | Reports it. Questions: three in a row drop to a 2-minute backoff. The map: retried in two minutes, three times, then at its usual interval (below). |
+| `502` | The AI genuinely failed | Reports it. Questions: three in a row drop to a 2-minute backoff. The map: retried in two minutes, twice, then at its usual interval (below). |
 
 This path used to return `insights` as well — candidate **Key Insights** the
 operator kept into the summary. Retired in v0.22.0: the same tick budget now
@@ -408,7 +408,10 @@ every answer against the previous map before it leaves, deterministically:
    `s1` every time, and without this rule a new subject overwrites an old one
    and the map stops growing while looking as if it works.
 3. A subject whose title matches another's word for word is that subject,
-   whatever id the model gave it.
+   whatever id the model gave it. So is a newly-titled subject that shares a
+   visit **and** a point with a previous subject the answer otherwise left
+   out: the model renamed it and handed it a new id too, and without this the
+   TV showed its decisions twice.
 4. Visits never un-happen, and a new visit earlier than the previous rebuild's
    mark (less a little overlap) is dropped: the model had no new speech from
    then.
@@ -418,10 +421,16 @@ every answer against the previous map before it leaves, deterministically:
    and the oldest goes. An open question or a plain point may go, answered or
    superseded.
 6. Reworded duplicates collapse to one, the more important kind winning — but
-   never two whose numbers differ ("Dec 24" and "Dec 26" are two decisions), nor
-   two people's decisions or actions — and a
-   subject keeps at most three points: decisions, then actions, then open
-   questions, then plain points, the newest of each kind first.
+   never two whose numbers differ ("Dec 24" and "Dec 26" are two decisions),
+   nor one that says "not" and one that does not, nor two owners' decisions
+   or actions. Decisions, actions and open questions are held to more than
+   "mostly the same words": two that each have a significant word the other
+   lacks are two ("on weekdays" / "on weekends", "Tom covers" / "Maria
+   covers"), and they are one only when one says everything the other does
+   (allowing "approve" / "approved"), the later one kept. Plain
+   points merge at 60 % of their words in common. A subject keeps at most
+   three points: decisions, then actions, then open questions, then plain
+   points, the newest of each kind first.
 7. A link must name another subject on the map.
 8. Adjacent visits to the same subject are one chapter, and chapters are
    capped at 24 and subjects at 16. The cap drops the subject whose latest
@@ -441,7 +450,18 @@ title always goes in, though, and titles in another script cost three times as
 much, so `run_map` measures the finished prompt too: at a small `NUM_CTX`
 whatever is still over comes out of the oldest speech of that rebuild (logged),
 never the instructions or the map. The attendee line is capped and counts the
-names it leaves out.
+names it leaves out, in the Now ask as well.
+
+**The answer fits its budget too.** A rebuild answer cut off mid-object parses
+to nothing, and the next rebuild, carrying the same map, is cut off in the same
+place: the map would freeze for the rest of the meeting. So
+`LIVE_MAP_REBUILD_NUM_PREDICT` (4096) is sized for a map at every cap, 16
+subjects of three points with every field as long as the prompt allows
+(`livemap.full_map_answer`, which the suite checks against the default), and
+the prompt asks for one subject per line with empty keys left out. A cut-off
+answer is logged as cut off, with the setting to raise. The dashboard's
+context-window check counts this reserve only while the map is on, so a small
+GPU can turn the map off rather than shrink its answer.
 
 **The Now line is asked for only while it is shown.** The map window tells the
 main process whether it wants the line (`map:nowWanted`: open and toggled on);
@@ -450,8 +470,10 @@ Turned back on mid-meeting, the next line comes five seconds later. A Now line
 older than six minutes, or one left when live transcription stopped, reads
 *Last heard*; after the meeting, *Last discussed*. When the room has gone back
 to a subject the map has not caught up with yet, it reads *Now · back to …*,
-so the line and the highlighted chapter never name two subjects with no
-reason.
+and on a subject the map does not have at all, *Now · new: …*, so the line and
+the highlighted chapter never name two subjects with no reason. Both only when
+the line is newer than what it is compared with (the latest chapter's start,
+the map's minute): a line older than the rebuild is not news.
 
 **Bounded by subject count, not meeting length.** The previous map has its own
 budget, separate from the transcript window. Both grow, for unrelated reasons,
@@ -477,9 +499,29 @@ says so — the header reads *Map stopped* (the meeting goes on), not a minute
 count over a map that is no longer moving; with no map yet, the body says the
 map cannot be built. Those messages are plain words for the room: the raw
 error goes to the console. The transcriber's self-stop hook does this at once, and each
-tick checks again in case it did not. A failure on the TV is named by kind
-(home server error, not reachable, too slow, Google Drive relay), with the full
-error in the log. `mapLoop.test.js` runs these on a mock clock.
+tick checks again in case it did not. A failure on the TV is named by kind,
+with a next step where there is one (the connection code not accepted, the AI
+on the home server failed, not reachable, too slow, not set up in Settings,
+Google Drive relay), with the full error in the log. A retry keeps the busy or
+failed line up until it works: the line is not blanked for the ask, so it
+neither flickers nor stops saying the map is stale while a slow retry runs.
+A meeting that ends with no map says why (the last failure, the server busy,
+or too little said), never "turn on Live transcript" when it was on.
+`mapLoop.test.js` runs these on a mock clock.
+
+**The map holds still between rebuilds** (the board's promise). The fit
+measures the room between the header and the Now line, and that room changes
+every couple of minutes. So the renderer keeps a fit until the map, the
+window, the Text size, the contrast or the faces change, and redoes it only
+when what it shows would no longer fit (a status line appearing, say, takes
+room once; its going gives nothing back until the next rebuild). A fit made
+afresh sets aside room for the tallest Now line the meeting has had, so a Now
+line moves the map only the first time one that tall arrives. Reserving room
+for the tallest possible Now line from the start would never move, but costs
+decisions in every meeting. The header never promises a rebuild time already
+past: while one is in flight it says *updating now*. The *Meeting map* button
+shows whether or not a recording is running, so the window can be put on the
+TV before the meeting and read after it.
 
 **Not built yet.** The board the owner chose (AHMC repository,
 `studio/notation-meeting-map.html`) has the home server transcribe the meeting
@@ -508,7 +550,9 @@ last: older points are written in their short form (only where the short
 form is shorter); plain points are left out, oldest first; then actions — but
 a chapter at the top that shows only its title folds away before any of them
 goes, because a grey title line is worth less than who is doing what; then the
-current chapter's plain points, all but one; then decisions and open
+current chapter's plain points, all but one (the board said the part being
+discussed now is never cut; giving up its plain points for older decisions is
+a change from that, for the owner to confirm); then decisions and open
 questions, which rank together, oldest first, each chapter folding once it is
 bare. (Ranked below decisions, an open question reached the TV in one
 90-minute meeting in six of a twelve-meeting simulation; level with them, in

@@ -62,6 +62,18 @@ _ID_CHARS = 12
 MAP_TIMEOUT_FLOOR_SEC = 180
 # The Now line is one short object.
 NOW_NUM_PREDICT = 160
+# The longest plausible answer to a rebuild: a map at every cap, written as
+# the schema hint asks (one subject per line, no empty keys), with each field
+# as long as the prompt allows rather than as long as the server would keep.
+# config.LIVE_MAP_REBUILD_NUM_PREDICT defaults to cover it (the test suite
+# checks), because an answer cut off mid-object parses to nothing, and the
+# next rebuild, carrying the same map, is cut off in the same place: the map
+# would freeze for the rest of the meeting. The prompt's limits are "under 12
+# words" (about 75 characters), "4 words or fewer" (about 30) and a 2-to-5
+# word title (about 40).
+ANSWER_TEXT_CHARS = 75
+ANSWER_SHORT_CHARS = 30
+ANSWER_TITLE_CHARS = 40
 # Minutes of slack before the previous rebuild's mark: the laptop's excerpt
 # overlaps the last one slightly, so a subject that started just before the
 # mark is genuinely new.
@@ -100,16 +112,14 @@ _STOP = frozenset(
 # ---- Prompts -----------------------------------------------------------------
 
 _MAP_SCHEMA_HINT = (
-    "Respond with ONLY a JSON object of this exact shape:\n"
-    "{\n"
-    '  "subjects": [\n'
-    '    {"id": "s1", "title": "short subject", "visits": [0, 38], "merged": [],\n'
-    '     "points": [\n'
-    '       {"kind": "decided|action|open|point", "text": "the point",\n'
-    '        "short": "four words", "who": "", "link": "", "at": 41}\n'
-    "     ]}\n"
-    "  ]\n"
-    "}"
+    "Respond with ONLY a JSON object of this shape, one subject per line:\n"
+    '{"subjects": [\n'
+    '{"id": "s1", "title": "short subject", "visits": [0, 38], "points": ['
+    '{"kind": "decided|action|open|point", "text": "the point", '
+    '"short": "four words", "at": 41}]}\n'
+    "]}\n"
+    'Add "who", "link" and "merged" to an object only when they have '
+    "something in them."
 )
 
 MAP_SYSTEM_PROMPT = (
@@ -256,6 +266,39 @@ def _attendee_line(attendees: list[str]) -> str:
     return ", ".join(kept) + (f", and {rest} more" if rest else "")
 
 
+def full_map_answer() -> str:
+    """A rebuild's answer with the map at every cap: MAX_SUBJECTS subjects
+    holding MAX_CHAPTERS visits between them, each with three decisions that
+    have an owner and a link, every field as long as the prompt allows. What
+    LIVE_MAP_REBUILD_NUM_PREDICT has to hold (see ANSWER_TEXT_CHARS)."""
+    lines = []
+    extra = MAX_CHAPTERS - MAX_SUBJECTS
+    for i in range(MAX_SUBJECTS):
+        visits = [100 + i, 200 + i] if i < extra else [100 + i]
+        points = [
+            {
+                "kind": "decided",
+                # Distinct, or rules 3 and 6 would fold them into one.
+                "text": (f"p{i:02d}{k} " + "x" * ANSWER_TEXT_CHARS)[:ANSWER_TEXT_CHARS],
+                "short": "y" * ANSWER_SHORT_CHARS,
+                "who": "w" * 12,
+                "link": f"s{MAX_SUBJECTS - i if MAX_SUBJECTS - i != i + 1 else 1}",
+                "at": 100 + i,
+            }
+            for k in range(MAX_POINTS_PER_SUBJECT)
+        ]
+        lines.append(json.dumps({
+            "id": f"s{i + 1}", "title": (f"t{i:02d} " + "t" * ANSWER_TITLE_CHARS)[:ANSWER_TITLE_CHARS],
+            "visits": visits, "points": points,
+        }))
+    return '{"subjects": [\n' + ",\n".join(lines) + "\n]}"
+
+
+def full_map_answer_tokens() -> int:
+    """full_map_answer() as the budget counts it."""
+    return _ollama.estimate_tokens(full_map_answer())
+
+
 def map_timeout_sec(settings: Settings) -> int:
     """Server-side budget for one rebuild. The laptop adds its margin to this."""
     return max(MAP_TIMEOUT_FLOOR_SEC, int(settings.LIVE_TIMEOUT_SEC))
@@ -328,15 +371,72 @@ def _numbers(words: set[str]) -> set[str]:
     return {w for w in words if any(ch.isdigit() for ch in w)}
 
 
-def _same_point(a: str, b: str) -> bool:
-    """Are two points the same point, reworded? Never when their numbers
-    differ: "covers Dec 24" and "covers Dec 26" are two decisions, however
-    many other words they share."""
+# "not", "no" and friends are stop words for every other purpose, but they
+# are the whole difference between "Approve overtime" and "Do not approve
+# overtime".
+_NEGATION_RE = re.compile(
+    r"\b(?:not|no|never|without|cannot|nor|none|neither)\b|n['\u2019]t\b", re.IGNORECASE
+)
+# Points whose wording carries the record: one different word in them is a
+# different decision, action or question, not the same one reworded.
+_EXACTING = frozenset({"decided", "action", "open"})
+# Matched as one word by _same_stem: the most letters a word may add to the
+# other ("approve"/"approved", "staff"/"staffing"), and the fewest it must
+# share. "weekday"/"weekend" share four, "transfer"/"transport" five of eight.
+_STEM_SLACK = 3
+_STEM_MIN = 5
+
+
+def _same_stem(a: str, b: str) -> bool:
+    if a == b:
+        return True
+    shorter = min(len(a), len(b))
+    common = 0
+    for x, y in zip(a, b):
+        if x != y:
+            break
+        common += 1
+    return common >= max(_STEM_MIN, shorter - (_STEM_SLACK - 1))
+
+
+def _unmatched(words: set[str], others: set[str]) -> set[str]:
+    return {w for w in words if not any(_same_stem(w, o) for o in others)}
+
+
+def _negated(text: str) -> bool:
+    return bool(_NEGATION_RE.search(text))
+
+
+def _same_point(a: str, b: str, *, exacting: bool = False) -> bool:
+    """Are two points the same point, reworded?
+
+    Never when their numbers differ ("covers Dec 24" and "covers Dec 26"), and
+    never when one says "not" and the other does not ("Approve overtime" and
+    "Do not approve overtime"): those are two decisions, however many other
+    words they share.
+
+    ``exacting`` is for decisions, actions and open questions. One different
+    significant word makes them two: "on weekdays" and "on weekends", "Tom
+    covers" and "Maria covers". They are the same point only when one says
+    everything the other does (allowing "approve"/"approved"), so a restated
+    decision with a detail added still folds into one (the later is kept: see
+    _dedupe_points). Plain points are looser
+    — mostly the same words is the same fact — because a duplicated fact costs
+    room on the TV and loses nothing.
+    """
     wa, wb = _words(a), _words(b)
     if not wa or not wb:
         return a.casefold().strip() == b.casefold().strip()
     if _numbers(wa) != _numbers(wb):
         return False
+    if _negated(a) != _negated(b):
+        return False
+    if exacting:
+        only_a, only_b = _unmatched(wa, wb), _unmatched(wb, wa)
+        if only_a and only_b:
+            return False
+        small = wa if only_a == set() else wb
+        return len(small) >= 2
     shared = wa & wb
     if len(shared) / len(wa | wb) >= 0.6:
         return True
@@ -479,15 +579,21 @@ def reconcile_map(
        than half of the shorter one's words, and no shared visit) is a NEW
        subject and gets a fresh id. Small models reach for ``s1`` every time.
     3. A subject whose title matches another's word for word is that subject,
-       whatever id the model gave it.
+       whatever id the model gave it. So is a newly-titled one that shares a
+       visit and a point with a previous subject the answer otherwise left
+       out: the model renamed it and gave it a new id as well.
     4. Visits never un-happen, and new ones cannot be in the past: a new visit
        earlier than the previous rebuild's mark (less a little overlap) is
        dropped, because the model had no new speech from then.
     5. Decisions and actions are sticky: one the model dropped comes back. An
        open question or a plain point may go — answered or superseded.
     6. Reworded duplicates collapse to one, the more important kind winning
-       (never two whose numbers differ, nor two owners' decisions or actions),
-       and a subject keeps at most three points, most important first.
+       — never two whose numbers differ, nor one with "not" and one without,
+       nor two owners' decisions or actions. Two decisions, actions or open
+       questions that each have a word the other lacks are two ("weekdays" /
+       "weekends", "Tom covers" / "Maria covers"); one that only adds detail
+       to the other is the same, and keeps the detail. A subject keeps at most
+       three points, most important first, then newest.
     7. A link must name another subject on the map.
     8. Adjacent visits to the same subject are one chapter, and the chapter and
        subject counts are capped so the second hour cannot outgrow the TV.
@@ -514,6 +620,15 @@ def reconcile_map(
     alias: dict[str, str] = {}
     merges: list[tuple[str, str]] = []
     renumbered: list[str] = []
+    # Previous subjects the answer does not name at all — by id, by exact
+    # title or in a "merged" list. Rule 1 would bring them back as they were;
+    # one of them may instead be the subject the model renamed under a new id.
+    named = {p["id"] for p in proposals} | {m for p in proposals for m in p["merged"]}
+    named |= {
+        sid for p in proposals for sid, old in prev.items()
+        if _words(p["title"]) and _words(old.title) == _words(p["title"])
+    }
+    left_out = [sid for sid in prev if sid not in named]
 
     for p in proposals:
         pid, title = p["id"], p["title"]
@@ -534,6 +649,8 @@ def reconcile_map(
             sid = pid  # the same subject, perhaps better named
         elif pid in result and title and _same_title(result[pid]["title"], title):
             sid = pid  # listed twice; the two halves are combined below
+        elif (renamed := _renamed_from(p, prev, left_out, result)) is not None:
+            sid = renamed  # rule 3, second half
         else:
             if not title:
                 continue  # a new subject with no title cannot be drawn
@@ -638,6 +755,29 @@ def _by_exact_title(title: str, prev: dict, result: dict):
     return None
 
 
+def _renamed_from(p: dict, prev: dict, left_out: list[str], result: dict):
+    """The previous subject a newly-titled proposal is, renamed: one the
+    answer otherwise left out, that it shares a visit AND a point with.
+
+    A small model asked to "improve a title" sometimes hands the subject a new
+    id as well ("Holiday coverage" s1 coming back as "Christmas staffing plan"
+    s3, same minute, same decision). Without this, rule 1 restores s1 beside
+    s3 and the TV shows the decision twice. Either alone is weak — two
+    subjects can start in the same minute, and two can share a figure — so it
+    takes both."""
+    visits = set(p["visits"])
+    for sid in left_out:
+        old = prev[sid]
+        if sid in result or not visits & set(old.visits):
+            continue
+        for pt in p["points"]:
+            for op in old.points:
+                exacting = pt.kind in _EXACTING or op.kind in _EXACTING
+                if _same_point(pt.text, op.text, exacting=exacting):
+                    return sid
+    return None
+
+
 def _resolve_link(raw: str, own: str, alias: dict, final_ids: set, by_title: dict) -> str:
     if not raw:
         return ""
@@ -660,8 +800,14 @@ def _dedupe_points(points: list[MapPoint]) -> list[MapPoint]:
                 and pt.who.casefold() != k.who.casefold()
             ):
                 continue  # Dev's action and Maria's action are two actions
-            if _same_point(pt.text, k.text):
-                if _PRIORITY[pt.kind] < _PRIORITY[k.kind]:
+            exacting = pt.kind in _EXACTING or k.kind in _EXACTING
+            if _same_point(pt.text, k.text, exacting=exacting):
+                # The weightier kind wins (an answered question becomes its
+                # decision); between equals, the later one, so a decision
+                # restated with a detail added keeps the detail.
+                if _PRIORITY[pt.kind] < _PRIORITY[k.kind] or (
+                    pt.kind == k.kind and pt.at > k.at
+                ):
                     kept[i] = pt
                 break
         else:
@@ -902,7 +1048,9 @@ async def run_now(
     settings: Settings,
 ) -> NowLine:
     """What the meeting is discussing right now, in one line."""
-    attendee_line = ", ".join(attendees) if attendees else "(not listed)"
+    # The same bounded line as the rebuild's: the route caps how many names,
+    # not how long they are.
+    attendee_line = _attendee_line(attendees)
     listed = "\n".join(f'{s["id"]}: {s["title"]}' for s in subjects) or "(none yet)"
     user_prompt = (
         f"Attendees: {attendee_line}\n\n"

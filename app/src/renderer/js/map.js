@@ -20,9 +20,10 @@
 // Then it FITS the column to the screen, because a TV cannot scroll (drawMap
 // has the order and the reasons): older points are written shorter; then
 // what matters least is left out, and the oldest chapters fold into one line
-// as soon as they show nothing but a title; decisions and open questions go
-// last. Only a current chapter taller than the screen loses points of its
-// own, and it keeps one. Then what fits is given back, most important first
+// as soon as they show nothing but a title; the current chapter's plain
+// points go before older decisions (it always keeps one point), and
+// decisions and open questions go last. Then what fits is given back, most
+// important first
 // — and while a decision or open question is still out, nothing lesser comes
 // back, even if it would fit: an action shown where its decision is not says
 // nothing was decided there. What stays out is counted on a line of its own.
@@ -313,7 +314,7 @@ function fullLegendHTML() {
  * actions, then bare chapters, then points, then links, then the full
  * wording. Whatever is still left out is counted on a line of its own.
  */
-function drawMap(map) {
+function drawMap(map, held = null) {
   const { chapters, byId } = chaptersOf(map);
   const cur = chapters.length - 1;
   const unitPts = chapters.map((v) => (v.earlier ? [] : pointsOf(v.s)));
@@ -325,6 +326,19 @@ function drawMap(map) {
   const loose = new Set(); // in tight mode, lines given back their full length
   let folded = 0;
   let tight = false;
+  // A fit is kept between rebuilds (render): points are named by place, which
+  // the same map always gives the same.
+  const keyOf = (p) => `${home.get(p)}:${unitPts[home.get(p)].indexOf(p)}`;
+  const byKey = new Map();
+  unitPts.forEach((pts, i) => pts.forEach((p, j) => byKey.set(`${i}:${j}`, p)));
+  const plan = () => ({
+    hidden: [...hidden].map(keyOf),
+    shortened: [...shortened].map(keyOf),
+    unlinked: [...unlinked].map(keyOf),
+    loose: [...loose].map((x) => (typeof x === 'string' ? x : `p${keyOf(x)}`)),
+    folded,
+    tight,
+  });
   const ptsFor = (i) => unitPts[i].filter((p) => !hidden.has(p));
   const unshown = () => {
     const n = { d: 0, q: 0, a: 0 };
@@ -350,7 +364,19 @@ function drawMap(map) {
       els.inner.innerHTML = timelineHTML({ ...view, compactFold: level });
     }
   };
-  const fits = () => els.inner.offsetHeight <= els.body.clientHeight;
+  const fits = () => els.inner.offsetHeight <= room();
+  if (held) {
+    // The fit already made for this map, drawn again as it was.
+    const put = (set, keys) => keys.forEach((k) => byKey.has(k) && set.add(byKey.get(k)));
+    put(hidden, held.hidden);
+    put(shortened, held.shortened);
+    put(unlinked, held.unlinked);
+    held.loose.forEach((x) => (x.startsWith('p') ? byKey.has(x.slice(1)) && loose.add(byKey.get(x.slice(1))) : loose.add(x)));
+    folded = held.folded;
+    tight = held.tight;
+    draw();
+    return plan();
+  }
   /** Make a change; keep it if the column still fits, else undo it. */
   const attempt = (change, undo) => {
     change();
@@ -365,7 +391,7 @@ function drawMap(map) {
     [...hidden].filter((p) => KEEP[p.k] === tier && visible(p)).sort((a, b) => b.m - a.m);
 
   draw();
-  if (fits()) return;
+  if (fits()) return plan();
 
   // The older chapters' points, least important and oldest first.
   const older = [];
@@ -383,8 +409,9 @@ function drawMap(map) {
       draw();
     }
   }
-  // 2 and 3. Points, then actions and open questions; a bare chapter at the
-  // top folds before the next of these goes.
+  // 2 and 3. Older plain points, then older actions; a bare chapter at the
+  // top folds before the next of these goes. (Open questions rank with
+  // decisions, step 4.)
   const foldBare = () => {
     while (!fits() && folded < cur && ptsFor(folded).length === 0) {
       folded += 1;
@@ -570,6 +597,7 @@ function drawMap(map) {
     if (missed) break;
   }
   loosen();
+  return plan();
 }
 
 // ---- Render ------------------------------------------------------------------
@@ -595,7 +623,11 @@ function renderHeader() {
   // what is current, and this line gives way to the map.
   const nowShown = showNow && now && now.gist;
   if (hasMap() && !nowShown) {
-    const next = live && nextRebuildAt ? ` · next about ${clockAt(nextRebuildAt)}` : '';
+    // A time already past (a rebuild in flight, slow through Google Drive)
+    // reads as a promise broken; it says what is happening instead.
+    let next = '';
+    if (live && nextRebuildAt > Date.now()) next = ` · next about ${clockAt(nextRebuildAt)}`;
+    else if (live && (current.status || {}).state === 'asking') next = ' · updating now';
     els.rebuilt.textContent = `Map up to ${clock(map.upTo || 0)}${next}`;
   } else {
     els.rebuilt.textContent = '';
@@ -621,7 +653,7 @@ function renderStatus() {
 
 function emptyMessage() {
   const status = current.status || {};
-  if (['off', 'error', 'lost', 'waiting'].includes(status.state) && status.message) return status.message;
+  if (['off', 'error', 'lost', 'waiting', 'stopped'].includes(status.state) && status.message) return status.message;
   if (current.live) {
     if (status.state === 'asking') return 'Building the map…';
     if (promised.startedAt !== current.startedAt) promised = { startedAt: current.startedAt, at: 0 };
@@ -663,10 +695,25 @@ function renderNow() {
   // The map highlights its newest chapter. When the talk has gone back to an
   // earlier subject the map has not caught up with yet, say so: otherwise
   // the line and the highlight name two different subjects with no reason.
+  // Only when the line is NEWER than what it is compared with: a line from
+  // minute 81 under a map whose last chapter starts at 82 is not the room
+  // going back, just a line older than the rebuild (the Now ask can be
+  // skipped while a rebuild holds the GPU).
   const { chapters } = chaptersOf(current.map);
   const last = chapters[chapters.length - 1];
-  const back = now.subject && last && last.s.id !== now.subject && chapters.some((c) => c.s.id === now.subject);
-  const title = now.title ? (back ? `back to ${now.title}` : now.title) : '';
+  const back = now.subject && last && at >= last.m && last.s.id !== now.subject &&
+    chapters.some((c) => c.s.id === now.subject);
+  // A subject the map has not caught up with yet (the server names no map
+  // subject for it): say it is new, or the line and the highlighted chapter
+  // name two different subjects for up to ten minutes with no reason. Not
+  // when the map was built after the line: it has caught up, perhaps under
+  // another title.
+  const fresh = !now.subject && chapters.length > 0 && !stale &&
+    at >= (Number(current.map.upTo) || 0) &&
+    !chapters.some((c) => c.s.title.toLowerCase() === String(now.title || '').toLowerCase());
+  let title = now.title || '';
+  if (title && back) title = `back to ${title}`;
+  else if (title && fresh) title = `new: ${title}`;
   els.nowTitle.textContent = title ? `${label} · ${title}` : label;
   els.nowAt.textContent = `as of ${clock(at)}`;
   els.nowGist.textContent = now.gist;
@@ -697,18 +744,78 @@ function fitStage() {
  * stands; it is known to fit.
  */
 function fitWithKey(map) {
-  const fits = () => els.inner.offsetHeight <= els.body.clientHeight;
-  drawMap(map);
+  const fits = () => els.inner.offsetHeight <= room();
+  let plan = drawMap(map);
   const first = legendHTML(els.inner);
   els.legend.innerHTML = first;
-  drawMap(map);
+  plan = drawMap(map);
   const second = legendHTML(els.inner);
-  if (second === first) return;
+  if (second === first) return { plan, legend: first };
   els.legend.innerHTML = second;
-  if (fits()) return;
+  if (fits()) return { plan, legend: second };
   els.legend.innerHTML = fullLegendHTML();
-  drawMap(map);
-  els.legend.innerHTML = legendHTML(els.inner);
+  plan = drawMap(map);
+  const third = legendHTML(els.inner);
+  els.legend.innerHTML = third;
+  return { plan, legend: third };
+}
+
+// ---- Holding still -------------------------------------------------------------
+//
+// Between rebuilds nothing on the map moves (the board's promise). The fit
+// measures the room left under the header and above the Now line, and that
+// room changes every couple of minutes — a longer Now line, a status line
+// coming and going — so fitting afresh on each of those swapped decisions in
+// and out of the screen while the map itself had not changed. So a fit is
+// kept until the map, the window, the Text size, the contrast or the faces
+// change, and is only redone when what it shows would no longer fit.
+//
+// A fit made afresh sets aside room for the tallest Now line this meeting
+// has had, so a Now line moves the map only the first time one that tall
+// arrives — once or twice a meeting — and never back. Room set aside for a
+// Now line taller than any yet (three gist lines, say) would hold still from
+// the start, but it was room taken from decisions in every meeting, to spare
+// a move most meetings make once.
+
+let reserve = 0; // px the fit sets aside below what it measures
+let held = null; // { key, plan, legend }
+let tallest = { key: '', px: 0 }; // the tallest Now line in this frame
+
+function room() {
+  return els.body.clientHeight - reserve;
+}
+
+/** Everything but the map and the lines around it: a change here is a new
+ *  fit, and a new count of the tallest Now line. */
+function frameKey() {
+  const root = document.documentElement;
+  return JSON.stringify([
+    window.innerWidth,
+    window.innerHeight,
+    root.style.getPropertyValue('--fs-scale'),
+    root.dataset.contrast || '',
+    document.fonts ? document.fonts.status : '',
+    showNow,
+    current.startedAt,
+  ]);
+}
+
+function fitHeld(map) {
+  const frame = frameKey();
+  const key = JSON.stringify([frame, map]);
+  const nowPx = els.now.hidden ? 0 : els.now.offsetHeight;
+  if (tallest.key !== frame) tallest = { key: frame, px: 0 };
+  tallest.px = Math.max(tallest.px, nowPx);
+  if (held && held.key === key) {
+    els.legend.innerHTML = held.legend;
+    reserve = 0;
+    drawMap(map, held.plan);
+    if (els.inner.offsetHeight <= room()) return;
+  }
+  reserve = current.live ? tallest.px - nowPx : 0;
+  const fitted = fitWithKey(map);
+  reserve = 0;
+  held = { key, ...fitted };
 }
 
 function render() {
@@ -720,8 +827,9 @@ function render() {
   els.empty.hidden = has;
   els.legend.innerHTML = has ? fullLegendHTML() : '';
   if (has) {
-    fitWithKey(current.map);
+    fitHeld(current.map);
   } else {
+    held = null;
     els.inner.innerHTML = '';
     // A live region: rewriting the same words would say them again.
     const message = emptyMessage();

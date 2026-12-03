@@ -297,11 +297,14 @@ async function maybeStartLive() {
   if (!els.liveCheck || els.liveField.hidden || !els.liveCheck.checked) {
     // No live transcription for this recording, so no meeting map: tell the
     // map window why, instead of leaving the last meeting's map on the TV.
-    noticeMap(
-      els.liveField && !els.liveField.hidden
-        ? 'The map needs live transcription. Turn on Live transcript before recording to build it.'
-        : "The map needs live transcription, which this laptop can't run yet."
-    );
+    let why = "The map needs live transcription, which this laptop can't run yet.";
+    if (els.liveField && !els.liveField.hidden) {
+      // A greyed-out checkbox cannot be turned on: say what comes first.
+      why = els.liveCheck && els.liveCheck.disabled
+        ? 'The map needs live transcription, which needs its model downloaded first: Settings → Live transcription.'
+        : 'The map needs live transcription. Turn on Live transcript before recording to build it.';
+    }
+    noticeMap(why);
     return;
   }
   if (typeof ctx.api.liveStart !== 'function') return;
@@ -868,7 +871,9 @@ function updateRecUi() {
     els.mini.hidden = !live || typeof ctx.api.miniOpen !== 'function';
   }
   if (els.map) {
-    els.map.hidden = !live || typeof ctx.api.mapOpen !== 'function';
+    // Not only while recording: the window is put on the TV before the
+    // meeting, and read again after it (the last map stays until the next).
+    els.map.hidden = typeof ctx.api.mapOpen !== 'function';
   }
   // The sidebar dot: recording stays visible from any screen.
   const navMeeting = document.getElementById('nav-meeting');

@@ -355,9 +355,21 @@ async def chat_json(
             payload["think"] = False
         resp = await client.post(url, json=payload)
         resp.raise_for_status()
-        return resp.json()["message"]["content"]
+        return resp.json()
 
-    return _loads_loose(await _with_autostart(settings, call))
+    data = await _with_autostart(settings, call)
+    try:
+        return _loads_loose(data["message"]["content"])
+    except ValueError:
+        # Say WHY when it is the budget: "not parseable" sends the operator to
+        # the model, when the fix is that stage's max output tokens.
+        if isinstance(data, dict) and data.get("done_reason") == "length":
+            raise ValueError(
+                f"Ollama's answer was cut off at its {num_predict}-token output "
+                "limit before the JSON was complete; raise that stage's max "
+                "output tokens"
+            ) from None
+        raise
 
 
 def _loads_loose(text: str):
