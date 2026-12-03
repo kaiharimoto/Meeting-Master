@@ -365,9 +365,9 @@ function getTextLength() {
 
 /** The live text from offset `from`, with [mm] minute markers, oldest first
  *  and at most `maxChars` — the meeting map's rebuild excerpt. See timedText.js. */
-function getTimedText(from = 0, maxChars = Infinity) {
+function getTimedText(from = 0, maxChars = Infinity, atLeastTo = from) {
   if (!session) return { text: '', end: from, endMin: 0 };
-  return timedSlice(session.transcriptText, session.marks, from, maxChars, elapsedMin());
+  return timedSlice(session.transcriptText, session.marks, from, maxChars, elapsedMin(), atLeastTo);
 }
 
 function stop() {

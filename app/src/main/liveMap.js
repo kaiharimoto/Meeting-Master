@@ -21,8 +21,9 @@
 //     it. It keeps the TV live between rebuilds without redrawing the map.
 //
 // Why the map lives HERE and not in the renderer's ctx.state:
-//   * Two windows need it: the pop-out on the TV, and the operator window.
-//     One owner, two subscribers.
+//   * One owner for every window that shows it. The pop-out on the TV draws
+//     it; the operator window is sent the same state too (mapWiring.test.js),
+//     so a view of it there would need no second source.
 //   * ctx.state is persisted to localStorage on every change, and loadState()
 //     merges by top-level key, so a half-built map would survive a restart
 //     into a DIFFERENT meeting.
@@ -273,9 +274,14 @@ function failureKind(err) {
   return 'unexpected error';
 }
 
+/** A 409: the GPU is busy, most often with the last meeting's notes. Said in
+ *  the room's words; the server's own wording (and the HTTP around it) is for
+ *  the log, not the wall. */
 function busyMessage(err) {
-  const detail = String((err && err.message) || '').trim();
-  return detail || 'The home server is busy with another meeting — will retry.';
+  console.warn('[liveMap] home server busy:', short(err));
+  return map
+    ? 'The home server is busy with other work — the map will update when it is free.'
+    : 'The home server is busy with other work — the map will start when it is free.';
 }
 
 function scheduleRebuild(delayMs) {
@@ -337,7 +343,8 @@ async function prepare(gen) {
       status('off', 'The meeting map is switched off on the home server.');
       return;
     }
-    status('waiting', `Using default map settings (${short(err)}).`);
+    console.warn('[liveMap] /live/config failed, using defaults:', short(err));
+    status('waiting', `The map is using its default settings (${failureKind(err)}).`);
   }
 
   if (!isCurrent(gen)) return;
@@ -393,7 +400,10 @@ async function rebuildTick() {
   loop.inFlight = true;
   loop.busy = false;
   const from = Math.max(0, rebuild.mark - (rebuild.mark ? OVERLAP_CHARS : 0));
-  const chunk = liveTranscriber.getTimedText(from, cfg.windowChars);
+  // Always past the mark: a single segment longer than the window still goes
+  // (the server keeps its end), rather than the slice stopping in the overlap
+  // and the map never moving again.
+  const chunk = liveTranscriber.getTimedText(from, cfg.windowChars, rebuild.mark);
   let caughtUp = true;
   try {
     status('asking', map ? 'Rebuilding the map…' : 'Building the map…');
@@ -417,7 +427,10 @@ async function rebuildTick() {
   } catch (err) {
     if (!isCurrent(gen)) return;
     if (err && err.status === 503) {
+      // Both loops stop, and the TV stops promising a next map.
       enabled = false;
+      clearTimers();
+      nextRebuildAt = 0;
       status('off', 'The meeting map is switched off on the home server.');
       return;
     }
@@ -430,11 +443,12 @@ async function rebuildTick() {
     // The TV says what happens next, in words a room can read; the raw
     // error is for the log, not the wall.
     console.warn('[liveMap] rebuild failed:', short(err));
+    const what = map ? 'Map not updated' : 'Map not built yet';
     status(
       'error',
       rebuild.failures >= FAILURES_BEFORE_BACKOFF
-        ? `Map not updated — trying again at the next rebuild (${failureKind(err)}).`
-        : `Map not updated — trying again in two minutes (${failureKind(err)}).`
+        ? `${what} — trying again at the next rebuild (${failureKind(err)}).`
+        : `${what} — trying again in two minutes (${failureKind(err)}).`
     );
   } finally {
     dropLock(token);

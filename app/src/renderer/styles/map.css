@@ -57,7 +57,11 @@
   --tv-muted: #555a65;
   --tv-delft: #2349a0;
   --tv-delft-deep: #163682;
-  --tv-rail: #c7dafe;
+  /* The rail joins the stops into one timeline, so it is a graphic the
+     reader needs: 3.3:1 on white (WCAG 1.4.11). The pale tint is only the
+     current stop's halo, beside a stop that is 8.3:1 itself. */
+  --tv-rail: #6f8ccc;
+  --tv-halo: #c7dafe;
   --tv-line: #d6d8dd;
   --tv-hair: #e9ebee;
   --tv-wash: #f3f7fe;
@@ -243,12 +247,16 @@
 
 /* ---- The Now line -------------------------------------------------------- */
 
+/* One column that may not grow past the TV's: an implicit grid column sizes
+   to its longest unbreakable line, and a long subject title pushed the
+   whole Now line off the right of the screen. */
 .now {
   flex: none;
   background: var(--tv-wash);
   border-top: 3px solid var(--tv-delft);
   padding: 12px 24px 16px;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 4px;
 }
 
@@ -257,10 +265,14 @@
   display: none;
 }
 
+/* The label and title wrap rather than lose the end of the title, and are
+   not clamped: beside "as of" a 48-character title takes three lines at the
+   largest Text size, and the fit measures the Now line like the rest. */
 .nk {
-  display: flex;
-  justify-content: space-between;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
   gap: 12px;
+  align-items: start;
   font-size: var(--fs-tv-xs);
   font-weight: 600;
   line-height: 1.2;
@@ -269,9 +281,7 @@
 
 .nk span:first-child {
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .nk span:last-child {
@@ -281,12 +291,15 @@
   white-space: nowrap;
 }
 
+/* Three lines: the server's longest gist takes three at the largest Text
+   size, and a gist cut short says less than none. */
 .nt {
   font-size: var(--fs-tv-m);
   line-height: 1.2;
+  overflow-wrap: anywhere;
   display: -webkit-box;
   -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
+  -webkit-line-clamp: 3;
   overflow: hidden;
 }
 
@@ -465,21 +478,19 @@
   top: calc(12px * var(--tv-scale));
   width: 23px;
   height: 23px;
-  outline: 4px solid var(--tv-rail);
+  outline: 4px solid var(--tv-halo);
 }
 
 /* The oldest parts, folded away when a long meeting outgrows the screen.
-   Margin, not padding: a clamped box shows its cut-off line in its padding. */
+   Not clamped: the fit measures it like any other line, and a clamp cut
+   the name of the subject nearest the present. */
 .folded {
   margin: 0 0 12px calc(var(--tv-when) + 40px);
   padding: 0;
   font-size: var(--fs-tv-xs);
   line-height: 1.2;
   color: var(--tv-muted);
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  overflow: hidden;
+  overflow-wrap: anywhere;
 }
 
 /* Last resort, when even the current chapter alone is taller than the
@@ -510,13 +521,16 @@
 
 /* ---- Window controls: out of sight on the TV ----------------------------- */
 
+/* Top left, over the wordmark: of everything on the column it is the one
+   thing nobody needs while the pointer is over the window. On the right they
+   covered the meeting's elapsed time. */
 .map-ctl {
   position: fixed;
-  top: 8px;
-  right: 8px;
+  top: 6px;
+  left: 6px;
   display: flex;
-  gap: 6px;
-  padding: 6px;
+  gap: 4px;
+  padding: 4px;
   background: #ffffff;
   border: 1px solid var(--tv-line, #d6d8dd);
   border-radius: 4px;

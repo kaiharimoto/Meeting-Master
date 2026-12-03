@@ -298,7 +298,7 @@ Three answers the laptop must tell apart, hence three status codes — a single
 | Code | Meaning | What the laptop does |
 | --- | --- | --- |
 | `503` | Switched off on the dashboard | Says so in the rail and stops asking |
-| `409` | A pipeline job holds the GPU | "Busy, retrying" — retries on the normal cadence, does **not** count a failure |
+| `409` | A pipeline job holds the GPU | Says the home server is busy, retries sooner than its interval (45 s for questions, 30 s for the map and its Now line), and does **not** count a failure. The Now line says nothing of it: the map's own status line covers both. |
 | `502` | The AI genuinely failed | Reports it; three in a row drop to a 2-minute backoff |
 
 This path used to return `insights` as well — candidate **Key Insights** the
@@ -346,8 +346,9 @@ Four rules these features are built around, all learned from them not working:
 
 Asks also skip the network when there is nothing to ask about: fewer than ~200
 new characters of draft transcript since the last successful ask (~600 for a map
-rebuild, ~120 for its Now line), and the tick is spent on a status line
-instead. The window sent is anchored just before where
+rebuild, ~120 for its Now line), and the tick is skipped. The questions rail
+says the room has gone quiet once it has been quiet for a while; the map just
+looks again at its next tick (every minute until its first map). The window sent is anchored just before where
 the previous ask ended (with ~600 characters of overlap for questions, so a Q&A
 pair split across two asks survives whole, and ~300 for a map rebuild, so a
 sentence is read whole) rather than being a blind tail slice — less prompt, and
@@ -411,12 +412,16 @@ every answer against the previous map before it leaves, deterministically:
 4. Visits never un-happen, and a new visit earlier than the previous rebuild's
    mark (less a little overlap) is dropped: the model had no new speech from
    then.
-5. Decisions and actions are sticky: one the model dropped comes back. An open
-   question or a plain point may go, answered or superseded.
+5. Decisions and actions are sticky: one the model dropped comes back, within
+   rule 6's three points per subject. A subject with more than three keeps
+   the newest three — as when two subjects merge and their decisions add up —
+   and the oldest goes. An open question or a plain point may go, answered or
+   superseded.
 6. Reworded duplicates collapse to one, the more important kind winning — but
    never two whose numbers differ ("Dec 24" and "Dec 26" are two decisions), nor
    two people's decisions or actions — and a
-   subject keeps at most three points, the most important first.
+   subject keeps at most three points: decisions, then actions, then open
+   questions, then plain points, the newest of each kind first.
 7. A link must name another subject on the map.
 8. Adjacent visits to the same subject are one chapter, and chapters are
    capped at 24 and subjects at 16. The cap drops the subject whose latest
@@ -480,15 +485,26 @@ out at the TV's real size, 576 x 1080 CSS px (30 % of 1920), and scaled by the
 smaller of the two ratios to fit the window, so a laptop window reads like the
 TV and a wide one gets longer lines rather than taller type. Nothing is set
 under 24 px, and the operator's Text size scales it up, never down. A TV cannot
-scroll, so the page fits the column to the screen. First older points are
-written in their short form. Then the least important and oldest are left out.
-Then the oldest chapters fold into one line, and decisions go last: after any
-old chapter that shows none. The current chapter keeps at least its newest,
-most important point; if even that will not fit whole, every line is clamped,
-never cut mid-line. Whatever still fits is then given back. The fold line says
-when and how many, and names the first folded subject (which came first) and
-the last (the one leading into the screen); a screen reader hears the full
-list. The key lists only the marks left on screen after the fit. The AHMC faces are
+scroll, so the page fits the column to the screen. What gives way, first to
+last: older points are written in their short form; plain points are left
+out, oldest first; then actions and open questions — but a chapter at the top
+that shows only its title folds away before any of them goes, because a grey
+title line is worth less than who is doing what; then decisions, oldest
+first, each chapter folding once it is bare. Only when the current chapter
+alone is taller than the screen does it lose points of its own, and it keeps
+its newest, most important one; if even that will not fit whole, every line is
+clamped, never cut mid-line. The give-back runs in reverse: decisions; then
+folded chapters that hold decisions, with them (a chapter shown without what
+it decided would say nothing was decided there); then actions and questions;
+then the remaining folded chapters; then points; then the full wording.
+When something cannot come back, bare titles at the top fold to make room for
+it. The fold line, never clamped, says when and how many, and names the first
+folded subject (which came first) and the last folded chapter (the one leading
+into the screen, "back to" if it was a return); a screen reader hears the full
+list. The key lists only the marks on screen, and the column is fitted again
+in the room a shorter key frees. A Text size or contrast change in the main
+window reaches an open map at once. `map.spec.js` pins the 15, 45 and 90-minute
+meetings, the two-hour one, and the regressions reviewers found. The AHMC faces are
 bundled (`src/renderer/fonts/`, OFL 1.1), because the fit measures text and a
 wider fallback face would leave less room for what was decided. The column is
 light in every app theme, like the TV it is for, and still follows the

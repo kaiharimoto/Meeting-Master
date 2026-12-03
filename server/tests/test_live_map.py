@@ -893,3 +893,101 @@ def test_live_map_test_endpoint_reports_what_it_had_to_repair(client):
 
     remote = TestClient(app, client=("203.0.113.9", 40033))
     assert remote.post("/setup/live-map-test", json={}).status_code == 403
+
+
+def test_rule6_the_more_important_kind_wins_whichever_comes_first():
+    """The same words as a point and as a decision are one decision, in either
+    order — the kind's priority, not the order of arrival, decides."""
+    for first, second in (("point", "decided"), ("decided", "point")):
+        out = _reconcile(_map(), [_subj(
+            "s1", "Rota", [0],
+            _pt(first, "Rota posted Monday", 2),
+            _pt(second, "Rota is posted Monday", 3),
+        )])
+        points = _by_id(out)["s1"].points
+        assert [p.kind for p in points] == ["decided"], (first, second)
+
+
+def test_two_letter_codes_and_numbers_keep_subjects_and_points_apart():
+    """"ED" and "OR", "4B" and "5B", Q1 and Q2 are what tell these apart; read
+    as noise, each pair became one subject or one point."""
+    from app.pipeline import livemap
+
+    out = _reconcile(_map(), [
+        _subj("s1", "ED staffing", [0], _pt("decided", "Two more ED nurses", 2)),
+        _subj("s2", "OR staffing", [12], _pt("decided", "OR keeps its rota", 13)),
+    ])
+    assert sorted(s.title for s in out.subjects) == ["ED staffing", "OR staffing"]
+    prev = _map(_subj("s1", "Ward closures", [0], _pt("decided", "Ward 4B closes Friday", 2)))
+    out = _reconcile(prev, [_subj("s1", "Ward closures", [0, 12],
+                                  _pt("decided", "Ward 5B closes Friday", 13))])
+    assert sorted(p.text for p in _by_id(out)["s1"].points) == ["Ward 4B closes Friday", "Ward 5B closes Friday"]
+    out = _reconcile(_map(), [_subj("s1", "Targets", [0],
+                                    _pt("decided", "Q1 target met", 2),
+                                    _pt("open", "Q2 target met?", 3))])
+    assert [p.kind for p in _by_id(out)["s1"].points] == ["decided", "open"]
+    # The Now line tells them apart too.
+    subjects = [{"id": "s1", "title": "ED staffing"}, {"id": "s2", "title": "OR staffing"}]
+    now = livemap.reconcile_now({"subject": "s1", "title": "OR staffing", "gist": "x"}, subjects)
+    assert now.subject == "s2"
+    # …and ordinary short words are still noise.
+    assert livemap._words("Plan of the day") == {"plan", "day"}
+
+
+def test_rule4_listing_the_same_subjects_in_another_order_keeps_every_visit():
+    """Two subjects visited in the same minute: the chapter order may not
+    depend on the order the model listed them in, or a return visit between
+    two visits to one subject folds away."""
+    from app.pipeline import livemap
+
+    prev = _map(_subj("s1", "Holiday coverage", [4, 5]), _subj("s2", "Badge system", [4]))
+    before = livemap.chapters(prev.subjects)
+    assert [sid for _, sid in before] == ["s1", "s2", "s1"]
+    out = _reconcile(prev, [_subj("s2", "Badge system", [4]), _subj("s1", "Holiday coverage", [4, 5])], up_to=12)
+    assert _by_id(out)["s1"].visits == [4, 5]
+    assert livemap.chapters(out.subjects) == before
+
+
+def test_the_budget_counts_other_scripts_as_the_tokens_they_are():
+    """A non-ASCII character is about a token; counted as one character, a
+    meeting in another script overflowed the window."""
+    from app.pipeline import _ollama, livemap
+
+    assert livemap.units("abc") == 3
+    assert livemap.units("会議") == 6
+    assert livemap.units("café") == 6
+    text = "x" * 50 + "会議" * 50
+    assert livemap.units(livemap.tail_within(text, 30)) <= 30
+    assert livemap.tail_within(text, 30) == "会議" * 5
+    assert livemap.tail_within("short", 30) == "short"
+    # The previous map in another script stays inside its budget too.
+    prev = _map(*[
+        _subj(f"s{i}", f"会議の議題 {i}", [i], _pt("decided", "決定事項はこれです" * 3, i))
+        for i in range(1, 9)
+    ], up_to=20)
+    text, shown = livemap.render_previous(prev, 1000)
+    bare = sum(livemap.units(line) + 1 for line in text.split("\n") if '"points"' not in line)
+    assert livemap.units(text) <= max(1000, bare)
+    assert _ollama.estimate_tokens(text) * 3 <= livemap.units(text) + 3
+
+
+def test_the_route_trims_an_overlong_window_by_units(client, monkeypatch):
+    """The route keeps the newest speech that fits, measured as the model
+    will be charged for it."""
+    from app.pipeline import livemap
+
+    seen = {}
+
+    async def fake_run_map(window, attendees, previous, elapsed, settings, **kw):
+        seen["window"] = window
+        from app.models import TimelineMap
+        return TimelineMap(subjects=[], upTo=elapsed)
+
+    monkeypatch.setattr(livemap, "run_map", fake_run_map)
+    budget = livemap.prompt_budget(__import__("app.config", fromlist=["get_settings"]).get_settings(),
+                                   10**9)[0]
+    window = "[00] " + "会" * budget
+    r = client.post("/live/map", json=_payload(transcriptWindow=window), headers=AUTH)
+    assert r.status_code == 200, r.text
+    assert livemap.units(seen["window"]) <= budget
+    assert seen["window"].endswith("会")

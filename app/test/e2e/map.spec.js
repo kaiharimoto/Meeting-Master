@@ -128,6 +128,7 @@ const chapterTitles = (page) =>
   page.locator('.ch .ttl').evaluateAll((els) => els.map((e) => e.textContent.trim()));
 
 test('before the first rebuild it says when the map will appear', async ({ page }) => {
+  await page.clock.install({ time: NINE + 60000 });
   await boot(page, state({ map: null, now: null, nextRebuildAt: NINE + 5 * 60000 }));
   await expect(page.locator('#map-empty')).toHaveText('Listening. The first map appears about 9:05.');
   await expect(page.locator('#map-legend')).toBeHidden();
@@ -147,7 +148,7 @@ test('a recording without live transcription says so, instead of an old map', as
 
 test('the map arrives on load, and a push replaces it', async ({ page }) => {
   await boot(page, state());
-  await expect(page.locator('.ch')).toHaveCount(9);
+  await expect(page.locator('.ch.cur .ttl')).toHaveText('Next steps');
   await push(page, state({
     map: { subjects: [subject('s1', 'Renewal quote', [0], point('decided', 'Hold the signature', 2))], upTo: 10 },
   }));
@@ -155,7 +156,12 @@ test('the map arrives on load, and a push replaces it', async ({ page }) => {
   await expect(page.locator('.ch .ttl')).toHaveText('Renewal quote');
 });
 
+// A screen tall enough for every chapter: these two are about the order and
+// the marks, not about what the fit lets go (that is the next test's).
+const TALL = { width: 576, height: 1800 };
+
 test('chapters run down the rail in time order, with clock times', async ({ page }) => {
+  await page.setViewportSize(TALL);
   await boot(page, state());
   expect(await chapterTitles(page)).toEqual([
     'Holiday coverage', 'Vacation requests', 'Agency spend', 'Badge-in system',
@@ -172,6 +178,7 @@ test('chapters run down the rail in time order, with clock times', async ({ page
 });
 
 test('a return to a subject is marked, and its points move to the latest visit', async ({ page }) => {
+  await page.setViewportSize(TALL);
   await boot(page, state());
   const rows = page.locator('.ch');
   // 9:00 Holiday coverage is an earlier visit: grey, no points.
@@ -202,8 +209,17 @@ test('every decision survives the fit at 90 minutes, and the column fits the TV'
   expect(stats.fits).toBe(true);
   expect(stats.decided).toBe(5);
   expect(stats.min).toBeGreaterThanOrEqual(24);
-  // The current chapter never loses a point to the fit.
+  // The current chapter keeps its points when it fits on its own.
   await expect(page.locator('.ch.cur .pt')).toHaveCount(2);
+  // Who is doing what, and what is still open, outrank grey title-only
+  // lines: the four first visits fold into one line before the open
+  // question or Priya's action goes. The returns still carry a back arrow.
+  await expect(page.locator('.pt svg[aria-label="Open question"]')).toHaveCount(1);
+  await expect(page.locator('.pt svg[aria-label="Action"]')).toHaveCount(2);
+  await expect(page.locator('.ch.old')).toHaveCount(0);
+  await expect(page.locator('.folded > span[aria-hidden="true"]')).toHaveText(
+    'Earlier, 9:00–9:38 · 4 subjects: Holiday coverage … Badge-in system'
+  );
 });
 
 test('kinds read by shape and name, not colour alone; links name their subject', async ({ page }) => {
@@ -218,8 +234,8 @@ test('kinds read by shape and name, not colour alone; links name their subject',
     ['d', 'q', 'a'].filter((k) => document.querySelector(`.pt > .mk-${k}`)),
     document.getElementById('map-legend').textContent,
   ]);
-  expect(drawn).toEqual(['d', 'a']); // the open question is the first thing the fit lets go
-  expect(key).toBe('DecidedActionBack to');
+  expect(drawn).toEqual(['d', 'q', 'a']);
+  expect(key).toBe('DecidedOpenActionBack to');
 });
 
 test('the key lists only the marks on screen', async ({ page }) => {
@@ -339,7 +355,11 @@ test('the column scales with the window, so a laptop window reads like the TV', 
   await boot(page, state());
   const scale = await page.locator('#map-stage').evaluate((el) => new DOMMatrix(getComputedStyle(el).transform).a);
   expect(scale).toBeCloseTo(432 / 576, 3);
-  await expect(page.locator('.ch')).toHaveCount(9);
+  // The same column as on the TV, smaller: the same chapters, every decision.
+  expect(await chapterTitles(page)).toEqual([
+    'Holiday coverage', 'Patient transport', 'Agency spend', 'Vacation requests', 'Next steps',
+  ]);
+  await expect(page.locator('.pt svg[aria-label="Decided"]')).toHaveCount(5);
 });
 
 test('the text scale setting reaches this window', async ({ page }) => {
@@ -471,7 +491,7 @@ test('a Now line the loop has not refreshed for a while stops claiming to be now
   await expect(page.locator('#map-now')).not.toHaveAttribute('data-stale', /.+/);
   // Eight minutes with no fresh line: the header ticks on its own timer.
   await page.clock.runFor(6 * 60000);
-  await expect(page.locator('#map-now-title')).toHaveText('Earlier · Next steps');
+  await expect(page.locator('#map-now-title')).toHaveText('Last heard · Next steps');
   await expect(page.locator('#map-now')).toHaveAttribute('data-stale', 'old');
 });
 
@@ -526,4 +546,240 @@ test('window controls show a focus ring that is not the On colour', async ({ pag
   });
   expect(ring.id).toMatch(/^map-/);
   expect(ring).toMatchObject({ style: 'solid', width: '3px', color: 'rgb(26, 26, 24)', offset: '2px' });
+});
+
+// ---- Round-three regressions ------------------------------------------------------
+
+/** For each chapter on screen, the decisions it holds that are not shown but
+ *  would fit if they were, in their short form. The fit must leave none. */
+function decisionsLeftOut(page, subjects) {
+  return page.evaluate((subs) => {
+    const body = document.getElementById('map-body');
+    const inner = document.getElementById('map-inner');
+    const out = [];
+    for (const li of document.querySelectorAll('.ch:not(.old)')) {
+      const title = li.querySelector('.ttl').textContent.trim();
+      const s = subs.find((x) => x.title === title);
+      if (!s) continue;
+      const shown = [...li.querySelectorAll('.pt > div')].map((d) => d.textContent);
+      for (const d of s.points.filter((p) => p.kind === 'decided')) {
+        if (shown.some((x) => x.includes(d.text) || (d.short && x.includes(d.short)))) continue;
+        const probe = document.createElement('div');
+        probe.className = 'pt';
+        probe.innerHTML = `<svg class="mk mk-d" viewBox="0 0 28 28"></svg><div>${d.short || d.text}</div>`;
+        li.querySelector('.body').appendChild(probe);
+        if (inner.offsetHeight <= body.clientHeight) out.push(`${title}: ${d.short || d.text}`);
+        probe.remove();
+      }
+    }
+    return out;
+  }, subjects);
+}
+
+const setScale = (page, scale) =>
+  page.addInitScript((s) => localStorage.setItem('meetingmaster.textscale.v1', s), String(scale));
+
+for (const scale of [1, 1.12, 1.25]) {
+  test(`no decision is left out that fits, at text size ${scale}, with an error line too`, async ({ page }) => {
+    await setScale(page, scale);
+    await boot(page, state());
+    expect(await decisionsLeftOut(page, NINETY.subjects)).toEqual([]);
+    await push(page, state({ status: { state: 'error', message: 'Map not updated — trying again in two minutes (the home server was too slow).' } }));
+    expect(await decisionsLeftOut(page, NINETY.subjects)).toEqual([]);
+    // …and at the larger sizes, the room a smaller key frees goes to them.
+    await expect(page.locator('.pt svg[aria-label="Decided"]').first()).toBeVisible();
+  });
+}
+
+// A case a reviewer's fuzz found: a chapter brought back from the fold came
+// back as a bare title, its decisions still out, though they fitted.
+const UNFOLD_CASE = {"subjects":[{"id":"s0","title":"T0 security vacation","visits":[0,65],"points":[{"kind":"decided","text":"vacation transport security security transport vacation","at":65,"short":"payroll security","who":"","link":""},{"kind":"action","text":"laundry coverage badge transport","at":66,"short":"","who":"Priya","link":""}]},{"id":"s1","title":"T1 badge audit coverage vacation","visits":[9],"points":[]},{"id":"s2","title":"T2 holiday badge training beds","visits":[15],"points":[{"kind":"decided","text":"payroll parking training payroll coverage","at":15,"short":"","who":"","link":""}]},{"id":"s3","title":"T3 payroll beds vacation","visits":[21],"points":[{"kind":"decided","text":"vacation payroll security audit laundry security","at":21,"short":"coverage audit","who":"","link":""},{"kind":"open","text":"beds security pharmacy security","at":22,"short":"beds payroll","who":"","link":""}]},{"id":"s4","title":"T4 security","visits":[29,92],"points":[{"kind":"point","text":"vacation beds coverage training security parking badge coverage payroll","at":92,"short":"badge coverage","who":"","link":""},{"kind":"decided","text":"audit coverage transport agency coverage transport beds badge coverage audit","at":93,"short":"badge security","who":"","link":""}]},{"id":"s5","title":"T5 vacation coverage","visits":[33],"points":[{"kind":"action","text":"transport transport beds audit pharmacy transport audit holiday","at":33,"short":"badge laundry","who":"Priya","link":""}]},{"id":"s6","title":"T6 laundry audit training pharmacy","visits":[39,61],"points":[{"kind":"action","text":"vacation transport badge parking agency agency laundry badge","at":61,"short":"","who":"Priya","link":""},{"kind":"point","text":"training laundry coverage pharmacy vacation","at":62,"short":"","who":"","link":""}]},{"id":"s7","title":"T7 security vacation audit","visits":[47],"points":[]},{"id":"s8","title":"T8 payroll parking parking coverage","visits":[50],"points":[{"kind":"action","text":"payroll beds holiday badge beds beds payroll badge training coverage","at":50,"short":"audit laundry","who":"Priya","link":""},{"kind":"point","text":"training badge vacation parking vacation transport","at":51,"short":"pharmacy agency","who":"","link":""}]},{"id":"s9","title":"T9 parking payroll laundry training","visits":[54,95],"points":[{"kind":"point","text":"badge coverage security vacation pharmacy agency audit pharmacy laundry","at":95,"short":"","who":"","link":""},{"kind":"open","text":"security holiday agency training audit pharmacy vacation","at":96,"short":"badge vacation","who":"","link":""},{"kind":"open","text":"holiday training coverage security audit payroll agency transport badge","at":97,"short":"","who":"","link":""}]},{"id":"s10","title":"T10 payroll beds agency","visits":[57],"points":[]},{"id":"s11","title":"T11 agency","visits":[62,83],"points":[]}],"upTo":137};
+const UNFOLD_NOW = {"subject":"","title":"holiday training holiday audit","gist":"beds audit training transport laundry beds holiday holiday","atMin":67};
+
+test('a chapter that unfolds brings its decisions back with it', async ({ page }) => {
+  await setScale(page, 1.25);
+  await boot(page, state({ map: UNFOLD_CASE, now: UNFOLD_NOW, startedAt: NINE, nextRebuildAt: 0 }));
+  expect(await decisionsLeftOut(page, UNFOLD_CASE.subjects)).toEqual([]);
+  const fits = await page.evaluate(() => document.getElementById('map-inner').offsetHeight <= document.getElementById('map-body').clientHeight);
+  expect(fits).toBe(true);
+});
+
+/** Alternating between two subjects: every chapter after the first two is a
+ *  return, so wherever the fold ends, it ends on one. */
+function backAndForth() {
+  const a = [];
+  const b = [];
+  for (let m = 0; m <= 100; m += 10) a.push(m);
+  for (let m = 5; m <= 95; m += 10) b.push(m);
+  return {
+    subjects: [
+      subject('a', 'Holiday coverage', a, point('decided', 'Per-diem covers Dec 24 and 26', 101)),
+      subject('b', 'Vacation requests', b, point('open', 'Who approves when the manager is away?', 96)),
+      subject('c', 'Patient transport', [110],
+        point('point', 'ED-to-floor waits up to three hours on weekend nights', 111),
+        point('open', 'Short of beds on the floors, or short of porters?', 113),
+        point('action', 'track ED-to-floor times for two weeks', 115, { who: 'Priya' })),
+    ],
+    upTo: 118,
+  };
+}
+
+test('the fold line names the chapter it ends on, a return included, and is never cut', async ({ page }) => {
+  await boot(page, state({ map: backAndForth(), now: null }));
+  const r = await page.evaluate(() => {
+    const fold = document.querySelector('.folded');
+    return {
+      shown: fold.querySelector('span[aria-hidden="true"]').textContent,
+      clamp: getComputedStyle(fold).webkitLineClamp,
+      cut: fold.scrollHeight > fold.clientHeight + 1,
+      firstOnScreen: document.querySelector('.ch .tm').textContent.trim(),
+    };
+  });
+  expect(r.clamp).toBe('none');
+  expect(r.cut).toBe(false);
+  // The chapter before the first on screen is a return; the line says so.
+  const [h, mm] = r.firstOnScreen.split(':').map(Number);
+  const before = (h === 9 ? 0 : 60) + mm - 5;
+  const subjectBefore = before % 10 === 0 ? 'Holiday coverage' : 'Vacation requests';
+  expect(r.shown).toMatch(new RegExp(`^Earlier, 9:00–${r.firstOnScreen} · 2 subjects: Holiday coverage … back to ${subjectBefore}$`));
+});
+
+const LONG_TITLE = 'Holiday coverage for the emergency department xx'.slice(0, 48);
+const LONG_GIST = 'Whether per-diem nurses can cover both the night of the 24th and the 26th'.slice(0, 72);
+
+for (const scale of [1, 1.25]) {
+  test(`a long subject in the Now line wraps inside the column, at text size ${scale}`, async ({ page }) => {
+    await setScale(page, scale);
+    await boot(page, state({ now: { subject: '', title: LONG_TITLE, gist: LONG_GIST, atMin: 90 } }));
+    const r = await page.evaluate(() => {
+      const now = document.getElementById('map-now');
+      const right = Math.max(...[...now.querySelectorAll('*')].map((e) => e.getBoundingClientRect().right));
+      const cut = (id) => {
+        const e = document.getElementById(id);
+        return e.scrollHeight > e.clientHeight + 1 || e.scrollWidth > e.clientWidth + 1;
+      };
+      return {
+        right,
+        width: window.innerWidth,
+        titleCut: cut('map-now-title'),
+        gistCut: cut('map-now-gist'),
+        fits: document.getElementById('map-inner').offsetHeight <= document.getElementById('map-body').clientHeight,
+      };
+    });
+    expect(r.right).toBeLessThanOrEqual(r.width - 24 + 0.5);
+    expect(r.titleCut).toBe(false);
+    expect(r.gistCut).toBe(false);
+    expect(r.fits).toBe(true);
+  });
+}
+
+test('a failed save says so in plain words, refits the map, keeps focus, and clears', async ({ page }) => {
+  await page.clock.install({ time: NINE + 92 * 60000 });
+  await boot(page, state());
+  await page.evaluate(() => {
+    window.api.saveBinaryFile = async () => {
+      throw new Error("EACCES: permission denied, open '/x/meeting-map.png'");
+    };
+  });
+  await page.locator('#map-save').focus();
+  await page.keyboard.press('Enter');
+  const status = page.locator('#map-status');
+  await expect(status).toHaveText('Could not save the map there: that folder does not allow it. Choose another folder.');
+  await expect(page.locator('#map-save')).toBeFocused();
+  const fits = () => page.evaluate(() => document.getElementById('map-inner').offsetHeight <= document.getElementById('map-body').clientHeight);
+  expect(await fits()).toBe(true);
+  await page.clock.runFor(21000);
+  await expect(status).toHaveText('');
+  expect(await fits()).toBe(true);
+});
+
+test('focus comes back to Save after a picture is taken', async ({ page }) => {
+  await boot(page, state());
+  await page.locator('#map-save').focus();
+  await page.keyboard.press('Enter');
+  await expect.poll(() => page.evaluate(() => window.__calls.saved)).not.toBeNull();
+  await expect(page.locator('#map-save')).toBeFocused();
+});
+
+test('before the first map, a busy server is said, and a time already past is not promised', async ({ page }) => {
+  await page.clock.install({ time: NINE + 8 * 60000 });
+  await boot(page, state({ map: null, now: null, nextRebuildAt: NINE + 5 * 60000 }));
+  const empty = page.locator('#map-empty');
+  await expect(empty).toHaveText('Listening. The first map appears shortly.');
+  const message = 'The home server is busy with other work — the map will start when it is free.';
+  await push(page, state({ map: null, now: null, status: { state: 'waiting', message } }));
+  await expect(empty).toHaveText(message);
+});
+
+test('the empty-state live region is not rewritten when nothing changed', async ({ page }) => {
+  await page.clock.install({ time: NINE + 60000 });
+  await boot(page, state({ map: null, now: null, nextRebuildAt: NINE + 5 * 60000 }));
+  await page.evaluate(() => {
+    window.__writes = 0;
+    new MutationObserver((m) => (window.__writes += m.length)).observe(document.getElementById('map-empty'), {
+      childList: true,
+      characterData: true,
+      subtree: true,
+    });
+  });
+  for (let i = 0; i < 3; i += 1) await push(page, state({ map: null, now: null, nextRebuildAt: NINE + 5 * 60000 }));
+  expect(await page.evaluate(() => window.__writes)).toBe(0);
+});
+
+for (const size of [{ width: 576, height: 1080 }, { width: 432, height: 810 }]) {
+  test(`the window controls cover the wordmark, not the elapsed time (${size.width} px)`, async ({ page }) => {
+    await page.setViewportSize(size);
+    await boot(page, state());
+    await page.locator('.mh').hover();
+    const [ctl, el] = await page.evaluate(() =>
+      ['.map-ctl', '#map-elapsed'].map((sel) => {
+        const r = document.querySelector(sel).getBoundingClientRect();
+        return { l: r.left, r: r.right, t: r.top, b: r.bottom };
+      })
+    );
+    const overlap = ctl.l < el.r && el.l < ctl.r && ctl.t < el.b && el.t < ctl.b;
+    expect(overlap).toBe(false);
+  });
+}
+
+test('the current chapter is marked for screen readers, and the controls are a group', async ({ page }) => {
+  await boot(page, state());
+  await expect(page.locator('.ch[aria-current="true"]')).toHaveCount(1);
+  await expect(page.locator('.ch[aria-current="true"] .ttl')).toHaveText('Next steps');
+  await expect(page.locator('.map-ctl')).toHaveAttribute('role', 'group');
+});
+
+test('the rail that joins the stops reads against white (3:1)', async ({ page }) => {
+  await boot(page, state());
+  const ratio = await page.locator('.rail').evaluate((el) => {
+    const [r, g, b] = getComputedStyle(el).backgroundColor.match(/\d+/g).map(Number);
+    const lin = (c) => ((c /= 255) <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+    const L = 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+    return 1.05 / (L + 0.05);
+  });
+  expect(ratio).toBeGreaterThanOrEqual(3);
+});
+
+test('Text size and contrast changed in the main window reach an open map', async ({ page, context }) => {
+  await boot(page, state());
+  const size = () => page.locator('.ch.cur .ttl').evaluate((el) => parseFloat(getComputedStyle(el).fontSize));
+  const before = await size();
+  // Another window of the app, on the same file:// storage.
+  const other = await context.newPage();
+  await other.goto(MAP_URL);
+  await other.evaluate(() => {
+    localStorage.setItem('meetingmaster.textscale.v1', '1.25');
+    localStorage.setItem('meetingmaster.contrast.v1', 'high');
+  });
+  await expect.poll(size).toBeGreaterThan(before * 1.2);
+  expect(await page.evaluate(() => document.documentElement.dataset.contrast)).toBe('high');
+  // The column is fitted again at the new size.
+  const fits = await page.evaluate(() => document.getElementById('map-inner').offsetHeight <= document.getElementById('map-body').clientHeight);
+  expect(fits).toBe(true);
+  await other.evaluate(() => {
+    localStorage.removeItem('meetingmaster.textscale.v1');
+    localStorage.removeItem('meetingmaster.contrast.v1');
+  });
+  await expect.poll(size).toBe(before);
+  expect(await page.evaluate(() => document.documentElement.dataset.contrast)).toBeUndefined();
 });
