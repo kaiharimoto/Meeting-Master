@@ -510,6 +510,16 @@ test('live transcription stopping on its own stops the map and says so', async (
   assert.equal(h.calls.now.length, 0);
 });
 
+test('live transcription lost before the first map says the map cannot be built', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const h = load();
+  await startLoops(h);
+  h.draft.active = false;
+  h.liveMap.transcriptionLost();
+  assert.equal(h.last().status.state, 'lost');
+  assert.equal(h.last().status.message, 'Live transcription stopped, so the map cannot be built. The recording goes on.');
+});
+
 test('a loop that finds the transcriber gone stops too, hook or no hook', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
   const h = load();
@@ -662,15 +672,18 @@ test('a slice is measured as the server counts it, and always moves past the mar
   assert.equal(stuck.end, long.length);
 });
 
-test('settings that cannot be read are said in the room\'s words, and the map still runs', async (t) => {
+test('settings that cannot be read go to the log, and the map still runs with its defaults', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
   const err = new TypeError('fetch failed');
   err.cause = new Error('connect ECONNREFUSED 100.64.0.2:8080');
   const h = load({ config: err });
   await startLoops(h);
   const said = h.events.map((e) => e.status && e.status.message);
-  assert.ok(said.includes('The map is using its default settings (home server not reachable).'), said.join(' / '));
   assert.ok(!said.some((m) => /ECONNREFUSED|fetch failed/.test(m || '')), 'the raw error is for the log');
+  // No status that the next one overwrites in the same tick: the loop goes on
+  // listening, with the defaults.
+  assert.equal(h.events.at(-1).status.state, 'listening');
+  assert.ok(!said.some((m) => /default settings/.test(m || '')));
   h.say(900);
   await advance(t, 5 * MIN);
   assert.equal(h.calls.map.length, 1, 'with the defaults');

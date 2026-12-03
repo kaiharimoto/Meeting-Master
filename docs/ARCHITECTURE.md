@@ -298,8 +298,8 @@ Three answers the laptop must tell apart, hence three status codes — a single
 | Code | Meaning | What the laptop does |
 | --- | --- | --- |
 | `503` | Switched off on the dashboard | Says so in the rail and stops asking |
-| `409` | A pipeline job holds the GPU | Says the home server is busy, retries sooner than its interval (45 s for questions, 30 s for the map and its Now line), and does **not** count a failure. The Now line says nothing of it: the map's own status line covers both. |
-| `502` | The AI genuinely failed | Reports it; three in a row drop to a 2-minute backoff |
+| `409` | A pipeline job holds the GPU | Says the home server is busy, retries sooner than its interval (45 s for questions, 30 s for the map and its Now line), and does **not** count a failure. A busy Now ask on its own is silent; the map's status line says so when a rebuild is turned away. |
+| `502` | The AI genuinely failed | Reports it. Questions: three in a row drop to a 2-minute backoff. The map: retried in two minutes, three times, then at its usual interval (below). |
 
 This path used to return `insights` as well — candidate **Key Insights** the
 operator kept into the summary. Retired in v0.22.0: the same tick budget now
@@ -436,14 +436,22 @@ chunked, and Ollama does not refuse one that is too long: it drops the start,
 which is the instructions and the map to keep. `livemap.prompt_budget` sizes
 the previous map (its share first) and the excerpt to fit `NUM_CTX` beside the
 reserved answer, and `/live/config` tells the laptop the excerpt size, so a
-small window means more catching up, never skipped speech.
+small window means more catching up, never skipped speech. Every subject's
+title always goes in, though, and titles in another script cost three times as
+much, so `run_map` measures the finished prompt too: at a small `NUM_CTX`
+whatever is still over comes out of the oldest speech of that rebuild (logged),
+never the instructions or the map. The attendee line is capped and counts the
+names it leaves out.
 
 **The Now line is asked for only while it is shown.** The map window tells the
 main process whether it wants the line (`map:nowWanted`: open and toggled on);
 closed or off, the loop stops asking, which leaves the GPU to the rebuild.
 Turned back on mid-meeting, the next line comes five seconds later. A Now line
-older than six minutes reads *Earlier*, and after the meeting *Last
-discussed*.
+older than six minutes, or one left when live transcription stopped, reads
+*Last heard*; after the meeting, *Last discussed*. When the room has gone back
+to a subject the map has not caught up with yet, it reads *Now · back to …*,
+so the line and the highlighted chapter never name two subjects with no
+reason.
 
 **Bounded by subject count, not meeting length.** The previous map has its own
 budget, separate from the transcript window. Both grow, for unrelated reasons,
@@ -465,11 +473,21 @@ does not cost the room its first ten minutes. A recording without live
 transcription (off, or the audio tap failed) tells the map why, instead of
 leaving the last meeting's map up, looking current; and live transcription
 giving up mid-meeting (whisper failing three times running) stops the map and
-says so — the header reads *Stopped*, not a minute count over a map that is no
-longer moving. The transcriber's self-stop hook does this at once, and each
+says so — the header reads *Map stopped* (the meeting goes on), not a minute
+count over a map that is no longer moving; with no map yet, the body says the
+map cannot be built. Those messages are plain words for the room: the raw
+error goes to the console. The transcriber's self-stop hook does this at once, and each
 tick checks again in case it did not. A failure on the TV is named by kind
 (home server error, not reachable, too slow, Google Drive relay), with the full
 error in the log. `mapLoop.test.js` runs these on a mock clock.
+
+**Not built yet.** The board the owner chose (AHMC repository,
+`studio/notation-meeting-map.html`) has the home server transcribe the meeting
+as it goes, from one-minute pieces of audio the laptop sends through Google
+Drive, so that the map no longer depends on the laptop's live transcription.
+That half is not built: the map is still made from the laptop's live draft,
+and needs Live transcript on for the recording. Through the Drive relay its
+rebuild and Now asks travel like any other call.
 
 **Where it lives.** In the main process, next to the live transcript it derives
 from — not in the renderer's `ctx.state`, which is persisted to `localStorage`
@@ -486,32 +504,44 @@ smaller of the two ratios to fit the window, so a laptop window reads like the
 TV and a wide one gets longer lines rather than taller type. Nothing is set
 under 24 px, and the operator's Text size scales it up, never down. A TV cannot
 scroll, so the page fits the column to the screen. What gives way, first to
-last: older points are written in their short form; plain points are left
-out, oldest first; then actions and open questions — but a chapter at the top
-that shows only its title folds away before any of them goes, because a grey
-title line is worth less than who is doing what; then decisions, oldest
-first, each chapter folding once it is bare. Only when the current chapter
-alone is taller than the screen does it lose points of its own, and it keeps
-its newest, most important one; if even that will not fit whole, every line is
-clamped, never cut mid-line. The give-back runs in reverse: decisions; then
-folded chapters that hold decisions, with them (a chapter shown without what
-it decided would say nothing was decided there); then actions and questions;
-then the remaining folded chapters; then points; then the full wording.
-When something cannot come back, bare titles at the top fold to make room for
-it. The fold line, never clamped, says when and how many, and names the first
+last: older points are written in their short form (only where the short
+form is shorter); plain points are left out, oldest first; then actions — but
+a chapter at the top that shows only its title folds away before any of them
+goes, because a grey title line is worth less than who is doing what; then the
+current chapter's plain points, all but one; then decisions and open
+questions, which rank together, oldest first, each chapter folding once it is
+bare. (Ranked below decisions, an open question reached the TV in one
+90-minute meeting in six of a twelve-meeting simulation; level with them, in
+more than half, for about a tenth of the decisions. An owner decision.) Only
+when the current chapter alone is taller than the screen does it lose more:
+first its "links to" notes, then its points, keeping its newest, most
+important one; if even that will not fit whole, every line is clamped, never
+cut mid-line, and lines get their full length back one at a time, the current
+title first. The give-back runs in reverse: decisions and open questions; then
+folded chapters that hold them, with them (a chapter shown without what it
+decided would say nothing was decided there); then actions; then the remaining
+folded chapters; then points; then links and the full wording. While a
+decision or open question is still out, nothing lesser comes back, even where
+it would fit. When something cannot come back, bare titles at the top fold to
+make room for it. Whatever stays out is counted on a line of its own under the
+timeline ("Not shown, to fit: 2 decided · 1 open · 3 actions"), so nothing
+vanishes silently. The fold line says when and how many, and names the first
 folded subject (which came first) and the last folded chapter (the one leading
-into the screen, "back to" if it was a return); a screen reader hears the full
+into the screen, "back to" if it was a return); past three lines it names only
+the first, and past three lines even so, none. A screen reader hears the full
 list. The key lists only the marks on screen, and the column is fitted again
 in the room a shorter key frees. A Text size or contrast change in the main
 window reaches an open map at once. `map.spec.js` pins the 15, 45 and 90-minute
-meetings, the two-hour one, and the regressions reviewers found. The AHMC faces are
+meetings, the two-hour one, and the regressions reviewers found, and runs the
+fit over forty seeded random maps against the rules above. The AHMC faces are
 bundled (`src/renderer/fonts/`, OFL 1.1), because the fit measures text and a
 wider fallback face would leave less room for what was decided. The column is
 light in every app theme, like the TV it is for, and still follows the
 operator's Text size and contrast settings.
 
 **The window** (`app/src/main/mapWindow.js`) follows `miniManager.js` with three
-differences: it is resizable and remembers its bounds, it does **not** close
+differences: it is resizable and remembers its bounds (kept inside the display
+it opens on, so bounds saved on the TV do not run off a laptop screen), it does **not** close
 when recording stops (the minute after a meeting ends is when someone reads what
 it turned into), and it does not minimize the operator window. It **must** close
 when the operator window does — `window-all-closed` only quits on the last

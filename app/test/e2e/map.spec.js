@@ -320,10 +320,15 @@ test('the status line only interrupts when something is actually wrong', async (
   await expect(page.locator('#map-status')).toHaveText(/last rebuild failed/);
   await expect(page.locator('#map-status')).toHaveAttribute('aria-live', 'polite');
   // …and the map it already had stays up. The line takes room, which comes
-  // out of the oldest title-only chapters, never out of what was decided.
+  // out of plain points and actions before decisions and open questions; and
+  // whatever is left out is counted, never silently gone.
   await expect(page.locator('.ch.cur .ttl')).toHaveText('Next steps');
   await expect(page.locator('.folded')).toBeVisible();
-  await expect(page.locator('.pt svg[aria-label="Decided"]')).toHaveCount(5);
+  expect(await decisionsLeftOut(page, NINETY.subjects, ['decided', 'open'])).toEqual([]);
+  await expect(page.locator('.pt svg[aria-label="Open question"]')).toHaveCount(1);
+  const unshown = await page.locator('.unshown > span[aria-hidden="true"]').textContent();
+  const counted = await page.evaluate(() => document.querySelectorAll('.pt svg[aria-label="Decided"]').length);
+  expect(unshown).toBe(`Not shown, to fit: ${5 - counted} decided · 1 action`);
 });
 
 test('the pin toggles and reports itself to the main process', async ({ page }) => {
@@ -514,11 +519,14 @@ test('when live transcription stops on its own, the map says it stopped', async 
   await boot(page, state());
   const message = 'Live transcription stopped, so the map is no longer updating. The recording goes on.';
   await push(page, state({ live: false, status: { state: 'lost', message } }));
-  await expect(page.locator('#map-elapsed')).toHaveText('Stopped');
+  // The meeting goes on; only the map has stopped.
+  await expect(page.locator('#map-elapsed')).toHaveText('Map stopped');
   await expect(page.locator('#map-status')).toHaveText(message);
-  // The last map stays up, and its Now line no longer claims to be current.
+  // The last map stays up, and its Now line no longer claims to be current —
+  // nor that the meeting is over.
   await expect(page.locator('.ch.cur .ttl')).toHaveText('Next steps');
-  await expect(page.locator('#map-now-title')).toHaveText('Last discussed · Next steps');
+  await expect(page.locator('#map-now-title')).toHaveText('Last heard · Next steps');
+  await expect(page.locator('#map-now')).toHaveAttribute('data-stale', 'old');
 });
 
 test('before any map, a failure is said in a live region', async ({ page }) => {
@@ -552,8 +560,8 @@ test('window controls show a focus ring that is not the On colour', async ({ pag
 
 /** For each chapter on screen, the decisions it holds that are not shown but
  *  would fit if they were, in their short form. The fit must leave none. */
-function decisionsLeftOut(page, subjects) {
-  return page.evaluate((subs) => {
+function decisionsLeftOut(page, subjects, kinds = ['decided']) {
+  return page.evaluate(([subs, kinds]) => {
     const body = document.getElementById('map-body');
     const inner = document.getElementById('map-inner');
     const out = [];
@@ -562,7 +570,7 @@ function decisionsLeftOut(page, subjects) {
       const s = subs.find((x) => x.title === title);
       if (!s) continue;
       const shown = [...li.querySelectorAll('.pt > div')].map((d) => d.textContent);
-      for (const d of s.points.filter((p) => p.kind === 'decided')) {
+      for (const d of s.points.filter((p) => kinds.includes(p.kind))) {
         if (shown.some((x) => x.includes(d.text) || (d.short && x.includes(d.short)))) continue;
         const probe = document.createElement('div');
         probe.className = 'pt';
@@ -573,7 +581,7 @@ function decisionsLeftOut(page, subjects) {
       }
     }
     return out;
-  }, subjects);
+  }, [subjects, kinds]);
 }
 
 const setScale = (page, scale) =>
@@ -583,9 +591,9 @@ for (const scale of [1, 1.12, 1.25]) {
   test(`no decision is left out that fits, at text size ${scale}, with an error line too`, async ({ page }) => {
     await setScale(page, scale);
     await boot(page, state());
-    expect(await decisionsLeftOut(page, NINETY.subjects)).toEqual([]);
+    expect(await decisionsLeftOut(page, NINETY.subjects, ['decided', 'open'])).toEqual([]);
     await push(page, state({ status: { state: 'error', message: 'Map not updated — trying again in two minutes (the home server was too slow).' } }));
-    expect(await decisionsLeftOut(page, NINETY.subjects)).toEqual([]);
+    expect(await decisionsLeftOut(page, NINETY.subjects, ['decided', 'open'])).toEqual([]);
     // …and at the larger sizes, the room a smaller key frees goes to them.
     await expect(page.locator('.pt svg[aria-label="Decided"]').first()).toBeVisible();
   });
@@ -782,4 +790,274 @@ test('Text size and contrast changed in the main window reach an open map', asyn
   });
   await expect.poll(size).toBe(before);
   expect(await page.evaluate(() => document.documentElement.dataset.contrast)).toBeUndefined();
+});
+
+// ---- Round-four regressions -------------------------------------------------------
+
+test('what the fit leaves out is counted on a line of its own, and said in full', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('meetingmaster.textscale.v1', '1.25'));
+  await boot(page, state());
+  const r = await page.evaluate(() => {
+    const line = document.querySelector('.unshown');
+    const shown = (k) => document.querySelectorAll(`.pt svg[aria-label="${k}"]`).length;
+    return {
+      seen: line && line.querySelector('span[aria-hidden="true"]').textContent,
+      heard: line && line.querySelector('.vh').textContent,
+      decided: shown('Decided'),
+      open: shown('Open question'),
+      action: shown('Action'),
+      fits: document.getElementById('map-inner').offsetHeight <= document.getElementById('map-body').clientHeight,
+    };
+  });
+  expect(r.fits).toBe(true);
+  // NINETY has five decisions, one open question and two actions.
+  const parts = [];
+  if (5 - r.decided) parts.push(`${5 - r.decided} decided`);
+  if (1 - r.open) parts.push(`${1 - r.open} open`);
+  if (2 - r.action) parts.push(`${2 - r.action} action${2 - r.action === 1 ? '' : 's'}`);
+  expect(parts.length).toBeGreaterThan(0);
+  expect(r.seen).toBe(`Not shown, to fit: ${parts.join(' · ')}`);
+  expect(r.heard).toMatch(/^Not shown on screen, to fit: /);
+  // Nothing left out at text size 1 with room to spare: no line at all.
+  await page.evaluate(() => localStorage.setItem('meetingmaster.textscale.v1', '1'));
+  await page.setViewportSize({ width: 576, height: 1800 });
+  await push(page, state());
+  await expect(page.locator('.unshown')).toHaveCount(0);
+});
+
+test('a plain point said just now gives way before a decision said an hour ago', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('meetingmaster.textscale.v1', '1.25'));
+  await boot(page, state({ status: { state: 'error', message: 'Map not updated — trying again in two minutes (the home server was too slow).' } }));
+  const r = await page.evaluate(() => ({
+    cur: [...document.querySelectorAll('.ch.cur .pt > div')].map((d) => d.textContent),
+    decided: document.querySelectorAll('.pt svg[aria-label="Decided"]').length,
+  }));
+  expect(r.decided).toBeGreaterThan(0);
+  expect(r.cur.join(' ')).not.toContain('Next meeting');
+  // The current chapter still says what is being settled.
+  expect(r.cur.length).toBeGreaterThan(0);
+});
+
+test('the Now line says "back to" when the talk returned to a subject the map has not caught up with', async ({ page }) => {
+  await page.clock.install({ time: NINE + 91 * 60000 });
+  await boot(page, state({ now: { subject: 'cov', title: 'Holiday coverage', gist: 'Who covers New Year', atMin: 90 } }));
+  await expect(page.locator('.ch.cur .ttl')).toHaveText('Next steps');
+  await expect(page.locator('#map-now-title')).toHaveText('Now · back to Holiday coverage');
+  // The subject the map highlights is just "Now"; one the map does not know
+  // yet is new, not a return.
+  await push(page, state());
+  await expect(page.locator('#map-now-title')).toHaveText('Now · Next steps');
+  await push(page, state({ now: { subject: '', title: 'Parking', gist: 'Staff lot closes', atMin: 90 } }));
+  await expect(page.locator('#map-now-title')).toHaveText('Now · Parking');
+});
+
+test('a failed save before the first map still says so', async ({ page }) => {
+  await boot(page, state({ map: null, now: null }));
+  await page.evaluate(() => {
+    window.api.mapCapture = async () => ({ ok: false });
+  });
+  await page.locator('#map-save').focus();
+  await page.keyboard.press('Enter');
+  await expect(page.locator('#map-status')).toHaveText('Could not save the map: the window could not be captured.');
+});
+
+test('the first-map time never slips later: once passed, it says shortly', async ({ page }) => {
+  await page.clock.install({ time: NINE + 60000 });
+  await boot(page, state({ map: null, now: null, nextRebuildAt: NINE + 5 * 60000 }));
+  const empty = page.locator('#map-empty');
+  await expect(empty).toHaveText('Listening. The first map appears about 9:05.');
+  // A quiet retry pushes the next ask back: the promise stays.
+  await push(page, state({ map: null, now: null, nextRebuildAt: NINE + 7 * 60000 }));
+  await expect(empty).toHaveText('Listening. The first map appears about 9:05.');
+  await page.clock.runFor(5 * 60000);
+  await push(page, state({ map: null, now: null, nextRebuildAt: NINE + 9 * 60000 }));
+  await expect(empty).toHaveText('Listening. The first map appears shortly.');
+  // A new meeting makes a new promise.
+  await push(page, state({ map: null, now: null, startedAt: NINE + 6 * 60000, nextRebuildAt: NINE + 16 * 60000 }));
+  await expect(empty).toHaveText('Listening. The first map appears about 9:16.');
+});
+
+test('a click does not keep the window controls up; keyboard focus does', async ({ page }) => {
+  await boot(page, state());
+  const ctl = page.locator('.map-ctl');
+  // What holds them up once the pointer leaves the window: the click leaves
+  // focus on the button, but not focus-visible.
+  const held = () => ctl.evaluate((el) => el.matches(':has(:focus-visible)'));
+  await page.locator('#map-pin').click();
+  expect(await held()).toBe(false);
+  await page.keyboard.press('Tab');
+  expect(await held()).toBe(true);
+});
+
+test('in tight mode the current title gets its full length back when it fits, and no hidden line peeks', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('meetingmaster.textscale.v1', '1.25'));
+  const long = (i) => `Decision ${i}: ` + 'with a great many words in it that wrap onto line after line of the column '.repeat(4).trim();
+  await boot(page, state({
+    map: {
+      subjects: [subject('b', 'Weekend agency staffing for the surgical floors over the holidays', [5],
+        point('decided', long(1), 6), point('decided', long(2), 8))],
+      upTo: 30,
+    },
+  }));
+  const r = await page.evaluate(() => {
+    const inner = document.getElementById('map-inner');
+    const ttl = document.querySelector('.ch.cur .ttl');
+    return {
+      tight: inner.classList.contains('tight'),
+      fits: inner.offsetHeight <= document.getElementById('map-body').clientHeight,
+      full: ttl.classList.contains('full'),
+      cut: ttl.scrollHeight > ttl.clientHeight + 1,
+      lh: getComputedStyle(ttl).lineHeight,
+      fs: getComputedStyle(ttl).fontSize,
+    };
+  });
+  expect(r.tight).toBe(true);
+  expect(r.fits).toBe(true);
+  // The title fits whole here, so it is not clamped.
+  expect(r.full).toBe(true);
+  expect(r.cut).toBe(false);
+});
+
+test('a fold line with long titles is cut down to the first subject past three lines', async ({ page }) => {
+  const title = (i) => `Subject ${i} about the holiday rota for the emergency department nurses and porters`;
+  const subjects = [];
+  for (let i = 0; i < 24; i += 1) {
+    subjects.push(subject(`s${i}`, title(i), [i * 5], point('decided', `Decision ${i} that was agreed`, i * 5 + 2)));
+  }
+  await boot(page, state({ map: { subjects, upTo: 120 }, now: null }));
+  const r = await page.evaluate(() => {
+    const fold = document.querySelector('.folded');
+    return {
+      shown: fold.querySelector('span[aria-hidden="true"]').textContent,
+      spoken: fold.querySelector('.vh').textContent,
+      lines: fold.offsetHeight / parseFloat(getComputedStyle(fold).lineHeight),
+    };
+  });
+  expect(r.shown).toMatch(/^Earlier, 9:00–\d+:\d\d · \d+ subjects(: from Subject 0 about the holiday rota.*)?$/);
+  expect(r.lines).toBeLessThanOrEqual(3.5);
+  // A screen reader still hears every name.
+  expect(r.spoken).toContain('Subject 1 about the holiday rota');
+});
+
+// ---- The fit, fuzzed --------------------------------------------------------------
+// Random server-shaped maps, text sizes, window sizes, a Now line and a status
+// line; after each render, what any fit must hold. A reviewer's fuzz found a
+// chapter showing an action while its decision was out (seed 130); these
+// checks are what catch that class of thing.
+
+function rng(seed) {
+  let x = seed >>> 0;
+  return () => {
+    x = (x * 1664525 + 1013904223) >>> 0;
+    return x / 4294967296;
+  };
+}
+const FUZZ_WORDS = ('coverage vacation agency badge transport beds parking payroll training audit pharmacy laundry ' +
+  'security catering linen radiology night shift nurses porter backlog quote renewal budget rota manager ' +
+  'deputy approve contracts quarter January Friday December floor waits hours weekend emergency department').split(' ');
+const fuzzWords = (r, n) => Array.from({ length: n }, () => FUZZ_WORDS[Math.floor(r() * FUZZ_WORDS.length)]).join(' ');
+const fuzzCut = (text, limit) => (text.length <= limit ? text : `${text.slice(0, limit).split(' ').slice(0, -1).join(' ') || text.slice(0, limit)}…`);
+
+function fuzzMap(r) {
+  const nSub = 1 + Math.floor(r() * 16);
+  const upTo = 10 + Math.floor(r() * 130);
+  const nCh = Math.min(24, nSub + Math.floor(r() * (24 - nSub + 1)));
+  const seq = Array.from({ length: nSub }, (_, i) => i);
+  while (seq.length < nCh) {
+    const sIdx = Math.floor(r() * nSub);
+    const first = seq.indexOf(sIdx);
+    seq.splice(first + 1 + Math.floor(r() * (seq.length - first)), 0, sIdx);
+  }
+  const chs = seq.filter((x, i) => i === 0 || seq[i - 1] !== x);
+  const minutes = [];
+  let m = 0;
+  for (let i = 0; i < chs.length; i += 1) {
+    minutes.push(m);
+    m += 1 + Math.floor(r() * Math.max(1, upTo / chs.length));
+  }
+  const subjects = [];
+  for (let i = 0; i < nSub; i += 1) {
+    const visits = chs.map((x, j) => (x === i ? minutes[j] : null)).filter((x) => x !== null);
+    if (!visits.length) continue;
+    const latest = visits.at(-1);
+    const points = [];
+    for (let k = Math.floor(r() * 4); k > 0; k -= 1) {
+      const kind = ['decided', 'action', 'open', 'point'][Math.floor(r() * 4)];
+      points.push({
+        kind,
+        text: fuzzCut(fuzzWords(r, 2 + Math.floor(r() * 11)), 90),
+        short: r() < 0.6 ? fuzzCut(fuzzWords(r, 1 + Math.floor(r() * 4)), 36) : '',
+        who: kind === 'action' && r() < 0.8 ? ['Priya', 'Tom', 'Dev'][Math.floor(r() * 3)] : '',
+        link: '',
+        at: latest + Math.floor(r() * 3),
+      });
+    }
+    subjects.push({ id: `s${i + 1}`, title: fuzzCut(`T${i} ${fuzzWords(r, 1 + Math.floor(r() * 5))}`, 48), visits, points });
+  }
+  for (const sub of subjects) {
+    for (const p of sub.points) {
+      if (r() < 0.15) {
+        const o = subjects[Math.floor(r() * subjects.length)];
+        if (o.id !== sub.id) p.link = o.id;
+      }
+    }
+  }
+  return { subjects, upTo: Math.max(upTo, m) };
+}
+
+const FUZZ_SEEDS = [15, 89, 100, 124, 130, 133, 193, 194, 209, 301, 351, ...Array.from({ length: 29 }, (_, i) => 1000 + i)];
+
+test('the fit keeps its rules on forty random maps', async ({ page }) => {
+  test.setTimeout(120000);
+  const problems = [];
+  await boot(page, state({ map: null, now: null }));
+  for (const seed of FUZZ_SEEDS) {
+    const r = rng(seed);
+    const map = fuzzMap(r);
+    const scale = [1, 1, 1.12, 1.25][Math.floor(r() * 4)];
+    const size = [{ width: 576, height: 1080 }, { width: 432, height: 810 }, { width: 900, height: 1080 }, { width: 576, height: 800 }][Math.floor(r() * 4)];
+    const now = r() < 0.85 ? { subject: '', title: fuzzWords(r, 2), gist: fuzzCut(fuzzWords(r, 2 + Math.floor(r() * 10)), 72), atMin: map.upTo } : null;
+    const status = r() < 0.25
+      ? { state: 'error', message: 'Map not updated — trying again in two minutes (the home server was too slow).' }
+      : { state: 'listening', message: '' };
+    await page.setViewportSize(size);
+    await page.evaluate((x) => localStorage.setItem('meetingmaster.textscale.v1', x), String(scale));
+    await page.evaluate(() => window.dispatchEvent(new StorageEvent('storage', { key: 'meetingmaster.textscale.v1' })));
+    await push(page, state({ map, now, status, startedAt: NINE, nextRebuildAt: NINE + (map.upTo + 10) * 60000 }));
+    await page.waitForTimeout(20);
+    const found = await page.evaluate((subjects) => {
+      const out = [];
+      const inner = document.getElementById('map-inner');
+      if (inner.offsetHeight > document.getElementById('map-body').clientHeight) out.push('the column does not fit');
+      const KIND = { decided: 'd', open: 'q', action: 'a', point: 'p' };
+      const byTitle = new Map(subjects.map((x) => [x.title, x]));
+      const count = (root, k) => root.querySelectorAll(`.pt > .mk-${k}`).length;
+      for (const li of document.querySelectorAll('.ch:not(.old)')) {
+        const sub = byTitle.get(li.querySelector('.ttl').textContent.trim());
+        if (!sub) continue;
+        const has = (k) => sub.points.filter((p) => KIND[p.kind] === k).length;
+        const topOut = count(li, 'd') < has('d') || count(li, 'q') < has('q');
+        if (topOut && count(li, 'a') + count(li, 'p') > 0) out.push(`${sub.title}: a lesser point shows while a decision or open question is out`);
+        if (li.classList.contains('cur') && sub.points.length && !li.querySelector('.pt')) out.push(`${sub.title}: the current chapter shows no point`);
+      }
+      // The count line says exactly what is not on screen.
+      const total = (k) => subjects.reduce((n, x) => n + x.points.filter((p) => KIND[p.kind] === k).length, 0);
+      const miss = { d: total('d') - count(document, 'd'), q: total('q') - count(document, 'q'), a: total('a') - count(document, 'a') };
+      const parts = [];
+      if (miss.d) parts.push(`${miss.d} decided`);
+      if (miss.q) parts.push(`${miss.q} open`);
+      if (miss.a) parts.push(`${miss.a} action${miss.a === 1 ? '' : 's'}`);
+      const line = document.querySelector('.unshown > span[aria-hidden="true"]');
+      const said = line ? line.textContent : '';
+      const want = parts.length ? `Not shown, to fit: ${parts.join(' · ')}` : '';
+      if (said !== want) out.push(`count line "${said}", expected "${want}"`);
+      // The key names exactly the marks on screen.
+      const drawn = [['d', 'Decided'], ['q', 'Open'], ['a', 'Action']].filter(([k]) => count(document, k)).map(([, w]) => w).join('');
+      const key = document.getElementById('map-legend').textContent;
+      if (key.replace('Back to', '') !== drawn) out.push(`key "${key}" for marks "${drawn}"`);
+      return out;
+    }, map.subjects);
+    for (const f of found) problems.push(`seed ${seed} (text ${scale}, ${size.width}×${size.height}): ${f}`);
+  }
+  expect(problems).toEqual([]);
 });

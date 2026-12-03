@@ -213,8 +213,14 @@ function stop() {
  */
 function transcriptionLost() {
   if (!running) return;
+  const had = Boolean(map && map.subjects && map.subjects.length);
   stop();
-  status('lost', 'Live transcription stopped, so the map is no longer updating. The recording goes on.');
+  status(
+    'lost',
+    had
+      ? 'Live transcription stopped, so the map is no longer updating. The recording goes on.'
+      : 'Live transcription stopped, so the map cannot be built. The recording goes on.'
+  );
 }
 
 /** The map window wants the Now line (open, toggle on) or not. */
@@ -343,8 +349,11 @@ async function prepare(gen) {
       status('off', 'The meeting map is switched off on the home server.');
       return;
     }
+    // The log only. A status here was overwritten by "listening" in the same
+    // tick, so the TV never showed it; and the room needs no word about
+    // settings — if the server is really out of reach, the first rebuild
+    // fails and says so in the room's terms.
     console.warn('[liveMap] /live/config failed, using defaults:', short(err));
-    status('waiting', `The map is using its default settings (${failureKind(err)}).`);
   }
 
   if (!isCurrent(gen)) return;
