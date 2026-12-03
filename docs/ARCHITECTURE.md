@@ -450,8 +450,8 @@ Turned back on mid-meeting, the next line comes five seconds later. A Now line
 older than six minutes, or one left when live transcription stopped, reads
 *Last heard*; after the meeting, *Last discussed*. When the room has gone back
 to a subject the map has not caught up with yet, it reads *Now · back to …*,
-so the line and the highlighted chapter never name two subjects with no
-reason.
+and on a subject the map does not have at all, *Now · new: …*, so the line and
+the highlighted chapter never name two subjects with no reason.
 
 **Bounded by subject count, not meeting length.** The previous map has its own
 budget, separate from the transcript window. Both grow, for unrelated reasons,
@@ -477,9 +477,29 @@ says so — the header reads *Map stopped* (the meeting goes on), not a minute
 count over a map that is no longer moving; with no map yet, the body says the
 map cannot be built. Those messages are plain words for the room: the raw
 error goes to the console. The transcriber's self-stop hook does this at once, and each
-tick checks again in case it did not. A failure on the TV is named by kind
-(home server error, not reachable, too slow, Google Drive relay), with the full
-error in the log. `mapLoop.test.js` runs these on a mock clock.
+tick checks again in case it did not. A failure on the TV is named by kind,
+with a next step where there is one (the connection code not accepted, the AI
+on the home server failed, not reachable, too slow, not set up in Settings,
+Google Drive relay), with the full error in the log. A retry keeps the busy or
+failed line up until it works: the line is not blanked for the ask, so it
+neither flickers nor stops saying the map is stale while a slow retry runs.
+A meeting that ends with no map says why (the last failure, the server busy,
+or too little said), never "turn on Live transcript" when it was on.
+`mapLoop.test.js` runs these on a mock clock.
+
+**The map holds still between rebuilds** (the board's promise). The fit
+measures the room between the header and the Now line, and that room changes
+every couple of minutes. So the renderer keeps a fit until the map, the
+window, the Text size, the contrast or the faces change, and redoes it only
+when what it shows would no longer fit (a status line appearing, say, takes
+room once; its going gives nothing back until the next rebuild). A fit made
+afresh sets aside room for the tallest Now line the meeting has had, so a Now
+line moves the map only the first time one that tall arrives. Reserving room
+for the tallest possible Now line from the start would never move, but costs
+decisions in every meeting. The header never promises a rebuild time already
+past: while one is in flight it says *updating now*. The *Meeting map* button
+shows whether or not a recording is running, so the window can be put on the
+TV before the meeting and read after it.
 
 **Not built yet.** The board the owner chose (AHMC repository,
 `studio/notation-meeting-map.html`) has the home server transcribe the meeting

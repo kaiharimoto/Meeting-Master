@@ -103,7 +103,7 @@ let nowWanted = false;
 const NOW_RESUME_MS = 5000;
 
 function freshLoop() {
-  return { timer: null, inFlight: false, failures: 0, mark: 0, busy: false };
+  return { timer: null, inFlight: false, failures: 0, mark: 0, busy: false, why: '' };
 }
 let rebuild = freshLoop();
 let nowLoop = freshLoop();
@@ -184,6 +184,9 @@ function start() {
  * (or idle()) is what clears it.
  */
 function stop() {
+  const wasRunning = running;
+  const last = loopStatus;
+  const lastWhy = rebuild.why;
   sessionGeneration += 1;
   running = false;
   clearTimers();
@@ -198,6 +201,16 @@ function stop() {
   nextRebuildAt = 0;
   if (map && map.subjects && map.subjects.length > 0) {
     status('stopped', 'The meeting has ended.');
+  } else if (wasRunning && loopStatus.state !== 'off') {
+    // A meeting ended with no map. Say why, not "turn on Live transcript":
+    // it was on.
+    let why = 'The meeting ended before there was enough to map.';
+    if (last.state === 'waiting') {
+      why = 'The meeting ended before a map could be built: the home server was busy with other work.';
+    } else if (last.state === 'error' && lastWhy) {
+      why = `The meeting ended before a map could be built (${lastWhy}).`;
+    }
+    status('stopped', why);
   } else if (loopStatus.state !== 'off') {
     status('idle', '');
   } else {
@@ -266,17 +279,23 @@ function short(err) {
   return text.length > 160 ? `${text.slice(0, 160)}…` : text;
 }
 
-/** What went wrong, in four or five words. */
+/** What went wrong, in a few words with a next step where there is one. */
 function failureKind(err) {
   const text = String((err && err.message) || '');
-  if (err && err.status) return `home server error ${err.status}`;
+  const code = err && err.status;
+  if (code === 401) return "the home server did not accept this laptop's connection code — paste it again in Settings";
+  if (code === 502) return 'the AI on the home server failed — see its log';
+  if (code >= 500) return 'the home server failed — see its log';
+  if (code) return `home server error ${code}`;
   if (/Google Drive/i.test(text)) return 'Google Drive relay';
-  if ((err && err.name === 'TimeoutError') || /in time|timed? ?out/i.test(text)) {
-    return 'the home server was too slow';
-  }
+  if (err && err.name === 'TimeoutError') return 'the home server was too slow';
+  // Before the timeout words: a peer that cannot be reached fails with
+  // "Connect Timeout Error" inside "Could not reach the home server…".
   if (/could not reach|ECONN|ENOTFOUND|EHOSTUNREACH|fetch failed/i.test(text)) {
     return 'home server not reachable';
   }
+  if (/in time|timed? ?out/i.test(text)) return 'the home server was too slow';
+  if (/not configured|not set|connection code/i.test(text)) return 'the home server is not set up in Settings';
   return 'unexpected error';
 }
 
@@ -415,7 +434,13 @@ async function rebuildTick() {
   const chunk = liveTranscriber.getTimedText(from, cfg.windowChars, rebuild.mark);
   let caughtUp = true;
   try {
-    status('asking', map ? 'Rebuilding the map…' : 'Building the map…');
+    // A retry keeps saying what is wrong until it has worked: blanking the
+    // line for the length of each ask made it flicker every 30 s while the
+    // server was busy, re-announced it each time, and left the TV with no
+    // sign the map was stale for most of a slow retry.
+    if (!['waiting', 'error'].includes(loopStatus.state)) {
+      status('asking', map ? 'Rebuilding the map…' : 'Building the map…');
+    }
     const result = await homeClient.postLiveMap(
       {
         transcriptWindow: chunk.text,
@@ -449,6 +474,7 @@ async function rebuildTick() {
       return;
     }
     rebuild.failures += 1;
+    rebuild.why = failureKind(err);
     // The TV says what happens next, in words a room can read; the raw
     // error is for the log, not the wall.
     console.warn('[liveMap] rebuild failed:', short(err));

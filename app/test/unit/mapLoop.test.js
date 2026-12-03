@@ -236,7 +236,7 @@ test('a failed rebuild keeps the map, retries in two minutes, and says so', asyn
   // the log, not the TV.
   assert.equal(
     h.last().status.message,
-    'Map not updated — trying again in two minutes (home server error 502).'
+    'Map not updated — trying again in two minutes (the AI on the home server failed — see its log).'
   );
   await advance(t, 2 * MIN);
   assert.equal(h.calls.map.length, 3, 'retried sooner than the interval');
@@ -269,6 +269,67 @@ test('a busy GPU is retried in thirty seconds; a switched-off map stops', async 
   h.say(900);
   await advance(t, 30 * MIN);
   assert.equal(h.calls.map.length, asked, 'no more asks once it is switched off');
+});
+
+test('a retry keeps the busy or failed line up until it works: no blank line while it asks', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const h = load();
+  await startLoops(h);
+  h.say(900);
+  h.replies.map.push(httpError(409), httpError(409));
+  let release;
+  h.replies.map.push(() => new Promise((r) => (release = r)));
+  await advance(t, 5 * MIN);
+  assert.equal(h.last().status.state, 'waiting');
+  const from = h.events.length;
+  await advance(t, 30000); // second busy answer
+  await advance(t, 30000); // third ask: in flight
+  assert.equal(h.calls.map.length, 3);
+  const states = h.events.slice(from).map((e) => e.status.state);
+  assert.ok(!states.includes('asking'), `the line never blanked: ${states.join(', ')}`);
+  assert.equal(h.last().status.state, 'waiting');
+  release(MAP_A);
+  await settle();
+  assert.equal(h.last().status.state, 'listening', 'cleared once it worked');
+
+  // The same for a failure: "Map not updated" stays through the retry.
+  h.say(900);
+  h.replies.map.push(new TypeError('fetch failed'));
+  let release2;
+  h.replies.map.push(() => new Promise((r) => (release2 = r)));
+  await advance(t, 10 * MIN);
+  assert.equal(h.last().status.state, 'error');
+  await advance(t, 2 * MIN);
+  assert.equal(h.last().status.state, 'error', 'still says the map is stale while it retries');
+  release2(MAP_B);
+  await settle();
+  assert.equal(h.last().status.state, 'listening');
+});
+
+test('a meeting that ends with no map says why, and never "turn on Live transcript"', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  let h = load();
+  await startLoops(h);
+  h.say(900);
+  h.replies.map.push(new TypeError('fetch failed'));
+  await advance(t, 5 * MIN);
+  h.liveMap.stop();
+  assert.equal(h.last().status.state, 'stopped');
+  assert.equal(h.last().status.message, 'The meeting ended before a map could be built (home server not reachable).');
+
+  h = load();
+  await startLoops(h);
+  h.say(900);
+  h.replies.map.push(httpError(409));
+  await advance(t, 5 * MIN);
+  h.liveMap.stop();
+  assert.equal(h.last().status.message, 'The meeting ended before a map could be built: the home server was busy with other work.');
+
+  h = load();
+  await startLoops(h);
+  await advance(t, 2 * MIN); // a short meeting: nothing to map yet
+  h.liveMap.stop();
+  assert.equal(h.last().status.message, 'The meeting ended before there was enough to map.');
 });
 
 test('more speech than one rebuild carries is caught up in order, not skipped', async (t) => {
@@ -481,7 +542,18 @@ test('nothing new is an empty slice, not an error', () => {
 test('failures are named by kind, never by their raw text', () => {
   const { liveMap } = load();
   const kind = liveMap.__test.failureKind;
-  assert.equal(kind(httpError(500)), 'home server error 500');
+  assert.equal(kind(httpError(500)), 'the home server failed — see its log');
+  assert.equal(kind(httpError(502)), 'the AI on the home server failed — see its log');
+  assert.equal(kind(httpError(401)), "the home server did not accept this laptop's connection code — paste it again in Settings");
+  assert.equal(kind(httpError(404)), 'home server error 404');
+  // A Tailscale peer that cannot be reached: undici's connect timeout, inside
+  // homeClient's "Could not reach" (doFetch), is not a slow server.
+  assert.equal(
+    kind(new Error('Could not reach the home server while asking for the meeting map (Connect Timeout Error (attempted address: 100.64.0.2:8080, timeout: 10000ms)). Check HOME_SERVER_URL and that the server (and Tailscale) is up.')),
+    'home server not reachable'
+  );
+  assert.equal(kind(new Error('The home server did not respond in time while asking for the meeting map.')), 'the home server was too slow');
+  assert.equal(kind(new Error('HOME_SERVER_URL is not set.')), 'the home server is not set up in Settings');
   assert.equal(kind(new Error('Google Drive answered 403')), 'Google Drive relay');
   const timeout = new Error('timed out');
   timeout.name = 'TimeoutError';
@@ -559,7 +631,7 @@ test('a first rebuild that fails says the map is not built yet, not that it was 
   h.say(900);
   h.replies.map.push(httpError(500));
   await advance(t, 5 * MIN);
-  assert.equal(h.last().status.message, 'Map not built yet — trying again in two minutes (home server error 500).');
+  assert.equal(h.last().status.message, 'Map not built yet — trying again in two minutes (the home server failed — see its log).');
 });
 
 test('three failures in a row back off to the full interval, and say so', async (t) => {
@@ -574,7 +646,7 @@ test('three failures in a row back off to the full interval, and say so', async 
   await advance(t, 2 * MIN); // failure 2
   await advance(t, 2 * MIN); // failure 3
   assert.equal(h.calls.map.length, 4);
-  assert.equal(h.last().status.message, 'Map not updated — trying again at the next rebuild (home server error 500).');
+  assert.equal(h.last().status.message, 'Map not updated — trying again at the next rebuild (the home server failed — see its log).');
   await advance(t, 2 * MIN);
   assert.equal(h.calls.map.length, 4, 'not two minutes after the third');
   await advance(t, 8 * MIN);

@@ -298,6 +298,8 @@ test('the header shows the minutes so far, and the Now line what is being said',
 });
 
 test('turning the Now line off brings back how fresh the map is, and is remembered', async ({ page }) => {
+  // 10:31, in the meeting: the next rebuild (10:40) is still ahead.
+  await page.clock.install({ time: NINE + 91 * 60000 });
   await boot(page, state());
   const toggle = page.locator('#map-now-toggle');
   await expect(toggle).toHaveAttribute('aria-pressed', 'true');
@@ -847,8 +849,9 @@ test('the Now line says "back to" when the talk returned to a subject the map ha
   // yet is new, not a return.
   await push(page, state());
   await expect(page.locator('#map-now-title')).toHaveText('Now · Next steps');
+  // A subject the map does not have at all is new, not a return.
   await push(page, state({ now: { subject: '', title: 'Parking', gist: 'Staff lot closes', atMin: 90 } }));
-  await expect(page.locator('#map-now-title')).toHaveText('Now · Parking');
+  await expect(page.locator('#map-now-title')).toHaveText('Now · new: Parking');
 });
 
 test('a failed save before the first map still says so', async ({ page }) => {
@@ -1060,4 +1063,104 @@ test('the fit keeps its rules on forty random maps', async ({ page }) => {
     for (const f of found) problems.push(`seed ${seed} (text ${scale}, ${size.width}×${size.height}): ${f}`);
   }
   expect(problems).toEqual([]);
+});
+
+// ---- Round 5 ------------------------------------------------------------------
+
+test('between rebuilds the map holds still: a Now line moves it only when taller than any before', async ({ page }) => {
+  await page.clock.install({ time: NINE + 119 * 60000 });
+  const nowLine = (gist) => ({ subject: 's23', title: 'Subject number 23', gist, atMin: 118 });
+  await boot(page, state({ map: longMeeting(), now: nowLine('Owners and dates'), nextRebuildAt: NINE + 125 * 60000 }));
+  const snap = () => page.evaluate(() => document.getElementById('map-inner').innerHTML);
+  const fits = () => page.evaluate(() =>
+    document.getElementById('map-inner').offsetHeight <= document.getElementById('map-body').clientHeight);
+  const first = await snap();
+  expect(await fits()).toBe(true);
+  // Ten ordinary Now lines, one to three lines long. The map moves only when
+  // a Now line taller than any before needs the room — and never back.
+  const gists = [
+    'Yes',
+    'Who covers the twenty-fifth',
+    'Owners and dates for each item, and who checks them',
+    'Porters or beds',
+    'The night rota is agreed except for the twenty-sixth',
+    'Training plan for the night shift',
+    'Agency spend is twelve percent over budget this quarter',
+    'Badge-in goes live in January',
+    'Next meeting',
+    'Who covers the night of the twenty-fifth, and who covers the night after it',
+  ];
+  const nowHeight = () => page.evaluate(() => document.getElementById('map-now').offsetHeight);
+  let tallest = await nowHeight();
+  let before = first;
+  let moves = 0;
+  for (const g of gists) {
+    await push(page, { now: nowLine(g) });
+    const h = await nowHeight();
+    const after = await snap();
+    if (h <= tallest) expect(after, `after "${g}"`).toBe(before);
+    else if (after !== before) moves += 1;
+    tallest = Math.max(tallest, h);
+    before = after;
+    expect(await fits()).toBe(true);
+  }
+  expect(moves).toBeLessThanOrEqual(2);
+  // A rebuild is when the map changes: fitted afresh.
+  const next = longMeeting();
+  next.subjects[23].points.push(point('decided', 'One more decision', 119));
+  next.upTo = 125;
+  await push(page, { map: next });
+  expect(await snap()).not.toBe(before);
+  expect(await fits()).toBe(true);
+});
+
+test('a status line that costs the map room takes it once, and its going moves nothing back', async ({ page }) => {
+  await page.clock.install({ time: NINE + 119 * 60000 });
+  await boot(page, state({
+    map: longMeeting(),
+    now: { subject: 's23', title: 'Subject number 23', gist: 'Owners and dates', atMin: 118 },
+    nextRebuildAt: NINE + 125 * 60000,
+  }));
+  const snap = () => page.evaluate(() => document.getElementById('map-inner').innerHTML);
+  const first = await snap();
+  const busy = { state: 'waiting', message: 'The home server is busy with other work — the map will update when it is free.' };
+  await push(page, { status: busy });
+  const during = await snap();
+  // The line needs room the map was using (else this test proves nothing).
+  expect(during).not.toBe(first);
+  expect(await page.evaluate(() =>
+    document.getElementById('map-inner').offsetHeight <= document.getElementById('map-body').clientHeight)).toBe(true);
+  // Retries, Now lines and the line going: no swapping back and forth.
+  await push(page, { status: busy });
+  await push(page, { now: { subject: 's23', title: 'Subject number 23', gist: 'Yes', atMin: 119 } });
+  expect(await snap()).toBe(during);
+  await push(page, { status: { state: 'listening', message: '' } });
+  expect(await snap()).toBe(during);
+});
+
+test('a Now line on a subject the map has not caught up with says it is new', async ({ page }) => {
+  await page.clock.install({ time: NINE + 91 * 60000 });
+  await boot(page, state({ now: { subject: '', title: 'Flu vaccination compliance', gist: 'Rates by unit', atMin: 90 } }));
+  await expect(page.locator('#map-now-title')).toHaveText('Now · new: Flu vaccination compliance');
+  // A subject the map has, under its own title, is not new.
+  await push(page, { now: { subject: '', title: 'Next steps', gist: 'Owners and dates', atMin: 90 } });
+  await expect(page.locator('#map-now-title')).toHaveText('Now · Next steps');
+});
+
+test('with the Now line off, the header never promises a time already past', async ({ page }) => {
+  await page.clock.install({ time: NINE + 101 * 60000 });
+  await boot(page, state({ nextRebuildAt: NINE + 100 * 60000, status: { state: 'asking', message: 'Rebuilding the map…' } }), { now: '0' });
+  await expect(page.locator('#map-rebuilt')).toHaveText('Map up to 10:30 · updating now');
+  await push(page, { status: { state: 'error', message: 'Map not updated — trying again in two minutes (home server not reachable).' } });
+  await expect(page.locator('#map-rebuilt')).toHaveText('Map up to 10:30');
+  await push(page, { nextRebuildAt: NINE + 103 * 60000 });
+  await expect(page.locator('#map-rebuilt')).toHaveText('Map up to 10:30 · next about 10:43');
+});
+
+test('a meeting that ended with no map says why, not to turn on Live transcript', async ({ page }) => {
+  await boot(page, state({
+    map: null, now: null, live: false, startedAt: 0,
+    status: { state: 'stopped', message: 'The meeting ended before a map could be built (home server not reachable).' },
+  }));
+  await expect(page.locator('#map-empty')).toHaveText('The meeting ended before a map could be built (home server not reachable).');
 });
