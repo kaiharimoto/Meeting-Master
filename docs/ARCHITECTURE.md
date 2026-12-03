@@ -522,6 +522,82 @@ dashboard (which therefore works even before first-run setup).
 | `GET /events` | `GET /setup/events` | Server-Sent Events: `hello` snapshot (`serverTime, configured, version, jobs[]`), then `job` (trimmed record on every store change) and `log` (`{line}`) events, `: ping` comments every 15 s, `Last-Event-ID` replay from a 256-event ring. |
 | `GET /logs/tail?lines=200` | `GET /setup/logs` | `{"lines": [...]}` from an in-memory 500-line log ring (`RingLogHandler`). |
 
+### The Google Drive relay (v0.24.0)
+
+From the owner's workplace the laptop cannot reach the home PC at all —
+Tailscale does not get through — but both computers reach Google Drive. So a
+folder in Drive becomes a mailbox, and the protocol is the HTTP API above,
+written down as files. Setup for the owner: `docs/SETUP_DRIVE.md`.
+
+| File | Written by | Holds |
+| --- | --- | --- |
+| `blob-<rid>-<field>` | laptop, FIRST | an attached file (the recording, the PDF) |
+| `req-<rid>.json` | laptop | `{v, rid, method, path, query, auth, json \| form, files: {field: {id, name, type}}, deadline}` |
+| `res-<rid>.json` | server | `{v, rid, status, contentType, encoding: utf-8 \| base64, body}` |
+| `server.json` | server, every minute | the heartbeat: `{v, version, at}` |
+
+Every file is found by its `appProperties` (`{notation: kind, rid}`), never by
+name or folder. The server marks a request it has taken with a `claimed`
+property, answers it, then deletes the request and its attachments; the
+laptop reads the answer once and deletes it. `drive.file` is the only Drive
+scope: each end sees only files made through the one OAuth client, which is
+why both machines must load the **same** Desktop-app client file and sign in
+to the **same** account — two clients see two empty folders, which looks
+exactly like a home PC that never answers.
+
+**The server answers by calling itself.** `relay/poller.py` runs each request
+through the app in-process (httpx's ASGI transport) with the laptop's own
+bearer token, so every route behaves exactly as over Tailscale and none is
+re-implemented. An allow-list keeps it to the laptop's routes (never `/setup`,
+`/admin`, `/events`, `/updates`), and the in-process caller is not loopback,
+so the `/setup` guard would refuse it anyway. It looks every 30 s, and every
+5 s for 15 minutes after a request. A request found after its deadline is
+answered `410`, not run (nobody is waiting, and a stale upload would make a
+meeting the laptop gave up on); one claimed by a previous run that died is
+answered `503`, not re-run. Unread answers are swept after an hour, except an
+upload's: it carries the job id, the laptop may stay shut for days, and it is
+kept for 30.
+
+**The laptop chooses per call** (`app/src/main/transport.js`, Settings → *Reach
+the home server*): `direct`, `drive`, or `auto`. Auto asks `/health` directly
+(4 s), remembers the answer for a minute, and a call that cannot reach the
+server switches to Drive at once. Without a Drive sign-in every call goes
+direct, exactly as before the relay. `homeClient.call()` is the one place a
+call is sent either way, and a relayed answer comes back as a fetch
+`Response`, so callers cannot tell the difference except by time: every
+timeout gets 75 s on top through Drive, and none is shorter than 90 s.
+
+**An upload through Drive does not wait for its job.** The home PC may be
+asleep. The upload returns as soon as the recording is in Drive, with a
+stand-in id, `drive:<rid>`, which the app keeps as the meeting's job id for
+good; `drive/jobs.js` records the real job id once the server's answer is
+read, and every later call maps it. Until then the job reads
+`drive_waiting`, with a note built from the heartbeat (never checked / last
+checked at … / checks every half minute). A refusal (`410`, `503`, `401`) is
+recorded too, because the answer is gone once read: the job fails and stays
+failed, as a *handover* failure that offers uploading again rather than
+*Retry AI*. Uploads through Drive run the AI without stopping at the names
+checkpoint — nobody may be at the laptop to click *Start AI* — and
+`jobNotifier.js` raises a desktop notification when a job the app is
+following turns ready or failed while the window is not in front.
+
+**Sign-in.** Both ends use Google's documented desktop flow: the system
+browser, a one-shot listener on `127.0.0.1` at a free port, PKCE, and a
+checked `state`. The laptop keeps the refresh token sealed by the OS key store
+(Electron `safeStorage`), and refuses to keep it where there is none; the home
+PC keeps it in its data folder beside its other secrets. Drive calls on the
+laptop use Electron's `net.fetch`, so a workplace proxy applies as it does in
+the browser. A consent screen left in *Testing* expires refresh tokens after
+seven days; the sign-out message says so.
+
+**Tested against documentation, not yet against Google.** `tests/drive_fake.py`
+and `app/test/unit/helpers/fakeGoogle.js` answer as Google's REST API is
+documented to. Nobody has run the relay against the real service from this
+repository yet; when the first real run disagrees, the fakes change to what
+was observed, dated (the stub lesson in CLAUDE.md). `test_relay_parity.py`
+runs the laptop's real `relay.js` under Node against the server's real poller
+over one folder, so a field renamed on one end fails a test.
+
 ### Remote server administration (v0.21.0)
 
 Every server setting used to be reachable from exactly one place: the dashboard
@@ -652,6 +728,9 @@ both the main process (`src/main/ipc.js`) and the preload script.
 | `map:capture` | map window → main | `mapCapture() -> {ok, png}` — Save as PNG, captured by the main process, base64 |
 | `map:state` | **main → BOTH windows** | `onMapState(cb)` — the whole map on every change |
 | `file:saveBinary` | renderer → main | `saveBinaryFile(filePath, base64)` — the generic sibling of `file:saveText`, for the map's PNG export |
+| `drive:state` | renderer → main | `driveState() -> {clientSaved, clientId, signedIn, email, signingIn}` — local only (`handleLocal`) |
+| `drive:loadClient` | renderer → main | `driveLoadClient()` — a file dialog for the Desktop-app client JSON; a different client signs the laptop out |
+| `drive:connect` / `drive:disconnect` | renderer → main | the Google sign-in through the system browser, and forgetting it |
 
 The preload exposes exactly this surface via `contextBridge` — no
 `ipcRenderer`, no Node globals. `getConfig()` reports `hasToken` as a boolean

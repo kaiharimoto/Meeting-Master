@@ -81,6 +81,13 @@ The day-to-day flow is the "Repeatable per-meeting workflow" in the
   theme until you choose one explicitly. Press <kbd>?</kbd> anywhere for the
   keyboard-shortcut list.
 
+## 7. Somewhere Tailscale cannot reach (optional)
+
+If the laptop is used on a network that blocks Tailscale but lets Google Drive
+through (at work, say), set up the **Google Drive relay**: recordings and
+requests go through a folder in your Drive and the home PC answers there. It
+takes about fifteen minutes, once: [SETUP_DRIVE.md](SETUP_DRIVE.md).
+
 ---
 
 **Developers** running the app from source (`npm start`): see the Development

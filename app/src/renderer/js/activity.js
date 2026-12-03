@@ -14,6 +14,9 @@ const STEPS = [
   { key: 'ready', label: 'Ready' },
 ];
 const STEP_INDEX = Object.fromEntries(STEPS.map((s, i) => [s.key, i]));
+// Waiting in Google Drive for the home PC to collect it is the step before
+// the queue, not a step of its own on the server.
+STEP_INDEX.drive_waiting = 0;
 const DONE_STATES = new Set(['ready', 'pdf_received', 'emailed']);
 const LOG_CAP = 1000;
 

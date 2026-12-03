@@ -399,7 +399,17 @@ async function pollOnce() {
   // Let passive views (the Activity pipeline) re-render on each poll result.
   document.dispatchEvent(new CustomEvent('mm:job'));
 
-  if (job.state === 'failed') {
+  if (job.state === 'failed' && job.handover) {
+    // Sent through Google Drive and refused before it became a job: there is
+    // no AI run to retry, only the upload to send again.
+    stopPolling();
+    showError(job.error || 'The home PC did not take the recording. Upload it again.');
+    showProblem({
+      id: 'pipeline',
+      title: 'The recording did not reach the home PC',
+      detail: job.error || 'The home PC did not take the recording. Upload it again.',
+    });
+  } else if (job.state === 'failed') {
     stopPolling();
     showError(`AI processing failed on the home server${job.error ? `: ${job.error}` : '.'}`);
     // Persistent card with the remedies attached — a failed pipeline stage is
@@ -479,7 +489,7 @@ async function pollOnce() {
     // Append a live percentage when the server reports one (transcription),
     // plus a projected time remaining — waiting with an ETA feels completely
     // different from waiting without one.
-    let text = friendlyState(job.state);
+    let text = job.relayNote || friendlyState(job.state);
     if (typeof job.progress === 'number' && job.progress > 0) {
       text += ` — ${job.progress}%`;
       if (job.state === 'transcribing' && transcribeStartedAt && job.progress >= 5) {

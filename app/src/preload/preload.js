@@ -120,6 +120,10 @@ contextBridge.exposeInMainWorld('api', {
   mapNotice: (reason) => call(CHANNELS.MAP_NOTICE, reason),
   mapCapture: () => call(CHANNELS.MAP_CAPTURE),
   mapNowWanted: (on) => call(CHANNELS.MAP_NOW_WANTED, Boolean(on)),
+  driveState: () => call(CHANNELS.DRIVE_STATE),
+  driveLoadClient: () => call(CHANNELS.DRIVE_LOAD_CLIENT),
+  driveConnect: () => call(CHANNELS.DRIVE_CONNECT),
+  driveDisconnect: () => call(CHANNELS.DRIVE_DISCONNECT),
   onMapState: (cb) => {
     const listener = (_event, payload) => cb(payload);
     ipcRenderer.on(CHANNELS.MAP_STATE, listener);

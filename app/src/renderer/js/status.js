@@ -5,6 +5,9 @@
 const STATE_TEXT = {
   uploading: 'Uploading the recording to the home server…',
   queued: 'Waiting in the queue on the home PC…',
+  // A recording sent through Google Drive that the home PC has not collected
+  // yet (it may be asleep). The job record carries a fuller relayNote.
+  drive_waiting: 'In Google Drive, waiting for the home PC to collect it…',
   normalizing: 'Preparing the audio (16 kHz mono) on the home PC…',
   transcribing: 'Transcribing on the home PC…',
   summarizing: 'Summarizing and finding questions on the home PC…',
@@ -15,7 +18,7 @@ const STATE_TEXT = {
 };
 
 // States (including the synthetic "uploading") that show the spinner.
-const BUSY_STATES = new Set(['uploading', 'queued', 'normalizing', 'transcribing', 'summarizing']);
+const BUSY_STATES = new Set(['uploading', 'drive_waiting', 'queued', 'normalizing', 'transcribing', 'summarizing']);
 
 let lineEl = null;
 let textEl = null;

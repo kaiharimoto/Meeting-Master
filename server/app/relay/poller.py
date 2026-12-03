@@ -39,7 +39,11 @@ And three that keep it honest about time:
   answered 503 "restarted", never silently re-run.
 
 Drive is a mailbox, not storage: request, attachment and answer are deleted
-once read, and a sweep removes anything an hour old that nobody collected.
+once read, and a sweep removes anything an hour old that nobody collected —
+except the answer to an upload. That one carries the job id the recording
+became, and the laptop that sent it may stay closed for days; without the id
+it could never find its own meeting. It is a few hundred bytes, and is kept
+for thirty days.
 """
 
 from __future__ import annotations
@@ -70,6 +74,8 @@ ACTIVE_FOR_SEC = 15 * 60
 HEARTBEAT_SEC = 60
 SWEEP_SEC = 10 * 60
 STALE_SEC = 60 * 60
+# The answer to an upload (the job id), kept for a laptop that stays shut.
+JOB_ANSWER_KEEP_SEC = 30 * 24 * 60 * 60
 MAX_CONCURRENT = 4
 PROTOCOL = 1
 
@@ -155,12 +161,21 @@ class Relay:
             claimed = props.get("claimed")
             if claimed and claimed != self.boot:
                 # A previous run of this server took it and never answered.
+                try:
+                    keep = _keep_for(json.loads(await self.drive.read(fid)))
+                except (DriveError, ValueError):
+                    keep = None
                 await self._answer(rid, 503, {
                     "detail": "The home server restarted while handling this. Try again."
-                })
+                }, keep=keep)
                 await self._discard(fid, props)
                 continue
-            await self.drive.set_props(fid, {"claimed": self.boot})
+            try:
+                await self.drive.set_props(fid, {"claimed": self.boot})
+            except DriveError as exc:
+                if exc.status == 404:
+                    continue  # the laptop took it back between the list and the claim
+                raise
             self.active_until = time.monotonic() + ACTIVE_FOR_SEC
             _set(lastRequestAt=_now_iso())
             self.inflight[fid] = asyncio.create_task(self._handle(fid, rid, props))
@@ -183,8 +198,10 @@ class Relay:
 
     async def _handle(self, fid: str, rid: str, props: dict) -> None:
         async with self.sem:
+            keep = None
             try:
                 req = json.loads(await self.drive.read(fid))
+                keep = _keep_for(req)
                 status, body, ctype = await self._dispatch(rid, req)
             except DriveError as exc:
                 status, body, ctype = 502, {"detail": f"The Drive relay could not read this request: {exc}"}, None
@@ -192,7 +209,7 @@ class Relay:
                 log.exception("Drive relay: request %s failed", rid)
                 status, body, ctype = 500, {"detail": f"The Drive relay failed: {exc}"}, None
             try:
-                await self._answer(rid, status, body, ctype)
+                await self._answer(rid, status, body, ctype, keep=keep)
                 STATUS.handled += 1
             except DriveError:
                 log.exception("Drive relay: could not write the answer to %s", rid)
@@ -245,7 +262,8 @@ class Relay:
             if scratch is not None:
                 shutil.rmtree(scratch, ignore_errors=True)
 
-    async def _answer(self, rid: str, status: int, body, ctype: str | None = None) -> None:
+    async def _answer(self, rid: str, status: int, body, ctype: str | None = None,
+                      *, keep: str | None = None) -> None:
         if isinstance(body, (bytes, bytearray)):
             raw = bytes(body)
         else:
@@ -261,7 +279,10 @@ class Relay:
             "encoding": "utf-8" if textual else "base64",
             "body": raw.decode("utf-8", "replace") if textual else base64.b64encode(raw).decode(),
         }
-        await self.drive.create(f"res-{rid}.json", json.dumps(doc).encode(), {KIND: "res", "rid": rid})
+        props = {KIND: "res", "rid": rid}
+        if keep:
+            props["keep"] = keep
+        await self.drive.create(f"res-{rid}.json", json.dumps(doc).encode(), props)
 
     async def _discard(self, fid: str, props: dict) -> None:
         try:
@@ -314,8 +335,10 @@ class Relay:
         machine was asleep is hours old by the time it is read, and still
         wanted. So an attachment goes only when no request names its rid."""
         cutoff = time.time() - STALE_SEC
-        for f in await self.drive.find({KIND: "res"}, fields="id,createdTime"):
-            if _epoch(f.get("createdTime")) < cutoff:
+        job_cutoff = time.time() - JOB_ANSWER_KEEP_SEC
+        for f in await self.drive.find({KIND: "res"}, fields="id,createdTime,appProperties"):
+            kept = (f.get("appProperties") or {}).get("keep") == "job"
+            if _epoch(f.get("createdTime")) < (job_cutoff if kept else cutoff):
                 await self.drive.delete(f["id"])
         pending = {
             (f.get("appProperties") or {}).get("rid")
@@ -327,6 +350,15 @@ class Relay:
                 continue
             if _epoch(f.get("createdTime")) < cutoff:
                 await self.drive.delete(f["id"])
+
+
+def _keep_for(req) -> str | None:
+    """'job' for an upload, whose answer is the only record of the job id."""
+    if not isinstance(req, dict):
+        return None
+    if str(req.get("method") or "").upper() == "POST" and req.get("path") == "/jobs":
+        return "job"
+    return None
 
 
 def _epoch(stamp: str | None) -> float:

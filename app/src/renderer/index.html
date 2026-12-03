@@ -655,6 +655,28 @@
         </p>
       </div>
 
+      <div class="field" id="settings-drive">
+        <label for="settings-relay-mode">Reach the home server</label>
+        <select id="settings-relay-mode">
+          <option value="auto">Automatically — directly, or through Google Drive when it can't</option>
+          <option value="direct">Directly only (Tailscale)</option>
+          <option value="drive">Through Google Drive only</option>
+        </select>
+        <p class="settings-help">
+          On a network that blocks Tailscale (at work, say), the app leaves
+          recordings and requests in a Google Drive folder and the home PC
+          answers there. Both machines need the <strong>same</strong> Google
+          client file and the <strong>same</strong> Google account
+          (docs/SETUP_DRIVE.md).
+        </p>
+        <div class="settings-code-row">
+          <button id="settings-drive-client-btn" type="button" class="btn btn-secondary">Load Google client file…</button>
+          <button id="settings-drive-connect-btn" type="button" class="btn btn-secondary" disabled>Connect Google Drive</button>
+          <button id="settings-drive-disconnect-btn" type="button" class="btn btn-secondary" hidden>Disconnect</button>
+        </div>
+        <p id="settings-drive-note" class="settings-help" role="status" aria-live="polite"></p>
+      </div>
+
       <div class="field-grid">
         <div class="field">
           <label for="settings-email-mode">Email mode</label>

@@ -34,7 +34,7 @@ const COLLAPSED = {
   done: ['panel-details', 'panel-record', 'panel-qa'],
 };
 
-const BUSY_JOB_STATES = ['queued', 'normalizing', 'transcribing', 'summarizing'];
+const BUSY_JOB_STATES = ['drive_waiting', 'queued', 'normalizing', 'transcribing', 'summarizing'];
 
 export function initStage(context) {
   ctx = context;

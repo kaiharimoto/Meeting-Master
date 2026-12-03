@@ -27,6 +27,7 @@ const KEYS = [
   'LIVE_TRANSCRIPT_ENABLED',
   'LIVE_MODEL',
   'UI_ZOOM',
+  'RELAY_MODE',
 ];
 
 // Parse simple KEY=VALUE lines. Blank lines and #-comments are ignored.
@@ -72,6 +73,9 @@ const FIELD_TO_KEY = Object.freeze({
   smtpPassword: 'SMTP_APP_PASSWORD',
   // Default input device for in-app recording. The label is stored too so a
   // Windows reinstall (which reshuffles device ids) can re-match by name.
+  // How to reach the home server: 'auto' (directly when it answers, through
+  // Google Drive when it does not), 'direct', or 'drive'. Blank means auto.
+  relayMode: 'RELAY_MODE',
   micDeviceId: 'MIC_DEVICE_ID',
   micDeviceLabel: 'MIC_DEVICE_LABEL',
   // Live mid-meeting transcription: '1' = the Record panel checkbox defaults
@@ -156,6 +160,9 @@ function get() {
     liveTranscriptEnabled: val('LIVE_TRANSCRIPT_ENABLED') === '1',
     liveModel: val('LIVE_MODEL').toLowerCase() === 'base' ? 'base' : 'small',
     uiZoom: val('UI_ZOOM'),
+    relayMode: ['direct', 'drive'].includes(val('RELAY_MODE').toLowerCase())
+      ? val('RELAY_MODE').toLowerCase()
+      : 'auto',
     configPath: loadedPath || candidates[0],
   };
 }

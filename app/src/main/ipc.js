@@ -3,7 +3,7 @@
 // Registers an ipcMain.handle for every channel in shared/schema.js CHANNELS,
 // plus the main->renderer JOB_PROGRESS event.
 
-const { app, ipcMain, dialog, shell } = require('electron');
+const { app, ipcMain, dialog, shell, Notification } = require('electron');
 const { CHANNELS } = require('../shared/schema');
 const config = require('./config');
 const homeClient = require('./homeClient');
@@ -22,6 +22,9 @@ const liveMap = require('./liveMap');
 const mapWindow = require('./mapWindow');
 const miniManager = require('./miniManager');
 const adminWindow = require('./adminWindow');
+const transport = require('./transport');
+const driveLink = require('./drive/link');
+const { createJobNotifier } = require('./jobNotifier');
 
 /**
  * @param {() => import('electron').BrowserWindow|null} getMainWindow
@@ -92,7 +95,7 @@ function registerIpcHandlers(getMainWindow, hooks = {}) {
 
   handle(CHANNELS.JOB_UPLOAD, async (meeting, wavFilePath) => {
     const cfg = config.get();
-    if (!cfg.serverUrl || !cfg.bearerToken) {
+    if (!cfg.bearerToken || (!cfg.serverUrl && !transport.driveReady())) {
       throw new Error(
         'The home server is not configured yet. Create ' +
           `${cfg.configPath} with HOME_SERVER_URL and BEARER_TOKEN ` +
@@ -107,11 +110,27 @@ function registerIpcHandlers(getMainWindow, hooks = {}) {
       message: 'Uploading the recording to the home server… (large files take a while)',
     });
     try {
-      const jobId = await homeClient.uploadMeeting(meeting, wavFilePath);
+      let lastPct = -1;
+      const jobId = await homeClient.uploadMeeting(meeting, wavFilePath, {
+        // Only the Drive path reports progress: 8 MB at a time, so a slow
+        // workplace uplink shows it is moving.
+        onProgress: (sent, total) => {
+          const pct = total ? Math.floor((sent / total) * 100) : 100;
+          if (pct === lastPct) return;
+          lastPct = pct;
+          sendProgress({
+            jobId: null,
+            state: 'uploading',
+            message: `Uploading the recording to Google Drive — ${pct}%`,
+          });
+        },
+      });
       sendProgress({
         jobId,
         state: 'queued',
-        message: 'Upload complete — the home server queued the job.',
+        message: jobId.startsWith('drive:')
+          ? 'The recording is in Google Drive. The home PC will collect it, transcribe it and write the notes.'
+          : 'Upload complete — the home server queued the job.',
       });
       return { jobId };
     } catch (err) {
@@ -120,7 +139,27 @@ function registerIpcHandlers(getMainWindow, hooks = {}) {
     }
   });
 
-  handle(CHANNELS.JOB_STATUS, (jobId) => homeClient.getJob(jobId));
+  const observeJob = createJobNotifier({
+    show: ({ title, body }) => {
+      if (!Notification.isSupported()) return;
+      const note = new Notification({ title, body });
+      note.on('click', () => {
+        const win = getMainWindow();
+        if (!win || win.isDestroyed()) return;
+        if (win.isMinimized()) win.restore();
+        win.show();
+        win.focus();
+      });
+      note.show();
+    },
+  });
+
+  handle(CHANNELS.JOB_STATUS, async (jobId) => {
+    const job = await homeClient.getJob(jobId);
+    const win = getMainWindow();
+    observeJob(jobId, job, { focused: Boolean(win && !win.isDestroyed() && win.isFocused()) });
+    return job;
+  });
 
   handle(CHANNELS.JOB_SUMMARIZE_RETRY, async (jobId) => {
     if (!jobId) throw new Error('No job to re-summarize.');
@@ -393,6 +432,41 @@ function registerIpcHandlers(getMainWindow, hooks = {}) {
   handleLocal(CHANNELS.MAP_CAPTURE, () => mapWindow.capturePng());
   // The window's Now toggle, on load and on every change. Off means the Now
   // loop stops asking, not just that the line is hidden.
+  // ---- Google Drive relay -------------------------------------------------
+  // handleLocal: signing this laptop in to Google is not something the
+  // loopback dashboard (same preload, in server mode) may start.
+
+  const driveState = () => ({ ...driveLink.getAccount().state(), mode: config.get().relayMode });
+
+  handleLocal(CHANNELS.DRIVE_STATE, () => driveState());
+
+  handleLocal(CHANNELS.DRIVE_LOAD_CLIENT, async () => {
+    const result = await dialog.showOpenDialog(getMainWindow(), {
+      title: 'The Google client file (the same one the home server has)',
+      properties: ['openFile'],
+      filters: [{ name: 'Google client file', extensions: ['json'] }],
+    });
+    if (result.canceled || !result.filePaths.length) return driveState();
+    const text = require('fs').readFileSync(result.filePaths[0], 'utf8');
+    driveLink.getAccount().saveClient(text);
+    transport.reset();
+    return driveState();
+  });
+
+  handleLocal(CHANNELS.DRIVE_CONNECT, async () => {
+    await driveLink.getAccount().connect();
+    transport.reset();
+    sseClient.restart();
+    return driveState();
+  });
+
+  handleLocal(CHANNELS.DRIVE_DISCONNECT, () => {
+    driveLink.getAccount().disconnect();
+    transport.reset();
+    sseClient.restart();
+    return driveState();
+  });
+
   handleLocal(CHANNELS.MAP_NOW_WANTED, (on) => {
     liveMap.setNowWanted(Boolean(on));
     return { ok: true };
@@ -582,6 +656,7 @@ function registerIpcHandlers(getMainWindow, hooks = {}) {
       liveTranscriptEnabled: cfg.liveTranscriptEnabled,
       liveModel: cfg.liveModel,
       uiZoom: cfg.uiZoom,
+      relayMode: cfg.relayMode,
       configPath: cfg.configPath,
     };
   });
@@ -601,6 +676,7 @@ function registerIpcHandlers(getMainWindow, hooks = {}) {
       liveTranscriptEnabled: cfg.liveTranscriptEnabled,
       liveModel: cfg.liveModel,
       uiZoom: cfg.uiZoom,
+      relayMode: cfg.relayMode,
       configPath: cfg.configPath,
     };
   }
@@ -622,6 +698,7 @@ function registerIpcHandlers(getMainWindow, hooks = {}) {
       liveTranscriptEnabled: input.liveTranscriptEnabled,
       liveModel: input.liveModel,
       uiZoom: input.uiZoom,
+      relayMode: input.relayMode,
     };
 
     // A pasted connection code wins over any typed URL/token fields.
@@ -638,8 +715,13 @@ function registerIpcHandlers(getMainWindow, hooks = {}) {
     if (toSave.pageSize !== undefined) {
       toSave.pageSize = String(toSave.pageSize).toLowerCase() === 'a4' ? 'A4' : 'Letter';
     }
+    if (toSave.relayMode !== undefined) {
+      const m = String(toSave.relayMode).toLowerCase();
+      toSave.relayMode = m === 'direct' || m === 'drive' ? m : 'auto';
+    }
 
     config.save(toSave);
+    transport.reset();
     // New URL/token: reconnect the live event stream and re-point the updater.
     sseClient.restart();
     updater.onConfigChanged();

@@ -258,6 +258,16 @@ On the RX 7900 XTX, a **1-hour meeting** takes roughly:
 The first meeting after setup is the only slow one for models — after the
 one-time downloads above, nothing else is fetched.
 
+## When the laptop cannot reach this PC (optional)
+
+If the laptop will be used on a network that blocks Tailscale but lets Google
+Drive through, connect the **Google Drive relay** card on the dashboard: this
+PC then picks recordings up from a Drive folder and answers there. It takes
+about fifteen minutes, once, and the laptop needs the same client file and
+account: [SETUP_DRIVE.md](SETUP_DRIVE.md). Keep this PC awake during working
+hours if you want notes the same day; a recording waits in Drive for up to a
+week otherwise.
+
 ---
 
 **Developers** running the server from a source checkout instead of the

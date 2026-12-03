@@ -121,6 +121,7 @@ export function initSettings(context, opts = {}) {
   adminBtn = document.getElementById('settings-admin-btn');
   adminNote = document.getElementById('settings-admin-note');
   cancelBtn = document.getElementById('settings-cancel-btn');
+  initDriveSection();
 
   settingsBtn.addEventListener('click', () => openSettings());
   applyBtn.addEventListener('click', onApplyCode);
@@ -270,6 +271,9 @@ export async function openSettings({ welcome = false } = {}) {
   syncSmtpVisibility();
   await populateMicSelect(cfg);
   await refreshLiveSection(cfg);
+  const relayModeEl = document.getElementById('settings-relay-mode');
+  if (relayModeEl) relayModeEl.value = ['direct', 'drive'].includes(cfg.relayMode) ? cfg.relayMode : 'auto';
+  await refreshDriveSection();
   // Appearance preferences are renderer-only (localStorage, applied pre-paint
   // by themeBoot.js), so they are read straight from theme.js rather than from
   // the main process's config like everything else in this dialog.
@@ -418,6 +422,8 @@ async function onSave() {
   }
 
   if (zoomEl) payload.uiZoom = zoomEl.value;
+  const relayModeEl = document.getElementById('settings-relay-mode');
+  if (relayModeEl) payload.relayMode = relayModeEl.value;
 
   // A blank secret means "keep what's saved" (omit) only when one exists;
   // otherwise send '' so the field stays explicitly empty.
@@ -439,6 +445,64 @@ async function onSave() {
   } finally {
     saveBtn.disabled = false;
   }
+}
+
+// ---- Google Drive relay ------------------------------------------------------
+
+function renderDrive(state) {
+  const clientBtn = document.getElementById('settings-drive-client-btn');
+  const connectBtn = document.getElementById('settings-drive-connect-btn');
+  const disconnectBtn = document.getElementById('settings-drive-disconnect-btn');
+  const note = document.getElementById('settings-drive-note');
+  if (!clientBtn || !note) return;
+  const s = state || {};
+  clientBtn.textContent = s.clientSaved ? 'Load a different client file…' : 'Load Google client file…';
+  connectBtn.disabled = !s.clientSaved || s.signingIn;
+  connectBtn.textContent = s.signedIn ? 'Connect again' : 'Connect Google Drive';
+  disconnectBtn.hidden = !s.signedIn;
+  if (s.signingIn) note.textContent = 'Finish signing in in your browser…';
+  else if (s.signedIn) note.textContent = `Connected${s.email ? ` as ${s.email}` : ''}. The home PC must use this same account.`;
+  else if (s.clientSaved) note.textContent = 'Client file loaded. Connect Google Drive to sign in.';
+  else note.textContent = 'Not set up.';
+}
+
+async function refreshDriveSection() {
+  const section = document.getElementById('settings-drive');
+  if (!section) return;
+  const api = ctx && ctx.api;
+  // Stubbed or older preloads: the section has nothing to drive.
+  section.hidden = !(api && typeof api.driveState === 'function');
+  if (section.hidden) return;
+  try {
+    renderDrive(await api.driveState());
+  } catch (err) {
+    const note = document.getElementById('settings-drive-note');
+    if (note) note.textContent = err.message;
+  }
+}
+
+function initDriveSection() {
+  const clientBtn = document.getElementById('settings-drive-client-btn');
+  const connectBtn = document.getElementById('settings-drive-connect-btn');
+  const disconnectBtn = document.getElementById('settings-drive-disconnect-btn');
+  const note = document.getElementById('settings-drive-note');
+  if (!clientBtn) return;
+  const run = async (fn, busyText) => {
+    if (busyText) note.textContent = busyText;
+    try {
+      renderDrive(await fn());
+    } catch (err) {
+      note.textContent = err.message;
+      await refreshDriveSection().catch(() => {});
+      note.textContent = err.message;
+    }
+  };
+  clientBtn.addEventListener('click', () => run(() => ctx.api.driveLoadClient()));
+  connectBtn.addEventListener('click', () => {
+    connectBtn.disabled = true;
+    run(() => ctx.api.driveConnect(), 'Finish signing in in your browser…');
+  });
+  disconnectBtn.addEventListener('click', () => run(() => ctx.api.driveDisconnect()));
 }
 
 function closeSettings() {

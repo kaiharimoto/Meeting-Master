@@ -280,6 +280,50 @@ def test_answers_nobody_collected_are_swept_after_an_hour(relay, google):
     assert left == {fresh}
 
 
+def test_the_answer_to_an_upload_outlives_the_sweep(relay, google):
+    """The laptop may stay shut for days after sending a recording; the answer
+    holds the job id, and without it the laptop never finds its meeting."""
+    from datetime import datetime, timedelta, timezone
+
+    rid = ask(google, "POST", "/jobs", form={"meeting": json.dumps(MEETING)},
+              files={"file": ("m.wav", b"RIFF" + b"\0" * 64, "audio/wav")})
+    health = ask(google, "GET", "/health")
+    relay.run()
+    days_ago = datetime.now(timezone.utc) - timedelta(days=3)
+    for f in google.by_kind("res"):
+        f["createdTime"] = days_ago.isoformat().replace("+00:00", "Z")
+    relay._swept_at = 0.0
+    relay.run()
+    left = {f["appProperties"]["rid"] for f in google.by_kind("res")}
+    assert left == {rid}, "the upload's answer stays; the health check's goes"
+    assert google.by_kind("res")[0]["appProperties"]["keep"] == "job"
+    assert health not in left
+    # …but not for ever.
+    for f in google.by_kind("res"):
+        f["createdTime"] = (datetime.now(timezone.utc) - timedelta(days=31)).isoformat().replace("+00:00", "Z")
+    relay._swept_at = 0.0
+    relay.run()
+    assert google.by_kind("res") == []
+
+
+def test_a_request_withdrawn_before_the_claim_is_skipped(relay, google, monkeypatch):
+    """The laptop took it back between the server's list and its claim: the
+    claim 404s, and the rest of the cycle still runs."""
+    gone = ask(google, "GET", "/health")
+    kept = ask(google, "GET", "/health")
+    real = relay.drive.set_props
+
+    async def racing(fid, props):
+        if google.files[fid]["appProperties"].get("rid") == gone:
+            del google.files[fid]
+        return await real(fid, props)
+
+    monkeypatch.setattr(relay.drive, "set_props", racing)
+    relay.run()
+    assert answer(google, kept)[0] == 200
+    assert not [f for f in google.by_kind("res") if f["appProperties"]["rid"] == gone]
+
+
 def test_an_upload_left_while_the_server_slept_is_still_run(relay, google):
     """Hours old by the time this machine wakes, and still wanted: the sweep
     must not take a recording whose request is waiting."""

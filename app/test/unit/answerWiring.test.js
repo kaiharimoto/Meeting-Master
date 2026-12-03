@@ -26,7 +26,9 @@ test('the channel is handled, exposed and reaches the home server', () => {
     /draftAnswers: \(jobId, questions, attendees\) =>\s*call\(CHANNELS\.JOB_DRAFT_ANSWERS/
   );
   const client = read('src/main/homeClient.js');
-  assert.match(client, /\/jobs\/\$\{encodeURIComponent\(jobId\)\}\/answers/);
+  // The id the app holds may be a recording still in Google Drive
+  // ("drive:<rid>"); serverJobId turns it into the server's own job id.
+  assert.match(client, /const id = await serverJobId\(jobId, '[^']+'\);\s*const res = await call\('draft answers', `\/jobs\/\$\{encodeURIComponent\(id\)\}\/answers`/);
   assert.match(client, /module\.exports = \{[^}]*draftAnswers[^}]*\}/s);
 });
 

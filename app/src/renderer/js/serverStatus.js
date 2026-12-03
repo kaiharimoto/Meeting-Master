@@ -9,6 +9,7 @@ let popoverEl = null;
 
 const LABELS = {
   ok: 'Server online',
+  drive: 'Online via Google Drive',
   unreachable: 'Server unreachable',
   unconfigured: 'Not connected',
   unknown: 'Server status',
@@ -16,7 +17,9 @@ const LABELS = {
 
 function pillState(s) {
   if (!s) return { key: 'unknown', label: LABELS.unknown };
-  if (s.reachability === 'ok') return { key: 'ok', label: LABELS.ok };
+  if (s.reachability === 'ok') {
+    return { key: 'ok', label: s.via === 'drive' ? LABELS.drive : LABELS.ok };
+  }
   if (s.reachability === 'unreachable') return { key: 'down', label: LABELS.unreachable };
   if (s.reachability === 'unconfigured') return { key: 'warn', label: LABELS.unconfigured };
   return { key: 'unknown', label: LABELS.unknown };
@@ -61,6 +64,7 @@ function popRow(key, value) {
 
 function liveEventsText(s) {
   if (s.sse === 'connected') return 'connected';
+  if (s.via === 'drive') return 'not through Google Drive — jobs are checked every 15 s';
   if (s.sseRejected) return 'token rejected — paste the connection code in Settings';
   return s.sse === 'connecting' ? 'reconnecting…' : 'off';
 }

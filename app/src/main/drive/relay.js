@@ -1,0 +1,187 @@
+'use strict';
+
+// The laptop's end of the Drive relay: the home server's HTTP API, asked and
+// answered through a Google Drive folder, for networks where the laptop cannot
+// reach the home PC at all but both can reach Google.
+//
+// The protocol is the server's (server/app/relay/poller.py), written down as
+// files and checked against it by server/tests/test_relay_parity.py:
+//
+//   blob-<rid>-<field>  an attached file (the recording, the PDF), sent FIRST
+//   req-<rid>.json      {v, rid, method, path, query, auth, json | form,
+//                        files: {field: {id, name, type}}, deadline}
+//   res-<rid>.json      {v, rid, status, contentType, encoding, body}
+//   server.json         the server's heartbeat: {v, version, at, ...}
+//
+// Each kind is found by its appProperties ({notation: kind, rid}), never by
+// name or folder. The answer is read once and deleted.
+
+const crypto = require('node:crypto');
+const path = require('node:path');
+const { KIND, DriveError } = require('./google');
+
+const PROTOCOL = 1;
+
+// How often to look for an answer. The server polls every 5 s for a quarter
+// of an hour after a request and every 30 s otherwise, so looking more often
+// than every few seconds buys nothing.
+const ANSWER_POLL_MS = 3000;
+
+function newRid() {
+  return `${Date.now().toString(36)}-${crypto.randomBytes(6).toString('hex')}`;
+}
+
+/** Turn an answer document into a fetch Response, so callers read it exactly
+ *  as they read the server over the network. */
+function toResponse(doc) {
+  const status = Number(doc && doc.status) || 502;
+  const contentType = String((doc && doc.contentType) || 'application/octet-stream');
+  const encoding = doc && doc.encoding === 'base64' ? 'base64' : 'utf-8';
+  const raw = Buffer.from(String((doc && doc.body) || ''), encoding === 'base64' ? 'base64' : 'utf8');
+  const nullBody = [101, 204, 205, 304].includes(status);
+  return new Response(nullBody ? null : raw, {
+    status: status >= 200 && status <= 599 ? status : 502,
+    headers: { 'content-type': contentType, 'x-notation-via': 'google-drive' },
+  });
+}
+
+class Relay {
+  /**
+   * @param {object} opts
+   * @param {import('./google').Drive} opts.drive
+   * @param {() => number} [opts.now]
+   * @param {(ms: number) => Promise<void>} [opts.sleep]
+   */
+  constructor({ drive, now = () => Date.now(), sleep, pollMs = ANSWER_POLL_MS }) {
+    this.drive = drive;
+    this.now = now;
+    this.sleep = sleep || ((ms) => new Promise((r) => setTimeout(r, ms)));
+    this.pollMs = pollMs;
+  }
+
+  /**
+   * Leave a request in the folder and return its rid, without waiting.
+   * Attachments go up first, so the server never sees a request whose file
+   * is still on its way.
+   *
+   * @param {object} req
+   * @param {string} req.method
+   * @param {string} req.path       e.g. '/jobs/abc/pdf'
+   * @param {object} [req.query]
+   * @param {string} req.auth       'Bearer …' — the routes check it, as over the network
+   * @param {*} [req.json]
+   * @param {object} [req.form]     plain fields of a multipart form
+   * @param {object} [req.files]    {field: {path, name?, type?}}
+   * @param {number} req.deadline   ms since the epoch; after it the server answers 410
+   */
+  async submit(req, { onProgress, signal } = {}) {
+    const rid = newRid();
+    const doc = {
+      v: PROTOCOL,
+      rid,
+      method: String(req.method || 'GET').toUpperCase(),
+      path: req.path,
+      auth: req.auth || '',
+      deadline: req.deadline,
+    };
+    if (req.query && Object.keys(req.query).length) doc.query = req.query;
+    if (req.files && Object.keys(req.files).length) {
+      doc.files = {};
+      doc.form = req.form || {};
+      for (const [field, file] of Object.entries(req.files)) {
+        const name = file.name || path.basename(file.path);
+        const type = file.type || 'application/octet-stream';
+        const id = await this.drive.upload(
+          file.path,
+          `blob-${rid}-${field}`,
+          { [KIND]: 'blob', rid },
+          type,
+          { onProgress, signal }
+        );
+        doc.files[field] = { id, name, type };
+      }
+    } else if (req.json !== undefined) {
+      doc.json = req.json;
+    } else if (req.form) {
+      doc.form = req.form;
+    }
+    await this.drive.create(`req-${rid}.json`, JSON.stringify(doc), { [KIND]: 'req', rid });
+    return rid;
+  }
+
+  /** The answer to `rid` if it has come, as a Response; null if not yet.
+   *  An answer is read once: it is deleted here. */
+  async collect(rid) {
+    const found = await this.drive.find({ [KIND]: 'res', rid }, { fields: 'id', limit: 5 });
+    if (!found.length) return null;
+    const doc = JSON.parse((await this.drive.read(found[0].id)).toString('utf8'));
+    for (const f of found) await this.drive.delete(f.id);
+    return toResponse(doc);
+  }
+
+  /** Has the server picked the request up? 'waiting', 'claimed', or 'gone'
+   *  (answered, or withdrawn). */
+  async requestState(rid) {
+    const found = await this.drive.find({ [KIND]: 'req', rid }, { fields: 'id,appProperties', limit: 5 });
+    if (!found.length) return 'gone';
+    return found.some((f) => (f.appProperties || {}).claimed) ? 'claimed' : 'waiting';
+  }
+
+  /**
+   * Take back a request nobody has started on: the request and its
+   * attachments. Returns false if the server had already claimed it (then it
+   * will run, and its answer is swept on the server after a while).
+   */
+  async withdraw(rid) {
+    const found = await this.drive.find({ [KIND]: 'req', rid }, { fields: 'id,appProperties', limit: 5 });
+    if (found.some((f) => (f.appProperties || {}).claimed)) return false;
+    for (const f of found) await this.drive.delete(f.id);
+    for (const b of await this.drive.find({ [KIND]: 'blob', rid }, { fields: 'id', limit: 10 })) {
+      await this.drive.delete(b.id);
+    }
+    return true;
+  }
+
+  /**
+   * Ask and wait: the relay's equivalent of one fetch. Rejects with a
+   * TimeoutError-named error when no answer came within `timeoutMs`, after
+   * withdrawing the request if the server had not started on it.
+   */
+  async send(req, { timeoutMs, signal, onProgress } = {}) {
+    const deadline = this.now() + timeoutMs;
+    const rid = await this.submit({ ...req, deadline }, { signal, onProgress });
+    for (;;) {
+      if (signal && signal.aborted) {
+        await this.withdraw(rid).catch(() => {});
+        throw new DriveError('The request was cancelled.');
+      }
+      const res = await this.collect(rid);
+      if (res) return res;
+      if (this.now() >= deadline) {
+        const withdrawn = await this.withdraw(rid).catch(() => false);
+        const err = new Error(
+          withdrawn
+            ? 'The home server did not collect the request from Google Drive in time — it may be asleep or off.'
+            : 'The home server took the request from Google Drive but did not answer in time.'
+        );
+        err.name = 'TimeoutError';
+        err.relay = withdrawn ? 'uncollected' : 'unanswered';
+        throw err;
+      }
+      await this.sleep(Math.min(this.pollMs, Math.max(0, deadline - this.now())));
+    }
+  }
+
+  /** The server's heartbeat, or null if it has never written one. */
+  async heartbeat() {
+    const found = await this.drive.find({ [KIND]: 'heartbeat' }, { fields: 'id', limit: 5 });
+    if (!found.length) return null;
+    try {
+      return JSON.parse((await this.drive.read(found[0].id)).toString('utf8'));
+    } catch {
+      return null;
+    }
+  }
+}
+
+module.exports = { Relay, PROTOCOL, ANSWER_POLL_MS, toResponse, newRid };

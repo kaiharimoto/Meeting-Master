@@ -1,0 +1,176 @@
+'use strict';
+
+// The laptop's end of the Drive relay (src/main/drive/relay.js): requests
+// left in the folder, answers collected, and what happens when nobody answers.
+// The home server's end is played by FakeGoogle.serve(); the real one is
+// checked against this file by server/tests/test_relay_parity.py.
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+const google = require('../../src/main/drive/google');
+const { Relay, toResponse, PROTOCOL } = require('../../src/main/drive/relay');
+const { FakeGoogle } = require('./helpers/fakeGoogle');
+
+const CLIENT = { clientId: 'abc.apps.googleusercontent.com', clientSecret: 'shh' };
+
+/** A relay on a clock the test moves: sleep() advances it instead of waiting. */
+function setup({ onSleep } = {}) {
+  const fake = new FakeGoogle();
+  const drive = new google.Drive({ fetch: fake.fetch, client: CLIENT, refreshToken: 'fake-refresh', chunk: 256 * 1024 });
+  let clock = 1_000_000;
+  const relay = new Relay({
+    drive,
+    now: () => clock,
+    sleep: async (ms) => {
+      clock += ms;
+      if (onSleep) onSleep(fake, clock);
+    },
+  });
+  return { fake, relay, tick: (ms) => (clock += ms), now: () => clock };
+}
+
+const readJson = (fake, kind) => fake.byKind(kind).map((f) => JSON.parse(f.content.toString()));
+
+test('a request is written as the server reads it', async () => {
+  const { fake, relay } = setup();
+  const rid = await relay.submit({
+    method: 'post',
+    path: '/jobs/abc/answers',
+    query: { a: '1' },
+    auth: 'Bearer t',
+    json: { questions: ['q'] },
+    deadline: 123,
+  });
+  const [req] = readJson(fake, 'req');
+  assert.deepEqual(req, {
+    v: PROTOCOL,
+    rid,
+    method: 'POST',
+    path: '/jobs/abc/answers',
+    auth: 'Bearer t',
+    deadline: 123,
+    query: { a: '1' },
+    json: { questions: ['q'] },
+  });
+  assert.equal(fake.byKind('req')[0].appProperties.rid, rid);
+  assert.equal(fake.byKind('req')[0].name, `req-${rid}.json`);
+});
+
+test('an attachment goes up BEFORE its request, so the server never sees one without it', async () => {
+  const { fake, relay } = setup();
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'relay-')), 'meeting.wav');
+  fs.writeFileSync(file, Buffer.alloc(300 * 1024, 7));
+  const rid = await relay.submit({
+    method: 'POST',
+    path: '/jobs',
+    auth: 'Bearer t',
+    form: { meeting: '{"x":1}' },
+    files: { file: { path: file, type: 'audio/wav' } },
+    deadline: 1,
+  });
+  const order = [...fake.files.values()].sort((a, b) => a.createdTime.localeCompare(b.createdTime));
+  const kinds = order.map((f) => f.appProperties.notation).filter((k) => k !== 'root');
+  assert.deepEqual(kinds, ['blob', 'req']);
+  const [blob] = fake.byKind('blob');
+  assert.equal(blob.name, `blob-${rid}-file`);
+  assert.equal(blob.content.length, 300 * 1024);
+  const [req] = readJson(fake, 'req');
+  assert.deepEqual(req.files, { file: { id: blob.id, name: 'meeting.wav', type: 'audio/wav' } });
+  assert.deepEqual(req.form, { meeting: '{"x":1}' });
+  assert.equal(req.json, undefined);
+});
+
+test('an answer is read once, as a Response, and deleted', async () => {
+  const { fake, relay } = setup();
+  const rid = await relay.submit({ method: 'GET', path: '/health', auth: 'Bearer t', deadline: 1 });
+  assert.equal(await relay.collect(rid), null, 'nothing yet');
+  fake.serve(() => ({ status: 202, body: { id: 'job-1' } }));
+  const res = await relay.collect(rid);
+  assert.equal(res.status, 202);
+  assert.equal(res.headers.get('x-notation-via'), 'google-drive');
+  assert.deepEqual(await res.json(), { id: 'job-1' });
+  assert.deepEqual(fake.byKind('res'), [], 'read once');
+  assert.equal(await relay.collect(rid), null);
+});
+
+test('a binary answer (the PDF) survives the trip byte for byte', async () => {
+  const bytes = Buffer.from([0, 1, 2, 255, 254, 37, 80, 68, 70]);
+  const res = toResponse({ status: 200, contentType: 'application/pdf', encoding: 'base64', body: bytes.toString('base64') });
+  assert.ok(Buffer.from(await res.arrayBuffer()).equals(bytes));
+  assert.equal(res.headers.get('content-type'), 'application/pdf');
+  // A body-less status must not carry a body (fetch would throw).
+  assert.equal(toResponse({ status: 204, body: '' }).status, 204);
+  assert.equal(toResponse({ status: 'nonsense' }).status, 502);
+});
+
+test('send() waits for the answer like a fetch', async () => {
+  const { relay } = setup({
+    onSleep: (fake, clock) => {
+      if (clock > 1_010_000) fake.serve((req) => ({ status: 200, body: { echo: req.path } }));
+    },
+  });
+  const res = await relay.send({ method: 'GET', path: '/live/config', auth: 'Bearer t' }, { timeoutMs: 60000 });
+  assert.deepEqual(await res.json(), { echo: '/live/config' });
+});
+
+test('a request nobody collected in time is taken back, with its attachment', async () => {
+  const { fake, relay } = setup();
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'relay-')), 'a.pdf');
+  fs.writeFileSync(file, 'pdf');
+  await assert.rejects(
+    relay.send({ method: 'POST', path: '/jobs/j/pdf', auth: 'Bearer t', files: { file: { path: file } } }, { timeoutMs: 9000 }),
+    (err) => {
+      assert.equal(err.name, 'TimeoutError');
+      assert.equal(err.relay, 'uncollected');
+      assert.match(err.message, /did not collect the request from Google Drive in time/);
+      return true;
+    }
+  );
+  assert.deepEqual(fake.byKind('req'), []);
+  assert.deepEqual(fake.byKind('blob'), []);
+});
+
+test('a request the server has claimed is left to run, and the wait says so', async () => {
+  const { fake, relay } = setup({
+    onSleep: (f) => {
+      for (const r of f.byKind('req')) r.appProperties.claimed = 'boot-1';
+    },
+  });
+  await assert.rejects(
+    relay.send({ method: 'POST', path: '/live/map', auth: 'Bearer t', json: {} }, { timeoutMs: 9000 }),
+    (err) => err.relay === 'unanswered' && /took the request from Google Drive but did not answer in time/.test(err.message)
+  );
+  assert.equal(fake.byKind('req').length, 1, 'still there for the server to finish');
+  assert.equal(await relay.withdraw(fake.byKind('req')[0].appProperties.rid), false);
+});
+
+test('requestState tells waiting from claimed from gone', async () => {
+  const { fake, relay } = setup();
+  const rid = await relay.submit({ method: 'GET', path: '/health', auth: 'Bearer t', deadline: 1 });
+  assert.equal(await relay.requestState(rid), 'waiting');
+  fake.byKind('req')[0].appProperties.claimed = 'boot';
+  assert.equal(await relay.requestState(rid), 'claimed');
+  fake.serve(() => ({ status: 200, body: {} }));
+  assert.equal(await relay.requestState(rid), 'gone');
+});
+
+test('the heartbeat is read when there is one, and null when the server never looked', async () => {
+  const { fake, relay } = setup();
+  assert.equal(await relay.heartbeat(), null);
+  fake.heartbeat(42, '0.24.0');
+  assert.deepEqual(await relay.heartbeat(), { v: 1, version: '0.24.0', at: 42 });
+});
+
+test('a cancelled wait takes its request back', async () => {
+  const ctl = new AbortController();
+  const { fake, relay } = setup({ onSleep: () => ctl.abort() });
+  await assert.rejects(
+    relay.send({ method: 'GET', path: '/health', auth: 'Bearer t' }, { timeoutMs: 60000, signal: ctl.signal }),
+    /cancelled/
+  );
+  assert.deepEqual(fake.byKind('req'), []);
+});

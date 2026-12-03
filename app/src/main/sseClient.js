@@ -137,7 +137,7 @@ async function connect(gen) {
       throw new Error(`events stream returned HTTP ${res.status}`);
     }
 
-    setStatus({ sse: 'connected', reachability: 'ok', sseRejected: false });
+    setStatus({ sse: 'connected', reachability: 'ok', sseRejected: false, via: 'direct' });
     openedAt = Date.now();
     stopHealthProbe(); // stream liveness supersedes polling /health
 
@@ -199,6 +199,10 @@ function startHealthProbe() {
         reachability: 'ok',
         configured: Boolean(body && body.configured),
         serverVersion: (body && body.version) || status.serverVersion,
+        // Through Google Drive the live event stream cannot connect at all;
+        // the pill says which way the server answered instead of looking
+        // half-broken.
+        via: (body && body.via) || 'direct',
       });
     } catch {
       if (gen !== generation) return;

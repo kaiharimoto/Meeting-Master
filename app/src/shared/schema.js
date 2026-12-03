@@ -96,6 +96,12 @@ const CHANNELS = Object.freeze({
   // because the Timeline is HTML now, not an SVG to rasterise in-page).
   MAP_CAPTURE: 'map:capture',
   MAP_NOW_WANTED: 'map:nowWanted',
+  // Google Drive relay (v0.24.0): reach the home server through a Drive
+  // folder from networks that cannot reach it directly.
+  DRIVE_STATE: 'drive:state',
+  DRIVE_LOAD_CLIENT: 'drive:loadClient',
+  DRIVE_CONNECT: 'drive:connect',
+  DRIVE_DISCONNECT: 'drive:disconnect',
   // Generic sibling of FILE_SAVE_TEXT, for the map's PNG export.
   FILE_SAVE_BINARY: 'file:saveBinary',
   // Offline finish (v0.23.0): read a transcript made off the home server.

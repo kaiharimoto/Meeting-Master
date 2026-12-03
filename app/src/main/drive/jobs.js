@@ -1,0 +1,81 @@
+'use strict';
+
+// Recordings sent through Google Drive, and the job each became.
+//
+// An upload through Drive cannot wait for its job id: the home PC may be
+// asleep, and picks the recording up whenever it next checks Drive. So the
+// upload returns at once with a stand-in id, "drive:<rid>", which the app
+// keeps as the meeting's job id for good. When the server's answer arrives,
+// the real job id is recorded here, and every later call for "drive:<rid>"
+// goes to the real job. Kept on disk, because the answer may come after the
+// app has been closed and opened again.
+
+const fs = require('node:fs');
+const path = require('node:path');
+
+const PREFIX = 'drive:';
+const KEEP_MS = 180 * 24 * 60 * 60 * 1000; // a meeting can be reopened from History months later
+
+function isDriveId(jobId) {
+  return typeof jobId === 'string' && jobId.startsWith(PREFIX);
+}
+
+function ridOf(jobId) {
+  return isDriveId(jobId) ? jobId.slice(PREFIX.length) : '';
+}
+
+function createJobMap(file, now = () => Date.now()) {
+  function load() {
+    try {
+      const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+      return data && typeof data === 'object' ? data : {};
+    } catch {
+      return {};
+    }
+  }
+  function save(data) {
+    const cutoff = now() - KEEP_MS;
+    for (const [rid, entry] of Object.entries(data)) {
+      if (!entry || entry.at < cutoff) delete data[rid];
+    }
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify(data, null, 1));
+  }
+  return {
+    /** A recording just left for Drive. */
+    sent(rid) {
+      const data = load();
+      data[rid] = { jobId: null, at: now() };
+      save(data);
+      return `${PREFIX}${rid}`;
+    },
+    /** The real job id, once the server's answer has been read; else null. */
+    jobId(rid) {
+      const entry = load()[rid];
+      return entry && entry.jobId ? entry.jobId : null;
+    },
+    known(rid) {
+      return Boolean(load()[rid]);
+    },
+    resolved(rid, jobId) {
+      const data = load();
+      data[rid] = { jobId, at: now() };
+      save(data);
+    },
+    /** The home PC refused the recording. Its answer is read once and then
+     *  gone from Drive, so the reason is kept here: without it the next check
+     *  would find nothing and go back to waiting for good. */
+    failed(rid, error) {
+      const data = load();
+      data[rid] = { jobId: null, error: String(error || 'The home PC did not take the recording.'), at: now() };
+      save(data);
+    },
+    /** Why the home PC refused it, or null. */
+    failure(rid) {
+      const entry = load()[rid];
+      return entry && entry.error ? entry.error : null;
+    },
+  };
+}
+
+module.exports = { createJobMap, isDriveId, ridOf, PREFIX };

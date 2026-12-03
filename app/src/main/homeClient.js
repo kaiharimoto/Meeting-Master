@@ -3,13 +3,50 @@
 // HTTP client for the home AI server (see docs: GET /health, POST /jobs,
 // GET /jobs/{id}, POST /jobs/{id}/pdf). Uses the global fetch available in
 // Electron's main process (Node >= 18).
+//
+// Every call goes through call(), which sends it one of two ways
+// (transport.js): directly over Tailscale, or through the Google Drive relay
+// when the laptop is on a network that cannot reach the home PC. Callers see
+// the same thing either way — a Response, the same status codes, the same
+// errors — because the relay runs the very same route on the server.
 
 const fs = require('node:fs');
 const fsp = require('fs/promises');
 const path = require('path');
 const config = require('./config');
+const transport = require('./transport');
+const link = require('./drive/link');
+const { isDriveId, ridOf } = require('./drive/jobs');
 
 const BODY_SNIPPET_LIMIT = 300;
+
+// Through Drive, an answer waits for the home server's next look at the
+// folder (every 30 s when idle, every 5 s for a quarter of an hour after a
+// request) on top of the call itself. Every timeout gets this on top, and none
+// is shorter than the floor.
+const DRIVE_SLACK_MS = 75 * 1000;
+const DRIVE_FLOOR_MS = 90 * 1000;
+// Calls with no timeout of their own (sending the PDF) still need one through
+// Drive: the relay has to stop looking for an answer at some point.
+const DRIVE_UNTIMED_MS = 15 * 60 * 1000;
+// A recording left in Drive waits for the home PC however long it sleeps.
+const DRIVE_UPLOAD_DEADLINE_MS = 7 * 24 * 60 * 60 * 1000;
+// The app checks a job every three seconds; through Drive each check is
+// several Google calls, and nothing changes that fast. Within this window a
+// check returns the last answer.
+const DRIVE_JOB_CHECK_MS = 15 * 1000;
+// The home server writes its heartbeat every minute.
+const HEARTBEAT_STALE_MS = 5 * 60 * 1000;
+
+function requireToken() {
+  const cfg = config.get();
+  if (!cfg.bearerToken) {
+    throw new Error(
+      `BEARER_TOKEN is not set — add it to ${cfg.configPath} (must match the home server).`
+    );
+  }
+  return cfg.bearerToken;
+}
 
 function requireServerConfig() {
   const cfg = config.get();
@@ -18,14 +55,10 @@ function requireServerConfig() {
       `HOME_SERVER_URL is not set — create ${cfg.configPath} from config/laptop.env.example.`
     );
   }
-  if (!cfg.bearerToken) {
-    throw new Error(
-      `BEARER_TOKEN is not set — add it to ${cfg.configPath} (must match the home server).`
-    );
-  }
+  const token = requireToken();
   return {
     base: cfg.serverUrl,
-    headers: { Authorization: `Bearer ${cfg.bearerToken}` },
+    headers: { Authorization: `Bearer ${token}` },
   };
 }
 
@@ -38,12 +71,78 @@ async function doFetch(url, options, what) {
     if (err && err.name === 'TimeoutError') {
       throw new Error(`The home server did not respond in time while ${what}.`);
     }
+    transport.directFailed();
     const cause = err && err.cause && err.cause.message ? ` (${err.cause.message})` : '';
     throw new Error(
       `Could not reach the home server while ${what}${cause}. ` +
         'Check HOME_SERVER_URL and that the server (and Tailscale) is up.'
     );
   }
+}
+
+function driveTimeout(timeoutMs) {
+  return Math.max(DRIVE_FLOOR_MS, (timeoutMs || DRIVE_UNTIMED_MS - DRIVE_SLACK_MS) + DRIVE_SLACK_MS);
+}
+
+function requireRelay() {
+  const relay = transport.relay();
+  if (!relay) {
+    throw new Error('This laptop is not connected to Google Drive — connect it in Settings.');
+  }
+  return relay;
+}
+
+/**
+ * One request to the home server, whichever way it goes.
+ * @param {string} what   for error messages: "while <what>"
+ * @param {string} route  path and nothing else, e.g. '/jobs/abc/pdf'
+ * @param {object} [opts]
+ * @param {string} [opts.method]
+ * @param {object} [opts.query]
+ * @param {*} [opts.json]            a JSON body
+ * @param {object} [opts.form]       plain multipart fields
+ * @param {object} [opts.files]      {field: filePath} multipart file fields
+ * @param {number} [opts.timeoutMs]  none means wait as long as it takes (direct)
+ * @returns {Promise<Response>}
+ */
+async function call(what, route, { method = 'GET', query, json, form, files, timeoutMs } = {}) {
+  const token = requireToken();
+  const via = await transport.route();
+  if (via === 'drive') {
+    const relay = requireRelay();
+    const attached = {};
+    for (const [field, filePath] of Object.entries(files || {})) {
+      attached[field] = { path: filePath, name: path.basename(filePath) };
+    }
+    try {
+      return await relay.send(
+        { method, path: route, query, auth: `Bearer ${token}`, json, form, files: attached },
+        { timeoutMs: driveTimeout(timeoutMs) }
+      );
+    } catch (err) {
+      if (err && err.name === 'TimeoutError') {
+        throw new Error(`${err.message} (while ${what}, through Google Drive)`);
+      }
+      throw new Error(`Google Drive relay failed while ${what}: ${err.message}`);
+    }
+  }
+
+  const { base, headers } = requireServerConfig();
+  const qs = query && Object.keys(query).length ? `?${new URLSearchParams(query)}` : '';
+  const init = { method, headers: { ...headers } };
+  if (json !== undefined) {
+    init.headers['Content-Type'] = 'application/json';
+    init.body = JSON.stringify(json);
+  } else if (files || form) {
+    const body = new FormData();
+    for (const [k, v] of Object.entries(form || {})) body.set(k, v);
+    for (const [field, filePath] of Object.entries(files || {})) {
+      body.set(field, await fileToBlob(filePath), path.basename(filePath));
+    }
+    init.body = body;
+  }
+  if (timeoutMs) init.signal = AbortSignal.timeout(timeoutMs);
+  return doFetch(`${base}${route}${qs}`, init, what);
 }
 
 // What to DO about a 401. The server says "invalid or missing" for every
@@ -105,20 +204,63 @@ async function fileToBlob(filePath) {
 }
 
 /**
+ * The server's job id for an id the app holds. A recording sent through
+ * Drive is known as "drive:<rid>" until the home PC has collected it; after
+ * that, the real id. Actions on a job the home PC has not collected yet say so.
+ */
+async function serverJobId(jobId, what) {
+  if (!isDriveId(jobId)) return jobId;
+  const real = link.getJobs().jobId(ridOf(jobId));
+  if (real) return real;
+  throw new Error(
+    `The home PC has not collected this recording from Google Drive yet, so it cannot be ${what} until it has.`
+  );
+}
+
+/**
  * POST /jobs — multipart: "meeting" = JSON string, "file" = the audio.
  * Returns the new job id. No timeout: a ~600MB WAV over a relay can be slow.
+ *
+ * Through Google Drive it returns at once with a stand-in id
+ * ("drive:<rid>", drive/jobs.js) once the recording is in Drive; the home PC
+ * collects it whenever it next looks, and getJob() follows it from there.
+ * And it runs the AI without waiting: nobody may be at the laptop to click
+ * Start AI after checking the names, and the owner asked for the notes to be
+ * ready when they next open the app. The names can still be fixed then, and
+ * Start AI run again.
  */
-async function uploadMeeting(meeting, wavFilePath) {
-  const { base, headers } = requireServerConfig();
-  const form = new FormData();
-  form.set('meeting', JSON.stringify(meeting));
-  form.set('file', await fileToBlob(wavFilePath), path.basename(wavFilePath));
+async function uploadMeeting(meeting, wavFilePath, { onProgress } = {}) {
+  const token = requireToken();
+  if ((await transport.route()) === 'drive') {
+    const relay = requireRelay();
+    const unattended = {
+      ...meeting,
+      options: { ...((meeting && meeting.options) || {}), skipAi: false },
+    };
+    let rid;
+    try {
+      rid = await relay.submit(
+        {
+          method: 'POST',
+          path: '/jobs',
+          auth: `Bearer ${token}`,
+          form: { meeting: JSON.stringify(unattended) },
+          files: { file: { path: wavFilePath, name: path.basename(wavFilePath), type: 'audio/wav' } },
+          deadline: Date.now() + DRIVE_UPLOAD_DEADLINE_MS,
+        },
+        { onProgress }
+      );
+    } catch (err) {
+      throw new Error(`Could not put the recording in Google Drive: ${err.message}`);
+    }
+    return link.getJobs().sent(rid);
+  }
 
-  const res = await doFetch(
-    `${base}/jobs`,
-    { method: 'POST', headers, body: form },
-    'uploading the recording'
-  );
+  const res = await call('uploading the recording', '/jobs', {
+    method: 'POST',
+    form: { meeting: JSON.stringify(meeting) },
+    files: { file: wavFilePath },
+  });
   if (!res.ok) await throwHttpError(res, 'uploading the recording'); // expect 202
   const body = await res.json();
   if (!body || typeof body.id !== 'string') {
@@ -127,16 +269,88 @@ async function uploadMeeting(meeting, wavFilePath) {
   return body.id;
 }
 
+const recentChecks = new Map(); // jobId -> { at, promise }
+
 /** GET /jobs/{id} — returns the full job record. */
 async function getJob(jobId) {
-  const { base, headers } = requireServerConfig();
-  const res = await doFetch(
-    `${base}/jobs/${encodeURIComponent(jobId)}`,
-    { headers, signal: AbortSignal.timeout(30000) },
-    'checking job status'
-  );
+  if ((await transport.route()) !== 'drive' && !isDriveId(jobId)) return fetchJob(jobId);
+  // Through Drive each check is several Google calls: answer repeats within
+  // a few seconds from the last one.
+  const last = recentChecks.get(jobId);
+  if (last && Date.now() - last.at < DRIVE_JOB_CHECK_MS) return last.promise;
+  const promise = isDriveId(jobId) ? followDriveJob(jobId) : fetchJob(jobId);
+  recentChecks.set(jobId, { at: Date.now(), promise });
+  promise.catch(() => recentChecks.delete(jobId));
+  return promise;
+}
+
+async function fetchJob(jobId) {
+  const res = await call('checking job status', `/jobs/${encodeURIComponent(jobId)}`, {
+    timeoutMs: 30000,
+  });
   if (!res.ok) await throwHttpError(res, 'checking job status');
   return res.json();
+}
+
+async function followDriveJob(jobId) {
+  const rid = ridOf(jobId);
+  const jobs = link.getJobs();
+  const real = jobs.jobId(rid);
+  if (real) return { ...(await fetchJob(real)), id: jobId };
+  const refused = jobs.failure(rid);
+  if (refused) return { id: jobId, state: 'failed', error: refused, handover: true };
+  const relay = requireRelay();
+  let res;
+  try {
+    res = await relay.collect(rid);
+  } catch (err) {
+    throw new Error(`Could not check Google Drive for the home PC's answer: ${err.message}`);
+  }
+  if (!res) {
+    return { id: jobId, state: 'drive_waiting', relayNote: await waitingNote(relay) };
+  }
+  if (!res.ok) {
+    // A terminal answer (too late, a restart mid-way, a wrong token): the job
+    // fails, and stays failed — the answer is gone from Drive once read.
+    let reason;
+    try {
+      await throwHttpError(res, 'handing the recording over through Google Drive');
+    } catch (err) {
+      reason = err.detail || err.message;
+    }
+    const error = `The home PC did not take the recording (${res.status}): ${reason} Upload it again.`;
+    jobs.failed(rid, error);
+    return { id: jobId, state: 'failed', error, handover: true };
+  }
+  const body = await res.json();
+  if (!body || typeof body.id !== 'string') {
+    throw new Error('The home PC took the recording from Google Drive but returned no job id.');
+  }
+  jobs.resolved(rid, body.id);
+  return { id: jobId, state: 'queued' };
+}
+
+let heartbeatCache = null; // { at, value }
+
+/** "…it last checked Drive 2 min ago." — the difference between waiting and
+ *  waiting for nothing. */
+async function waitingNote(relay) {
+  if (!heartbeatCache || Date.now() - heartbeatCache.at > 60000) {
+    heartbeatCache = { at: Date.now(), value: await relay.heartbeat().catch(() => null) };
+  }
+  const beat = heartbeatCache.value;
+  const lead = 'The recording is in Google Drive, waiting for the home PC to collect it';
+  if (!beat || !beat.at) {
+    return `${lead}. The home PC has never checked Drive: connect Google Drive on its dashboard too.`;
+  }
+  const ago = Date.now() - Number(beat.at);
+  if (ago > HEARTBEAT_STALE_MS) {
+    const when = new Date(Number(beat.at)).toLocaleString([], {
+      weekday: 'short', hour: 'numeric', minute: '2-digit',
+    });
+    return `${lead}. It last checked Drive ${when} — it may be asleep or off. The recording waits safely.`;
+  }
+  return `${lead} (it checks every half minute).`;
 }
 
 /**
@@ -144,22 +358,37 @@ async function getJob(jobId) {
  * The server stores it, then emails it via SMTP; returns {ok, emailed, error}.
  */
 async function postPdf(jobId, pdfPath) {
-  const { base, headers } = requireServerConfig();
-  const form = new FormData();
-  form.set('file', await fileToBlob(pdfPath), path.basename(pdfPath));
-
-  const res = await doFetch(
-    `${base}/jobs/${encodeURIComponent(jobId)}/pdf`,
-    { method: 'POST', headers, body: form },
-    'sending the PDF for emailing'
-  );
+  const id = await serverJobId(jobId, 'emailed');
+  const res = await call('sending the PDF for emailing', `/jobs/${encodeURIComponent(id)}/pdf`, {
+    method: 'POST',
+    files: { file: pdfPath },
+  });
   if (!res.ok) await throwHttpError(res, 'sending the PDF for emailing');
   return res.json();
 }
 
-/** GET /health — unauthenticated reachability probe (5s timeout). */
+/**
+ * GET /health — unauthenticated reachability probe (5s timeout).
+ *
+ * Through Drive there is nothing to ask in real time, so the answer is the
+ * server's heartbeat: reachable means it looked at Drive in the last few
+ * minutes. `via` says which way the answer came.
+ */
 async function health() {
   const cfg = config.get();
+  if ((await transport.route()) === 'drive') {
+    const beat = await requireRelay().heartbeat();
+    if (!beat || !beat.at) {
+      throw new Error('The home server has never checked Google Drive — connect Drive on its dashboard.');
+    }
+    const ago = Date.now() - Number(beat.at);
+    if (ago > HEARTBEAT_STALE_MS) {
+      throw new Error(
+        `The home server last checked Google Drive ${Math.round(ago / 60000)} min ago — it may be asleep or off.`
+      );
+    }
+    return { ok: true, configured: true, version: beat.version || null, via: 'drive', checkedAt: beat.at };
+  }
   if (!cfg.serverUrl) throw new Error('HOME_SERVER_URL is not set.');
   const res = await doFetch(
     `${cfg.serverUrl}/health`,
@@ -167,17 +396,12 @@ async function health() {
     'checking server health'
   );
   if (!res.ok) await throwHttpError(res, 'checking server health');
-  return res.json();
+  return { ...(await res.json()), via: 'direct' };
 }
 
 /** GET /jobs — trimmed list of recent jobs (newest first). */
 async function listJobs(limit = 50) {
-  const { base, headers } = requireServerConfig();
-  const res = await doFetch(
-    `${base}/jobs?limit=${encodeURIComponent(limit)}`,
-    { headers, signal: AbortSignal.timeout(15000) },
-    'listing jobs'
-  );
+  const res = await call('listing jobs', '/jobs', { query: { limit: String(limit) }, timeoutMs: 15000 });
   if (!res.ok) await throwHttpError(res, 'listing jobs');
   return res.json();
 }
@@ -186,12 +410,10 @@ async function listJobs(limit = 50) {
  *  transcript (plain text, composed by the server as the single source of
  *  truth so the format never drifts from what the local model gets). */
 async function getJobPrompt(jobId) {
-  const { base, headers } = requireServerConfig();
-  const res = await doFetch(
-    `${base}/jobs/${encodeURIComponent(jobId)}/prompt`,
-    { headers, signal: AbortSignal.timeout(30000) },
-    'fetching the AI prompt'
-  );
+  const id = await serverJobId(jobId, 'turned into an AI prompt');
+  const res = await call('fetching the AI prompt', `/jobs/${encodeURIComponent(id)}/prompt`, {
+    timeoutMs: 30000,
+  });
   if (!res.ok) await throwHttpError(res, 'fetching the AI prompt');
   return res.text();
 }
@@ -199,37 +421,33 @@ async function getJobPrompt(jobId) {
 /** POST /jobs/{id}/summarize — re-run ONLY the AI stages (summary + Q&A)
  *  on the job's stored transcript. */
 async function retrySummary(jobId) {
-  const { base, headers } = requireServerConfig();
-  const res = await doFetch(
-    `${base}/jobs/${encodeURIComponent(jobId)}/summarize`,
-    { method: 'POST', headers, signal: AbortSignal.timeout(15000) },
-    'retrying the AI summary'
-  );
+  const id = await serverJobId(jobId, 'summarized');
+  const res = await call('retrying the AI summary', `/jobs/${encodeURIComponent(id)}/summarize`, {
+    method: 'POST',
+    timeoutMs: 15000,
+  });
   if (!res.ok) await throwHttpError(res, 'retrying the AI summary');
+  recentChecks.delete(jobId); // the next check must see the new run, not a cached "ready"
   return res.json();
 }
 
 /** GET /jobs/{id}/email — the exact Subject/recipients/body the server
  *  would send, for manual copy-paste emailing when SMTP is down. */
 async function getEmailPreview(jobId) {
-  const { base, headers } = requireServerConfig();
-  const res = await doFetch(
-    `${base}/jobs/${encodeURIComponent(jobId)}/email`,
-    { headers, signal: AbortSignal.timeout(15000) },
-    'fetching the email text'
-  );
+  const id = await serverJobId(jobId, 'emailed');
+  const res = await call('fetching the email text', `/jobs/${encodeURIComponent(id)}/email`, {
+    timeoutMs: 15000,
+  });
   if (!res.ok) await throwHttpError(res, 'fetching the email text');
   return res.json();
 }
 
 /** GET /jobs/{id}/names — candidate person names in the transcript. */
 async function getJobNames(jobId) {
-  const { base, headers } = requireServerConfig();
-  const res = await doFetch(
-    `${base}/jobs/${encodeURIComponent(jobId)}/names`,
-    { headers, signal: AbortSignal.timeout(15000) },
-    'scanning the transcript for names'
-  );
+  const id = await serverJobId(jobId, 'checked for names');
+  const res = await call('scanning the transcript for names', `/jobs/${encodeURIComponent(id)}/names`, {
+    timeoutMs: 15000,
+  });
   if (!res.ok) await throwHttpError(res, 'scanning the transcript for names');
   return res.json();
 }
@@ -237,23 +455,16 @@ async function getJobNames(jobId) {
 /** POST /jobs/{id}/names — rewrite the STORED transcript with a
  *  {wrong: corrected} name mapping so the AI reads the fixed names. */
 async function applyJobNames(jobId, mapping) {
-  const { base, headers } = requireServerConfig();
-  const res = await doFetch(
-    `${base}/jobs/${encodeURIComponent(jobId)}/names`,
-    {
-      method: 'POST',
-      headers: { ...headers, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ mapping }),
-      signal: AbortSignal.timeout(20000),
-    },
-    'applying the name corrections'
-  );
+  const id = await serverJobId(jobId, 'corrected');
+  const res = await call('applying the name corrections', `/jobs/${encodeURIComponent(id)}/names`, {
+    method: 'POST',
+    json: { mapping },
+    timeoutMs: 20000,
+  });
   if (!res.ok) await throwHttpError(res, 'applying the name corrections');
   return res.json();
 }
 
-/** POST /live/questions — mid-meeting Q&A flagging over a live-transcript
- *  window. Callers treat any failure as a silent skip (live is advisory). */
 /**
  * Ask the server to draft answers for questions the operator captured but left
  * blank. Each question carries WHEN it was captured, so the server can read the
@@ -262,40 +473,30 @@ async function applyJobNames(jobId, mapping) {
  * @param {{questions: Array<{id, question, atMs}>, attendees: string[]}} payload
  */
 async function draftAnswers(jobId, payload) {
-  const { serverUrl, token } = requireServerConfig();
-  const res = await doFetch(
-    `${serverUrl}/jobs/${encodeURIComponent(jobId)}/answers`,
-    {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    },
-    'draft answers'
-  );
+  // (Before v0.24.0 this read {serverUrl, token} from requireServerConfig(),
+  // which returns neither, so every draft went to "undefined/jobs/…".)
+  const id = await serverJobId(jobId, 'used to draft answers');
+  const res = await call('draft answers', `/jobs/${encodeURIComponent(id)}/answers`, {
+    method: 'POST',
+    json: payload,
+  });
   if (!res.ok) await throwHttpError(res, 'draft answers');
   return res.json();
 }
 
 /** GET /live/config — how this server wants the mid-meeting loop driven. */
 async function getLiveConfig() {
-  const { base, headers } = requireServerConfig();
-  const res = await doFetch(
-    `${base}/live/config`,
-    { headers, signal: AbortSignal.timeout(15000) },
-    'reading the live-suggestion settings'
-  );
+  const res = await call('reading the live-suggestion settings', '/live/config', { timeoutMs: 15000 });
   if (!res.ok) await throwHttpError(res, 'reading the live-suggestion settings');
   return res.json();
 }
 
 /** POST /live/warmup — load the live model before the meeting's first ask. */
 async function postLiveWarmup(timeoutMs) {
-  const { base, headers } = requireServerConfig();
-  const res = await doFetch(
-    `${base}/live/warmup`,
-    { method: 'POST', headers, signal: AbortSignal.timeout(timeoutMs || 120000) },
-    'warming up the live AI model'
-  );
+  const res = await call('warming up the live AI model', '/live/warmup', {
+    method: 'POST',
+    timeoutMs: timeoutMs || 120000,
+  });
   if (!res.ok) await throwHttpError(res, 'warming up the live AI model');
   return res.json();
 }
@@ -310,17 +511,11 @@ async function postLiveWarmup(timeoutMs) {
  * loop backs off, and the operator sees nothing for the whole meeting.
  */
 async function postLiveQuestions(payload, timeoutMs) {
-  const { base, headers } = requireServerConfig();
-  const res = await doFetch(
-    `${base}/live/questions`,
-    {
-      method: 'POST',
-      headers: { ...headers, 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-      signal: AbortSignal.timeout(timeoutMs || 110000),
-    },
-    'asking for live suggestions'
-  );
+  const res = await call('asking for live suggestions', '/live/questions', {
+    method: 'POST',
+    json: payload,
+    timeoutMs: timeoutMs || 110000,
+  });
   if (!res.ok) await throwHttpError(res, 'asking for live suggestions');
   return res.json();
 }
@@ -334,17 +529,11 @@ async function postLiveQuestions(payload, timeoutMs) {
  * for a rebuild, is longer than a questions ask's.
  */
 async function postLiveMap(payload, timeoutMs) {
-  const { base, headers } = requireServerConfig();
-  const res = await doFetch(
-    `${base}/live/map`,
-    {
-      method: 'POST',
-      headers: { ...headers, 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-      signal: AbortSignal.timeout(timeoutMs || 110000),
-    },
-    'asking for the meeting map'
-  );
+  const res = await call('asking for the meeting map', '/live/map', {
+    method: 'POST',
+    json: payload,
+    timeoutMs: timeoutMs || 110000,
+  });
   if (!res.ok) await throwHttpError(res, 'asking for the meeting map');
   return res.json();
 }
@@ -354,31 +543,23 @@ async function postLiveMap(payload, timeoutMs) {
  * and the map's subjects in, { subject, title, gist } out.
  */
 async function postLiveNow(payload, timeoutMs) {
-  const { base, headers } = requireServerConfig();
-  const res = await doFetch(
-    `${base}/live/now`,
-    {
-      method: 'POST',
-      headers: { ...headers, 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-      signal: AbortSignal.timeout(timeoutMs || 110000),
-    },
-    'asking what the meeting is discussing now'
-  );
+  const res = await call('asking what the meeting is discussing now', '/live/now', {
+    method: 'POST',
+    json: payload,
+    timeoutMs: timeoutMs || 110000,
+  });
   if (!res.ok) await throwHttpError(res, 'asking what the meeting is discussing now');
   return res.json();
 }
 
 /** GET /logs/tail — the last N server log lines. */
 async function getLogTail(lines = 200) {
-  const { base, headers } = requireServerConfig();
-  const res = await doFetch(
-    `${base}/logs/tail?lines=${encodeURIComponent(lines)}`,
-    { headers, signal: AbortSignal.timeout(15000) },
-    'fetching the server log'
-  );
+  const res = await call('fetching the server log', '/logs/tail', {
+    query: { lines: String(lines) },
+    timeoutMs: 15000,
+  });
   if (!res.ok) await throwHttpError(res, 'fetching the server log');
   return res.json();
 }
 
-module.exports = { uploadMeeting, getJob, postPdf, health, listJobs, getLogTail, getJobPrompt, retrySummary, getEmailPreview, getJobNames, applyJobNames, postLiveQuestions, postLiveMap, postLiveNow, getLiveConfig, postLiveWarmup, draftAnswers };
+module.exports = { uploadMeeting, getJob, postPdf, health, listJobs, getLogTail, getJobPrompt, retrySummary, getEmailPreview, getJobNames, applyJobNames, postLiveQuestions, postLiveMap, postLiveNow, getLiveConfig, postLiveWarmup, draftAnswers, __test: { driveTimeout, DRIVE_SLACK_MS, DRIVE_FLOOR_MS, DRIVE_JOB_CHECK_MS, recentChecks, resetHeartbeat: () => { heartbeatCache = null; } } };

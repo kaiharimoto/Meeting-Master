@@ -1,0 +1,211 @@
+'use strict';
+
+// homeClient through the Google Drive relay: a recording handed over while
+// the home PC is unreachable, followed until it becomes a job, and the calls
+// after that. Google is the fake in helpers/fakeGoogle.js; the home server's
+// end is FakeGoogle.serve(), answering as the server's routes do.
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+const google = require('../../src/main/drive/google');
+const { Relay } = require('../../src/main/drive/relay');
+const { createJobMap } = require('../../src/main/drive/jobs');
+const { FakeGoogle } = require('./helpers/fakeGoogle');
+
+const CONFIG = require.resolve('../../src/main/config');
+const LINK = require.resolve('../../src/main/drive/link');
+const TRANSPORT = require.resolve('../../src/main/transport');
+const HOME_CLIENT = require.resolve('../../src/main/homeClient');
+
+const CLIENT = { clientId: 'abc.apps.googleusercontent.com', clientSecret: 'shh' };
+
+/**
+ * homeClient with Drive connected. `server(req)` plays the home server: it is
+ * called for each request found in the folder while the laptop waits, and
+ * returns {status, body}, or null to leave the request for later.
+ */
+function load({ relayMode = 'drive', server = null } = {}) {
+  const fake = new FakeGoogle();
+  const drive = new google.Drive({ fetch: fake.fetch, client: CLIENT, refreshToken: 'fake-refresh', chunk: 256 * 1024 });
+  const serveNow = () => {
+    if (server) fake.serve(server);
+  };
+  const relay = new Relay({ drive, sleep: async () => serveNow() });
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hc-drive-'));
+  const jobs = createJobMap(path.join(dir, 'jobs.json'));
+  const stub = (p, exports) => {
+    require.cache[p] = { id: p, filename: p, loaded: true, exports };
+  };
+  stub(CONFIG, {
+    get: () => ({
+      mode: 'laptop',
+      relayMode,
+      serverUrl: 'http://home:8080',
+      bearerToken: 'tok',
+      configPath: '/x/laptop.env',
+    }),
+  });
+  stub(LINK, { getAccount: () => ({ getRelay: () => relay }), getJobs: () => jobs });
+  delete require.cache[TRANSPORT];
+  delete require.cache[HOME_CLIENT];
+  const homeClient = require(HOME_CLIENT);
+  homeClient.__test.recentChecks.clear();
+  homeClient.__test.resetHeartbeat();
+  return { fake, homeClient, jobs, dir };
+}
+
+function wav(dir) {
+  const file = path.join(dir, 'meeting.wav');
+  fs.writeFileSync(file, Buffer.concat([Buffer.from('RIFF'), Buffer.alloc(300 * 1024)]));
+  return file;
+}
+
+test.afterEach(() => {
+  for (const p of [CONFIG, LINK, TRANSPORT, HOME_CLIENT]) delete require.cache[p];
+});
+
+test('an upload through Drive returns at once with a stand-in id, and asks for the AI too', async () => {
+  const { fake, homeClient, jobs, dir } = load();
+  const progress = [];
+  const before = Date.now();
+  const id = await homeClient.uploadMeeting(
+    { details: { title: 'Sync' }, options: { skipAi: true, whisperModel: 'x' } },
+    wav(dir),
+    { onProgress: (sent, total) => progress.push([sent, total]) }
+  );
+  assert.match(id, /^drive:/);
+  assert.ok(jobs.known(id.slice('drive:'.length)));
+  const [req] = fake.byKind('req').map((f) => JSON.parse(f.content.toString()));
+  assert.equal(req.method, 'POST');
+  assert.equal(req.path, '/jobs');
+  assert.equal(req.auth, 'Bearer tok');
+  // Nobody may be at the laptop to click Start AI: the notes are made unattended.
+  assert.deepEqual(JSON.parse(req.form.meeting).options, { skipAi: false, whisperModel: 'x' });
+  assert.deepEqual(Object.keys(req.files), ['file']);
+  assert.equal(req.files.file.type, 'audio/wav');
+  // The recording waits a week for a home PC that is asleep.
+  assert.ok(req.deadline - before >= 7 * 24 * 3600 * 1000 - 5000);
+  assert.deepEqual(progress.at(-1), [300 * 1024 + 4, 300 * 1024 + 4]);
+});
+
+test('until the home PC collects it, the job says it is waiting, and why', async () => {
+  const { fake, homeClient, dir } = load();
+  const id = await homeClient.uploadMeeting({ details: {} }, wav(dir));
+  let job = await homeClient.getJob(id);
+  assert.equal(job.state, 'drive_waiting');
+  assert.equal(job.id, id);
+  assert.match(job.relayNote, /never checked Drive: connect Google Drive on its dashboard too/);
+
+  fake.heartbeat(Date.now() - 20 * 60 * 1000);
+  homeClient.__test.recentChecks.clear();
+  homeClient.__test.resetHeartbeat();
+  job = await homeClient.getJob(id);
+  assert.match(job.relayNote, /may be asleep or off\. The recording waits safely/);
+
+  fake.heartbeat(Date.now());
+  homeClient.__test.recentChecks.clear();
+  homeClient.__test.resetHeartbeat();
+  job = await homeClient.getJob(id);
+  assert.match(job.relayNote, /checks every half minute/);
+});
+
+test('checks through Drive are spaced out: a repeat within seconds is the last answer', async () => {
+  const { fake, homeClient, dir } = load();
+  const id = await homeClient.uploadMeeting({ details: {} }, wav(dir));
+  const calls = fake.calls.length;
+  const a = await homeClient.getJob(id);
+  const mid = fake.calls.length;
+  const b = await homeClient.getJob(id);
+  assert.equal(a, b);
+  assert.ok(mid > calls);
+  assert.equal(fake.calls.length, mid, 'no second round of Google calls');
+});
+
+test('once collected, the stand-in id follows the real job, through Drive or direct', async () => {
+  const seen = [];
+  const { fake, homeClient, jobs, dir } = load({
+    server: (req) => {
+      seen.push(`${req.method} ${req.path}`);
+      if (req.path === '/jobs/job-7') return { status: 200, body: { id: 'job-7', state: 'transcribing' } };
+      return null;
+    },
+  });
+  const id = await homeClient.uploadMeeting({ details: {} }, wav(dir));
+  // The home PC wakes and collects it.
+  fake.serve(() => ({ status: 202, body: { id: 'job-7' } }));
+  assert.deepEqual(await homeClient.getJob(id), { id, state: 'queued' });
+  assert.equal(jobs.jobId(id.slice('drive:'.length)), 'job-7');
+  homeClient.__test.recentChecks.clear();
+  // From now on the app's id keeps working; the server sees its own.
+  assert.deepEqual(await homeClient.getJob(id), { id, state: 'transcribing' });
+  assert.deepEqual(seen, ['GET /jobs/job-7']);
+});
+
+test('the home PC refusing the upload fails the job, and it stays failed', async () => {
+  const { fake, homeClient, dir } = load();
+  const id = await homeClient.uploadMeeting({ details: {} }, wav(dir));
+  fake.serve(() => ({ status: 410, body: { detail: 'This request reached the home server after the laptop stopped waiting.' } }));
+  const job = await homeClient.getJob(id);
+  assert.equal(job.state, 'failed');
+  assert.equal(job.handover, true, 'the app offers Upload again, not Retry AI');
+  assert.match(job.error, /^The home PC did not take the recording \(410\): This request reached the home server after the laptop stopped waiting\. Upload it again\.$/);
+  // The answer was read once and is gone from Drive; the next check (and the
+  // next start of the app) must not go back to waiting.
+  assert.deepEqual(fake.byKind('res'), []);
+  homeClient.__test.recentChecks.clear();
+  assert.deepEqual(await homeClient.getJob(id), job);
+});
+
+test('a job the home PC has not collected cannot be emailed yet, and says so', async () => {
+  const { homeClient, dir } = load();
+  const id = await homeClient.uploadMeeting({ details: {} }, wav(dir));
+  await assert.rejects(homeClient.postPdf(id, wav(dir)), /has not collected this recording from Google Drive yet/);
+  await assert.rejects(homeClient.draftAnswers(id, ['q'], []), /has not collected this recording/);
+});
+
+test('health through Drive is the heartbeat: fresh, stale, or never', async () => {
+  const { fake, homeClient } = load();
+  await assert.rejects(homeClient.health(), /never checked Google Drive/);
+  fake.heartbeat(Date.now() - 30 * 60 * 1000);
+  await assert.rejects(homeClient.health(), /last checked Google Drive 30 min ago/);
+  fake.heartbeat(Date.now() - 10 * 1000, '0.24.0');
+  const h = await homeClient.health();
+  assert.equal(h.ok, true);
+  assert.equal(h.via, 'drive');
+  assert.equal(h.version, '0.24.0');
+});
+
+test('an ordinary call goes through Drive and comes back as the route answered it', async () => {
+  const { homeClient } = load({
+    server: (req) => {
+      assert.equal(req.auth, 'Bearer tok', 'the route checks the token, as over the network');
+      if (req.path === '/live/config') return { status: 200, body: { map: { enabled: true } } };
+      return { status: 404, body: { detail: 'no' } };
+    },
+  });
+  assert.deepEqual(await homeClient.getLiveConfig(), { map: { enabled: true } });
+});
+
+test('in auto, a server that cannot be reached sends the next call through Drive', async (t) => {
+  const real = globalThis.fetch;
+  let healthOk = true;
+  globalThis.fetch = async (url) => {
+    if (String(url).endsWith('/health') && healthOk) return new Response('{}', { status: 200 });
+    throw new TypeError('fetch failed', { cause: new Error('connect ETIMEDOUT') });
+  };
+  t.after(() => {
+    globalThis.fetch = real;
+  });
+  const { homeClient } = load({
+    relayMode: 'auto',
+    server: () => ({ status: 200, body: { id: 'j', state: 'ready' } }),
+  });
+  healthOk = true;
+  await assert.rejects(homeClient.getJob('j'), /Could not reach the home server while checking job status \(connect ETIMEDOUT\)/);
+  homeClient.__test.recentChecks.clear();
+  assert.deepEqual(await homeClient.getJob('j'), { id: 'j', state: 'ready' });
+});
