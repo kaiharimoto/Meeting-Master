@@ -33,6 +33,7 @@ const path = require('path');
 const { app } = require('electron');
 const locator = require('./whisperLocator');
 const { SILENCE_RMS, encodeWav, createWindowCutter } = require('./liveAudio');
+const { timedSlice } = require('./timedText');
 
 const FLUSH_GAP_MS = 2000; // no PCM for this long (pause/stop) → finalize tail
 const MERGE_CAP_MS = 30000; // max audio handed to one whisper-cli run
@@ -66,7 +67,7 @@ let generation = 0;
 let session = null;
 // session = { gen, cliPath, modelPath, attendees, tmpDir, cutter, queue,
 //             queuedMs, running, child, winCount, transcriptText,
-//             consecutiveFailures, flushTimer, atMs }
+//             consecutiveFailures, flushTimer, atMs, startedAt, marks }
 
 function isActive() {
   return Boolean(session);
@@ -104,6 +105,14 @@ function start({ attendees = [], model = 'small' } = {}) {
     consecutiveFailures: 0,
     flushTimer: null,
     atMs: 0,
+    // Wall-clock start, and one { pos, min } per appended segment: where in
+    // transcriptText it starts and the minute of the meeting it arrived in.
+    // The meeting map reads these to put [mm] markers in what it sends, and
+    // to say which minute a rebuild covers to. Wall clock rather than audio
+    // offset (atMs), because a slow machine drops audio to stay near-live,
+    // and the TV shows clock times.
+    startedAt: Date.now(),
+    marks: [],
     // Started here, awaited by the first window: reading --help takes tens of
     // milliseconds and the first window is seconds away, so nothing waits.
     flags: locator.supportedFlags(cliPath),
@@ -229,7 +238,9 @@ async function transcribeWindow(pcm, atMs) {
     const text = parseTranscriptJson(jsonPath);
     session.consecutiveFailures = 0;
     if (text) {
-      session.transcriptText += (session.transcriptText ? ' ' : '') + text;
+      if (session.transcriptText) session.transcriptText += ' ';
+      session.marks.push({ pos: session.transcriptText.length, min: elapsedMin() });
+      session.transcriptText += text;
       emit({ type: 'segment', text, atMs });
     }
   } catch (err) {
@@ -328,6 +339,28 @@ function getAttendees() {
   return session ? [...session.attendees] : [];
 }
 
+/** Whole minutes since the session started, or 0 with no session. */
+function elapsedMin() {
+  return session ? Math.max(0, Math.floor((Date.now() - session.startedAt) / 60000)) : 0;
+}
+
+/** When the session started (epoch ms), or 0. The map turns minutes into clock times. */
+function getStartedAt() {
+  return session ? session.startedAt : 0;
+}
+
+/** Length of the live text so far: the map's high-water marks are offsets into it. */
+function getTextLength() {
+  return session ? session.transcriptText.length : 0;
+}
+
+/** The live text from offset `from`, with [mm] minute markers, oldest first
+ *  and at most `maxChars` — the meeting map's rebuild excerpt. See timedText.js. */
+function getTimedText(from = 0, maxChars = Infinity) {
+  if (!session) return { text: '', end: from, endMin: 0 };
+  return timedSlice(session.transcriptText, session.marks, from, maxChars, elapsedMin());
+}
+
 function stop() {
   if (!session) return { ok: true };
   const s = session;
@@ -371,4 +404,8 @@ module.exports = {
   isActive,
   getRecentText,
   getAttendees,
+  getTimedText,
+  getTextLength,
+  getStartedAt,
+  elapsedMin,
 };

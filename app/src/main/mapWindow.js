@@ -1,11 +1,13 @@
 'use strict';
 
-// The meeting progress map's own window: tall, narrow, always on top.
+// The meeting map's own window: tall, narrow, always on top.
 //
-// Shaped for where it actually sits — beside a slide deck or a call, on a
-// second screen, glanced at rather than read. Hence portrait, hence
-// always-on-top, hence its own window rather than a panel inside the operator
-// window that would be behind the thing being presented.
+// Shaped for where it actually sits — the right 30 % of the meeting-room TV,
+// beside whatever is presented on the other 70 %, read from across the table.
+// Hence portrait, hence always-on-top, hence its own window rather than a
+// panel inside the operator window that would be behind the thing being
+// presented. The page lays itself out at the TV's real column width and
+// scales to whatever width this window is given.
 //
 // Modelled on miniManager.js, with three deliberate differences:
 //
@@ -44,9 +46,11 @@ function open({ loadBounds, saveBounds } = {}) {
   }
   const { workArea } = screen.getPrimaryDisplay();
   const saved = typeof loadBounds === 'function' ? loadBounds('map') : null;
-  // Portrait by default, parked against the right edge — out of the way of
-  // whatever is being presented, which is nearly always landscape and centred.
-  const width = saved ? saved.width : 440;
+  // Portrait by default, parked against the right edge: 30 % of the screen,
+  // as on the TV, within reason on a laptop.
+  const width = saved
+    ? saved.width
+    : Math.round(Math.min(576, Math.max(360, workArea.width * 0.3)));
   const height = saved ? saved.height : Math.max(600, workArea.height - 80);
 
   mapWindow = new BrowserWindow({
@@ -63,7 +67,7 @@ function open({ loadBounds, saveBounds } = {}) {
     maximizable: false,
     alwaysOnTop: true,
     skipTaskbar: false, // unlike the mini strip: this one is a window you find
-    backgroundColor: '#0b0d13',
+    backgroundColor: '#ffffff', // light in every theme, like the TV it is for
     webPreferences: {
       preload: path.join(__dirname, '..', 'preload', 'preload.js'),
       contextIsolation: true,
@@ -107,4 +111,12 @@ function forwardState(channel, payload) {
   mapWindow.webContents.send(channel, payload);
 }
 
-module.exports = { open, close, isOpen, get, setPinned, isPinned, forwardState };
+/** Save as PNG: the window exactly as shown, captured by the main process.
+ *  Returned as base64, the shape FILE_SAVE_BINARY already takes. */
+async function capturePng() {
+  if (!isOpen()) return { ok: false, png: null };
+  const image = await mapWindow.webContents.capturePage();
+  return { ok: true, png: image.toPNG().toString('base64') };
+}
+
+module.exports = { open, close, isOpen, get, setPinned, isPinned, forwardState, capturePng };

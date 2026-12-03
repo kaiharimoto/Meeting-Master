@@ -117,6 +117,8 @@ contextBridge.exposeInMainWorld('api', {
   mapClose: () => call(CHANNELS.MAP_CLOSE),
   mapPin: (pinned) => call(CHANNELS.MAP_PIN, pinned),
   getMap: () => call(CHANNELS.MAP_GET),
+  mapNotice: (reason) => call(CHANNELS.MAP_NOTICE, reason),
+  mapCapture: () => call(CHANNELS.MAP_CAPTURE),
   onMapState: (cb) => {
     const listener = (_event, payload) => cb(payload);
     ipcRenderer.on(CHANNELS.MAP_STATE, listener);

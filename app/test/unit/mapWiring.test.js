@@ -18,7 +18,7 @@ const read = (rel) => fs.readFileSync(path.join(APP, rel), 'utf8');
 
 const { CHANNELS } = require('../../src/shared/schema');
 
-const MAP_CHANNELS = ['MAP_OPEN', 'MAP_CLOSE', 'MAP_PIN', 'MAP_GET'];
+const MAP_CHANNELS = ['MAP_OPEN', 'MAP_CLOSE', 'MAP_PIN', 'MAP_GET', 'MAP_NOTICE', 'MAP_CAPTURE'];
 
 test('every map channel is declared, handled and exposed', () => {
   const ipc = read('src/main/ipc.js');
@@ -115,17 +115,58 @@ test('both live loops take the GPU lock, and release it in a finally', () => {
   // Two asks in flight against one home GPU is the thrash the server's own
   // 409 guard exists to prevent; the server cannot see it, because from its
   // side these are two unrelated clients.
-  for (const rel of ['src/main/liveFlagger.js', 'src/main/liveMap.js']) {
-    const source = read(rel);
-    assert.match(source, /gpuLock\.tryAcquire\(/, `${rel} takes the lock`);
-    const finallyBlock = source.slice(source.indexOf('} finally {'));
-    assert.match(finallyBlock, /gpuLock\.release\(\)/, `${rel} releases it in finally`);
-    assert.match(
-      source,
-      /if \(inFlight\) gpuLock\.release\(\);/,
-      `${rel} also releases a lock its abandoned ask still holds on stop()`
-    );
+  const flagger = read('src/main/liveFlagger.js');
+  assert.match(flagger, /gpuLock\.tryAcquire\(/, 'the questions loop takes the lock');
+  assert.match(flagger.slice(flagger.indexOf('} finally {')), /gpuLock\.release\(\)/,
+    'and releases it in finally');
+  assert.match(flagger, /if \(inFlight\) gpuLock\.release\(\);/,
+    'and releases a lock its abandoned ask still holds on stop()');
+
+  // The map runs two asks (rebuild and Now) against the same lock, so it holds
+  // it by TOKEN: an ask abandoned by stop() must not release a lock a later
+  // ask took. mapLoop.test.js runs that case; this pins the shape.
+  const map = read('src/main/liveMap.js');
+  assert.match(map, /gpuLock\.tryAcquire\(/, 'the map takes the lock');
+  const finallies = map.split('} finally {').slice(1);
+  assert.equal(finallies.length, 2, 'one finally per ask');
+  for (const block of finallies) {
+    assert.match(block.slice(0, 200), /dropLock\(token\)/, 'each ask releases its own hold in finally');
   }
+  assert.match(map, /lockToken === token\)[\s\S]{0,80}gpuLock\.release\(\)/,
+    'and only its own');
+  const stop = map.slice(map.indexOf('function stop()'), map.indexOf('function idle('));
+  assert.match(stop, /if \(lockToken\) \{[\s\S]{0,60}gpuLock\.release\(\)/,
+    'stop() frees a lock an abandoned ask still holds');
+});
+
+test('a recording without live transcription tells the map why', () => {
+  // The map is built from the live draft. Without it the TV used to keep the
+  // LAST meeting's map up, looking current, or say "Listening" forever.
+  const ipc = read('src/main/ipc.js');
+  const start = ipc.slice(ipc.indexOf('CHANNELS.LIVE_START'), ipc.indexOf('CHANNELS.LIVE_PCM'));
+  assert.match(start, /catch \(err\) \{[\s\S]{0,400}liveMap\.idle\(/,
+    'a live session that cannot start tells the map');
+  assert.match(ipc, /handleLocal\(CHANNELS\.MAP_NOTICE,[\s\S]{0,200}liveMap\.idle\(/);
+
+  const recorder = read('src/renderer/js/recorder.js');
+  const maybe = recorder.slice(recorder.indexOf('async function maybeStartLive'),
+    recorder.indexOf('function queueLivePcm'));
+  assert.match(maybe, /noticeMap\(/, 'live transcript off -> the map is told');
+});
+
+test('a live session that started is always stopped, even if the audio tap failed', () => {
+  // liveStart succeeding and the worklet then failing used to leave the main
+  // side running: the next recording was refused as "already running", and
+  // the map's loops kept asking about a meeting with no audio.
+  const recorder = read('src/renderer/js/recorder.js');
+  const maybe = recorder.slice(recorder.indexOf('async function maybeStartLive'),
+    recorder.indexOf('function queueLivePcm'));
+  assert.match(maybe, /await ctx\.api\.liveStart\([^)]*\);\s*liveStarted = true;/,
+    'the session is marked started the moment liveStart resolves');
+  const stopLive = recorder.slice(recorder.indexOf('async function stopLive'),
+    recorder.indexOf('// ---- Capture pipeline'));
+  assert.match(stopLive, /if \(!liveActive && !liveStarted\) return;/,
+    'stopLive() ends a session that started, tap or no tap');
 });
 
 test('the map never reaches state.transcript, the AI prompt, or the PDF', () => {
@@ -133,8 +174,7 @@ test('the map never reaches state.transcript, the AI prompt, or the PDF', () => 
   // reading 15-second windows, and it must not become an input to the document
   // anyone keeps. transcriptSource.test.js guards the transcript side; this
   // guards the map's.
-  for (const rel of ['src/renderer/js/map.js', 'src/renderer/js/mapDraw.js',
-                     'src/renderer/js/mapLayout.js']) {
+  for (const rel of ['src/renderer/js/map.js']) {
     const source = read(rel);
     assert.doesNotMatch(source, /state\.transcript/, `${rel} must not touch the transcript`);
     assert.doesNotMatch(source, /renderPdf|pdf:render/, `${rel} must not reach the PDF`);
@@ -144,6 +184,18 @@ test('the map never reaches state.transcript, the AI prompt, or the PDF', () => 
   const liveMap = read('src/main/liveMap.js');
   assert.doesNotMatch(liveMap, /writeFileSync|job\.transcript/,
     'the map is live-only: it is never written to disk or mixed into a job');
+});
+
+test('the map is built at the TV column size, in AHMC light, and scaled to the window', () => {
+  // Option A as the owner chose it: a 576 px column (30 % of a 1920 px TV),
+  // light in every app theme. The type sizes are TV tokens, never literals.
+  const css = read('src/renderer/styles/map.css');
+  for (const token of ['--fs-tv-xs', '--fs-tv-m', '--fs-tv-l', '--fs-tv-xl']) {
+    assert.match(css, new RegExp(`${token}:\\s*calc\\([0-9]+px \\* var\\(--fs-scale`),
+      `${token} follows the Text size setting`);
+  }
+  assert.match(read('src/renderer/js/map.js'), /const DESIGN_WIDTH = 576;/);
+  assert.match(read('src/main/mapWindow.js'), /backgroundColor: '#ffffff'/);
 });
 
 test('map.css carries no literal font-size', () => {
@@ -163,11 +215,33 @@ test('map.css carries no literal font-size', () => {
 
 test('the map page links the real stylesheet and boots the theme', () => {
   // Rather than hand-copying a palette, which is how mini.html came to ignore
-  // the operator's theme, contrast and text-size settings entirely.
+  // the operator's contrast and text-size settings entirely. (Its colours are
+  // its own — a light TV display — but those two settings still reach it.)
   const html = read('src/renderer/map.html');
   assert.match(html, /<link rel="stylesheet" href="styles\/app\.css"/);
   assert.match(html, /<link rel="stylesheet" href="styles\/map\.css"/);
   assert.match(html, /<script src="js\/themeBoot\.js"><\/script>/);
-  // The PNG export draws the map's own SVG through a data: URL onto a canvas.
-  assert.match(html, /img-src 'self' data:/, 'the CSP must permit the export');
+  // Save as PNG is a main-side capture now, so the page needs no data: images.
+  assert.doesNotMatch(html, /img-src[^"]*data:/, 'no data: images to allow');
+  assert.match(read('src/main/mapWindow.js'), /webContents\.capturePage\(\)/);
+});
+
+test('the AHMC faces the map names are bundled, with their licences', () => {
+  // The fit measures text: a face that fails to load means the column is
+  // fitted in a wider fallback, and the 90-minute map has less room for what
+  // was decided. Both are OFL 1.1, which requires the licence to travel with
+  // the fonts.
+  const css = read('src/renderer/styles/map.css');
+  const faces = [...css.matchAll(/@font-face\s*\{[^}]*font-family:\s*"([^"]+)"[^}]*url\("([^"]+)"\)/g)];
+  const families = faces.map((m) => m[1]).sort();
+  assert.deepEqual(families, ['AHMC Sans', 'AHMC Serif']);
+  for (const [, family, url] of faces) {
+    const file = path.join(APP, 'src', 'renderer', 'styles', url);
+    assert.ok(fs.existsSync(file), `${family}: ${url} is in the app`);
+    const licence = path.join(path.dirname(file), `OFL-${path.basename(file, '.woff2')}.txt`);
+    assert.match(fs.readFileSync(licence, 'utf8'), /SIL Open Font License/, `${family} ships its licence`);
+  }
+  assert.match(read('src/renderer/map.html'), /font-src 'self'/, 'the CSP lets the page load them');
+  assert.match(read('src/renderer/js/map.js'), /document\.fonts\.ready\.then\(render\)/,
+    'and the column is fitted again once they have loaded');
 });

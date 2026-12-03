@@ -54,6 +54,12 @@ let tapSource = null;
 let tapNode = null;
 let muteGain = null;
 let liveActive = false;
+// True from the moment the main-side live session exists — which is BEFORE the
+// audio tap is wired (liveActive). A tap that failed after liveStart succeeded
+// must still end that session, or the next recording is refused with "already
+// running" and the meeting map's loops keep asking about a meeting with no
+// audio. stopLive() ends the session whenever this is set.
+let liveStarted = false;
 let pcmBatch = [];
 let pcmBatchRms = 0;
 
@@ -288,11 +294,21 @@ async function initLiveSupport() {
 /** Start the live session + audio tap. NEVER throws: live is advisory and a
  *  failure here must not touch the recording that is already running. */
 async function maybeStartLive() {
-  if (!els.liveCheck || els.liveField.hidden || !els.liveCheck.checked) return;
+  if (!els.liveCheck || els.liveField.hidden || !els.liveCheck.checked) {
+    // No live transcription for this recording, so no meeting map: tell the
+    // map window why, instead of leaving the last meeting's map on the TV.
+    noticeMap(
+      els.liveField && !els.liveField.hidden
+        ? 'The map needs live transcription. Turn on Live transcript before recording to build it.'
+        : "The map needs live transcription, which this laptop can't run yet."
+    );
+    return;
+  }
   if (typeof ctx.api.liveStart !== 'function') return;
   try {
     const attendees = (ctx.state.details && ctx.state.details.attendees) || [];
     await ctx.api.liveStart({ attendees });
+    liveStarted = true;
     await audioCtx.audioWorklet.addModule('js/pcmTap.worklet.js');
     tapSource = audioCtx.createMediaStreamSource(destNode.stream);
     tapNode = new AudioWorkletNode(audioCtx, 'pcm-tap');
@@ -312,8 +328,18 @@ async function maybeStartLive() {
       title: 'Live transcript unavailable',
       message: `${err.message} Recording continues normally.`,
     });
+    const tapFailed = liveStarted;
     await stopLive();
+    // A failed liveStart has told the map already (main process). A tap that
+    // failed after it has not: stopLive() reads to the map as "meeting ended".
+    if (tapFailed) noticeMap(`The map needs live transcription, which could not start: ${err.message}`);
   }
+}
+
+/** Tell the map window why there is no map for this recording. Never throws. */
+function noticeMap(reason) {
+  if (typeof ctx.api.mapNotice !== 'function') return;
+  ctx.api.mapNotice(reason).catch(() => {});
 }
 
 /** Batch worklet blocks (~0.5 s) before crossing IPC. Lossy-tolerant: a
@@ -352,8 +378,9 @@ async function stopLive() {
   muteGain = null;
   pcmBatch = [];
   pcmBatchRms = 0;
-  if (!liveActive) return;
+  if (!liveActive && !liveStarted) return;
   liveActive = false;
+  liveStarted = false;
   try {
     await ctx.api.liveStop();
   } catch {

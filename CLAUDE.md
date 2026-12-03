@@ -116,33 +116,47 @@ the code, not the test.
   live draft (`transcriptSource.test.js`).
 - **The PDF transcript appendix is opt-in and off by default,** and all three
   IPC hops carry the argument. `pdfWiring.test.js`.
-- **The meeting progress map is live-only, and bounded.** Three things
-  together, all in `mapWiring.test.js` and `mapOps.test.js`:
+- **The meeting map is live-only, checked, and bounded.** Three things
+  together, in `mapWiring.test.js`, `mapLoop.test.js` and `test_live_map.py`:
   1. It never reaches `state.transcript`, the AI prompt, the PDF or the saved
-     meeting. It is built from the live draft by a small model over 15-second
-     windows, so it lives on the draft's side of the line above and dies with
-     the session — same rule, different artefact.
-  2. **An id the server was SENT in the digest means that item; any other id is
-     something new.** Small models reuse `n1` on every single tick. Without
-     this rule tick two overwrites tick one, the map stops growing, and it
-     looks like it is working the whole time.
-  3. The digest is bounded by **topic count, not meeting length** — full detail
-     for the newest topics, one rollup line for the rest. If that ever stops
-     being true, the second hour of a meeting becomes the hour the map stops
-     working, which is the hour it is most worth having.
+     meeting. It is built from the live draft by a small model, so it lives on
+     the draft's side of the line above and dies with the session — same rule,
+     different artefact.
+  2. **Every rebuild is checked against the previous map before it leaves**
+     (`livemap.reconcile_map`). From v0.24.0 the map is rebuilt WHOLE every ten
+     minutes, because a list of changes can only add and could never rename,
+     merge, or swap an answered question for its decision. The price is that a
+     small model copying a map forward forgets subjects, reuses `s1` for
+     something new, moves visits into the past and drops decisions. The eight
+     rules undo each of those; history on the TV is history. Without rule 2
+     (a reused id on an unrelated subject is a NEW subject), a new subject
+     overwrites an old one, the map stops growing, and it looks like it is
+     working the whole time.
+  3. The prompt is bounded by **subject count, not meeting length** — at most
+     16 subjects and 24 chapters, with the previous map and the new speech on
+     separate budgets. If that ever stops being true, the second hour of a
+     meeting becomes the hour the map stops working, which is the hour it is
+     most worth having.
 - **`app/src/renderer/styles/map.css` has no literal `font-size` either,** and
-  `map.html` links the real `app.css` + `themeBoot.js` rather than copying a
-  palette. `mini.html` does copy one, which is exactly why the mini strip
-  ignores the operator's theme, contrast AND text-size settings — don't repeat
-  it on a window someone stares at for an hour. (`mapWiring.test.js` for the
-  stylesheet, `map.spec.js` for the computed response.)
+  `map.html` links the real `app.css` + `themeBoot.js`, so the operator's Text
+  size and contrast settings reach the TV. Its colours are its own on purpose
+  (light in every theme: it hangs on a wall). `mini.html` copies a palette
+  instead, which is exactly why the mini strip ignores theme, contrast AND
+  text size — don't repeat that on a window someone stares at for an hour.
+  The map's AHMC faces are bundled (`src/renderer/fonts/`, OFL, licences
+  beside them) and the column is fitted again once they load: the fit measures
+  text, and in a wider fallback face the 90-minute map loses decisions.
+  (`mapWiring.test.js` for the stylesheet and fonts, `map.spec.js` for the
+  computed response and the fit.)
 - **The two live loops never ask at once, and the map window closes with the
   operator window.** The first is `liveGpuLock`, a TRY-lock (a queued ask would
   wait out the other's 110 s timeout and then ask with a stale window; a
   skipped tick costs nothing, because each loop keeps its own high-water mark).
-  The second is not housekeeping: `window-all-closed` only quits on the LAST
-  window, so an always-on-top map left behind keeps the whole app alive with
-  its loop still asking the home server about a meeting that ended.
+  The map runs two asks of its own (rebuild and Now line) and holds the lock
+  **by token**, so an ask abandoned by `stop()` cannot release a lock a later
+  ask took. The second is not housekeeping: `window-all-closed` only quits on
+  the LAST window, so an always-on-top map left behind keeps the whole app
+  alive with its loop still asking the home server about a meeting that ended.
 - **`/setup` is loopback-only and unauthenticated; `/admin` is the same
   functionality bearer-gated with the token redacted.** One body, two mounts —
   `routes/admin.py` delegates and holds no logic of its own, and both mounts

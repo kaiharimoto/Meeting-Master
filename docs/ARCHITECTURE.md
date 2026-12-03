@@ -280,16 +280,17 @@ carrying both would lose the whole tick, both halves, to one malformed JSON
 object; a local model gets JSON wrong often enough for that to be a design
 input rather than a worry.
 
-All four endpoints are bearer-gated and stateless (no job, no store, nothing
+All five endpoints are bearer-gated and stateless (no job, no store, nothing
 persisted). The post-meeting pipeline over the full transcript stays the quality
 backstop, so every failure here is degradable.
 
 | Endpoint | What it does |
 | --- | --- |
-| `GET /live/config` | How to drive both loops: `{enabled, intervalSec, windowChars, timeoutSec, clientTimeoutSec, model, provider, map: {enabled, intervalSec, windowChars, digestChars, clientTimeoutSec}}`. Fetched once per session. |
+| `GET /live/config` | How to drive both loops: `{enabled, intervalSec, windowChars, timeoutSec, clientTimeoutSec, model, provider, map: {enabled, style: "rebuild", intervalSec, windowChars, clientTimeoutSec, nowIntervalSec, nowWindowChars, nowClientTimeoutSec}}`. Fetched once per session. A laptop that finds no `style: "rebuild"` is talking to an older server and says so on the map instead of asking. |
 | `POST /live/warmup` | Loads the live model into VRAM (`keep_alive`) so the first ask doesn't pay for it. Never raises — `{ok, model, latencyMs, error}` IS the diagnosis. |
 | `POST /live/questions` | `{transcriptWindow, attendees, alreadyFlagged}` → `{questions: [ExtractedQuestion]}`. Ollama unreachable/garbled → `502`; empty window → `422`. |
-| `POST /live/map` | `{transcriptWindow, attendees, digest}` → `{ops: [MapOp]}` — CHANGES to the map, never the map itself. Same status codes, gated on `LIVE_MAP`. |
+| `POST /live/map` | `{transcriptWindow, attendees, previous, elapsedMin}` → `TimelineMap` — the WHOLE map, rebuilt from the previous one plus the speech since, and checked against the previous one before it leaves. Same status codes, gated on `LIVE_MAP`. |
+| `POST /live/now` | `{transcriptWindow, attendees, subjects}` → `{subject, title, gist}` — one line: which subject the room is on, and what is being said about it. Same status codes and gate. |
 
 Three answers the laptop must tell apart, hence three status codes — a single
 "it failed" would make the loop punish the server for behaving correctly:
@@ -311,7 +312,7 @@ Both loops run on **Ollama and `settings.live_model`**, whatever `AI_PROVIDER`
 says, and they share that one model deliberately: a separate map model would
 make Ollama unload and reload between the two asks on every tick they share.
 They also never ask at once — a try-lock in the main process (`liveGpuLock.js`)
-applies the same rule to the two live loops that `_require_gpu_free` applies to
+applies the same rule to the live loops that `_require_gpu_free` applies to
 the pipeline. It is a TRY-lock, not a queue: a queued ask would wait out the
 other's 110-second timeout and then ask with a window that had gone stale while
 it waited, whereas a skipped tick costs nothing because each loop keeps its own
@@ -336,7 +337,7 @@ Four rules these features are built around, all learned from them not working:
   suggestion of the meeting, the one that tells the operator this works at all,
   the single most likely to fail.
 - **Never compete with the pipeline for the GPU.** `/live/questions`,
-  `/live/map` and `/live/warmup` answer `409` while any job is `transcribing`
+  `/live/map`, `/live/now` and `/live/warmup` answer `409` while any job is `transcribing`
   or `summarizing`.
   A live ask and a pipeline stage are two models wanting the same VRAM; with a
   separate `LIVE_MODEL` they can thrash Ollama into unloading and reloading
@@ -344,72 +345,119 @@ Four rules these features are built around, all learned from them not working:
   and doesn't count.)
 
 Asks also skip the network when there is nothing to ask about: fewer than ~200
-new characters of draft transcript since the last successful ask, and the tick
-is spent on a status line instead. The window sent is anchored just before where
+new characters of draft transcript since the last successful ask (~600 for a map
+rebuild, ~120 for its Now line), and the tick is spent on a status line
+instead. The window sent is anchored just before where
 the previous ask ended (with ~600 characters of overlap so a Q&A pair split
 across two asks survives whole) rather than being a blind tail slice — less
 prompt, and far less already-mined text to filter back out as duplicates.
 
 When `LIVE_SUGGESTIONS` is false, `/live/config` answers `enabled: false`
 (a normal answer, not an error) and `/live/questions` + `/live/warmup` return
-`503`. `LIVE_MAP` does the same for `/live/map`, independently.
+`503`. `LIVE_MAP` does the same for `/live/map` and `/live/now`, independently.
 
-### The meeting progress map (v0.22.0)
+### The meeting map (v0.22.0; rebuilt as a Timeline in v0.24.0)
 
-A picture of where the meeting has got to, built autonomously from the live
-draft transcript and shown in its own tall, always-on-top window the operator
-parks beside their slides. It replaced the live rail's *key insights* half; the
-rail still offers questions.
+A picture of where the meeting has got to, built from the live draft transcript
+and shown in its own tall, always-on-top window. It is made for the right 30 %
+of the meeting-room TV, beside whatever is presented on the other 70 %, and is
+read from across the room — by the people who were there, and by the people
+who walked in late. It replaced the live rail's *key insights* half; the rail
+still offers questions.
 
-**The server returns changes, not a map.** Each ask sends a digest of the map so
-far and gets back ops against it:
+**What it shows** (option A, *Timeline*, as the owner chose it from a board of
+three): the subjects the meeting has discussed, down a time rail, in the order
+it turned to them. A return to a subject is a new chapter with a back arrow;
+the subject's points sit at its latest chapter and the earlier ones keep only
+their time and title, in grey. Each subject keeps at most three points, each
+marked by shape as well as colour (decided, open question, action, point), and
+a point can name another subject it links to. Under the map, the **Now line**:
+which subject the room is on, and what is being said about it, as of when. The
+Now line is a setting on the window (on by default), remembered per laptop.
 
-| op | Fields | Effect |
-| --- | --- | --- |
-| `topic` | `id, title, rollup` | Upsert a subject. `rollup` is the one sentence that stands in for it once it collapses. |
-| `node` | `id, topic, kind, text` | Upsert a point. `kind` ∈ `point / question / decision / action / risk / disagreement`. |
-| `link` | `from, to, kind` | Relate two nodes. `kind` ∈ `leads_to / answers / contradicts / supports`. |
-| `status` | `id, status` | Move a node to `open / resolved / parked`. |
+**Two asks, on two cadences.**
 
-Incremental for two reasons that both beat the token saving. A re-emitted map
-has new ids every tick, so the drawing **jitters** — and this is a thing someone
-watches, so nodes that move between updates cost more than an optimal
-arrangement buys. And re-emission costs tokens in proportion to **meeting
-length**, which is the wrong shape entirely: the second hour would be the hour
-it stopped working.
+| Ask | Cadence | Window | Returns |
+| --- | --- | --- | --- |
+| Rebuild, `POST /live/map` | every `LIVE_MAP_REBUILD_SEC` (600 s); the first at min(5 min, interval) | everything said since the last rebuild, up to `LIVE_MAP_EXCERPT_CHARS`, with `[mm]` minute markers | the whole map |
+| Now, `POST /live/now` | every `LIVE_NOW_INTERVAL_SEC` (120 s); the first at 60 s | the last ~2,500 characters | one line |
 
-So the digest carries full detail for the newest topics and one rollup line for
-each older one, and is **bounded by topic count, not meeting length** — a
-two-hour meeting costs the same per tick as a ten-minute one. It is capped
-separately from the transcript window, because the two grow for unrelated
-reasons and a shared budget would let a long meeting's map crowd out the speech
-being read. `test_live_map.py` and `mapOps.test.js` both pin this.
+**The map is rebuilt whole, not patched.** v0.22.0 sent the model a digest and
+took back a list of changes. That kept ids stable, but a diff format can only
+add: it cannot rename a subject once it is clear what it is, merge two that
+turned out to be one, or swap an answered question for the decision that
+answered it. Those are the edits that keep a map readable, and without them it
+stopped being readable around minute forty. So each rebuild sends the previous
+map (rendered within `LIVE_MAP_PREVIOUS_CHARS`) plus the speech since, and gets
+the whole map back.
 
-**The model is not trusted with ids**, because small models reuse them
-constantly. The rule: *an id we sent in the digest means that item; any other id
-is something new*, even when it collides with something we hold but did not
-show. Without it a model emitting `n1` every tick silently overwrites the map it
-just built — and keeps looking like it is working. Ops that cannot be resolved
-are dropped individually: a link to a node we do not hold would draw an arc to
-nowhere, while a node naming an unknown topic joins the newest topic rather than
-vanishing, since it was said just now and losing real content to a fumbled id is
-the worse trade.
+Rebuilding whole has one cost: a small local model asked to copy a map forward
+will, sooner or later, forget a subject, reuse `s1` for something new, move a
+visit into the past, or drop a decision while rewording the rest. None of that
+may reach the TV, because history is history. `livemap.reconcile_map` checks
+every answer against the previous map before it leaves, deterministically:
 
-**Where it lives.** `app/src/main/liveMap.js`, in the main process, next to the
-live transcript it derives from — not in the renderer's `ctx.state`, which is
-persisted to `localStorage` on every change and merged by top-level key on load,
-so a half-built map would survive a restart into a different meeting. The map is
-live-only: never written to disk, never part of the meeting record, never seen
-by the AI that writes the notes, and cleared by the next `start()`. It is
-exportable by hand as PNG or SVG, and that is the only way it leaves the window.
+1. Every previous subject survives. One the model left out comes back as it
+   was; one the model names as merged into another is folded into that one.
+2. **A previous id reused for something unrelated is a new subject** (no shared
+   title word and no shared visit), with a fresh id. Small models reach for
+   `s1` every time, and without this rule a new subject overwrites an old one
+   and the map stops growing while looking as if it works.
+3. A subject whose title matches another's word for word is that subject,
+   whatever id the model gave it.
+4. Visits never un-happen, and a new visit earlier than the previous rebuild's
+   mark (less a little overlap) is dropped: the model had no new speech from
+   then.
+5. Decisions and actions are sticky: one the model dropped comes back. An open
+   question or a plain point may go, answered or superseded.
+6. Reworded duplicates collapse to one, the more important kind winning, and a
+   subject keeps at most three points, the most important first.
+7. A link must name another subject on the map.
+8. Adjacent visits to the same subject are one chapter, and chapters are
+   capped at 24 and subjects at 16.
 
-**Drawing.** A vertical river: a time spine, topics hanging off it newest-last,
-and cross-topic links arcing back up a left gutter nothing else may enter. Age
-ranks (`live` → `warm` → `cold` → `seam`) are computed in the main process so
-both windows agree, and the compression they drive is deterministic and instant
-— no round trip, no "awaiting rollup" state. Layout is one top-down pass with a
-running cursor, deliberately not a force simulation, because a layout that
-settles differently every tick is unwatchable.
+`test_live_map.py` pins each rule.
+
+**Bounded by subject count, not meeting length.** The previous map has its own
+budget, separate from the transcript window. Both grow, for unrelated reasons,
+and a shared budget would let a long meeting's map crowd out the speech being
+read. The subject and chapter caps keep the map itself bounded. So a rebuild
+in the second hour costs no more than the caps allow, however long the meeting
+has run, and the second hour, when the map is most worth having, is not the
+hour it stops working.
+
+**The laptop loop** (`app/src/main/liveMap.js`) holds the map. The server is
+stateless, so each rebuild sends the map back. A rebuild that fails is retried
+in two minutes (three in a row, then the usual backoff), a `409` in 30 seconds.
+A rebuild whose window was capped by `LIVE_MAP_EXCERPT_CHARS` catches up 20
+seconds later rather than waiting out the interval. The two asks share the
+GPU try-lock and hold it **by token**, so an ask abandoned by `stop()` cannot
+release a lock a later ask took. A recording without live transcription (off,
+or the audio tap failed) tells the map why, instead of leaving the last
+meeting's map up, looking current. `mapLoop.test.js` runs these on a mock
+clock.
+
+**Where it lives.** In the main process, next to the live transcript it derives
+from — not in the renderer's `ctx.state`, which is persisted to `localStorage`
+on every change and merged by top-level key on load, so a half-built map would
+survive a restart into a different meeting. The map is live-only: never
+written to disk, never part of the meeting record, never seen by the AI that
+writes the notes, and cleared by the next `start()`. **Save as PNG** is the only
+way it leaves the window: the main process captures the window as shown, with
+its controls hidden.
+
+**Drawing** (`app/src/renderer/js/map.js`, `styles/map.css`). The column is laid
+out at the TV's real size, 576 CSS px wide (30 % of 1920), and scaled to
+whatever width the window has, so a laptop window reads like the TV. Nothing is
+set under 24 px. A TV cannot scroll, so the page fits the column to the screen.
+First older points are written in their short form. Then the least important
+and oldest are left out. Then the oldest chapters fold into one line, and
+decisions go last: after any old chapter that shows none, and never from the
+current chapter. Whatever still fits is then given back. The AHMC faces are
+bundled (`src/renderer/fonts/`, OFL 1.1), because the fit measures text and a
+wider fallback face would leave less room for what was decided. The column is
+light in every app theme, like the TV it is for, and still follows the
+operator's Text size and contrast settings.
 
 **The window** (`app/src/main/mapWindow.js`) follows `miniManager.js` with three
 differences: it is resizable and remembers its bounds, it does **not** close
@@ -581,7 +629,9 @@ both the main process (`src/main/ipc.js`) and the preload script.
 | `config:get` | renderer → main | `getConfig() -> {serverUrl, emailMode, pageSize, hasToken, configPath}` |
 | `map:open` / `map:close` | renderer → main | `mapOpen()` / `mapClose()` — the pop-out map window |
 | `map:pin` | map window → main | `mapPin(bool)` — toggle always-on-top |
-| `map:get` | renderer → main | `getMap() -> {map, status, live, pinned}` — the **pull**, because the window opens mid-meeting and would otherwise sit blank until the next tick |
+| `map:get` | renderer → main | `getMap() -> {map, now, status, live, startedAt, nextRebuildAt, pinned}` — the **pull**, because the window opens mid-meeting and would otherwise sit blank until the next rebuild |
+| `map:notice` | renderer → main | `mapNotice(reason)` — a recording started without live transcription; the map says why instead of showing the last meeting's |
+| `map:capture` | map window → main | `mapCapture() -> {ok, png}` — Save as PNG, captured by the main process, base64 |
 | `map:state` | **main → BOTH windows** | `onMapState(cb)` — the whole map on every change |
 | `file:saveBinary` | renderer → main | `saveBinaryFile(filePath, base64)` — the generic sibling of `file:saveText`, for the map's PNG export |
 

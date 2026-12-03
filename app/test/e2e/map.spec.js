@@ -1,318 +1,316 @@
 'use strict';
 
-// The meeting map window, driven against the real renderer.
+// The meeting map window (option A, Timeline), driven against the real
+// renderer.
 //
 // map.html is a standalone page like mini.html, so this spec targets it
-// directly rather than index.html, and stubs the two halves of its contract:
-// getMap() (the pull, on load) and onMapState (the push, thereafter).
+// directly and stubs the two halves of its contract: getMap() (the pull, on
+// load) and onMapState (the push, thereafter).
+//
+// The viewport is the TV column itself — 576 x 1080, 30 % of a 1920 x 1080
+// screen — so the sizes measured here are the sizes the room reads.
 
 const path = require('path');
 const { pathToFileURL } = require('url');
 const { test, expect } = require('@playwright/test');
 
-// The real window is a tall portrait panel parked beside a slide deck. Testing
-// it at the default landscape viewport would exercise a layout nobody sees.
-test.use({ viewport: { width: 440, height: 900 } });
+test.use({ viewport: { width: 576, height: 1080 } });
 
 const MAP_URL = pathToFileURL(
   path.resolve(__dirname, '..', '..', 'src', 'renderer', 'map.html')
 ).href;
 
-function mapWith(topics, links = []) {
-  return { map: { topics, links, rev: 1 }, status: null, live: true };
+// 9:00 this morning, in the browser's (the host's) time zone.
+const NINE = (() => {
+  const d = new Date();
+  d.setHours(9, 0, 0, 0);
+  return d.getTime();
+})();
+
+const subject = (id, title, visits, ...points) => ({ id, title, visits, points });
+const point = (kind, text, at, extra = {}) => ({ kind, text, at, short: '', who: '', link: '', ...extra });
+
+/** The board's 90-minute meeting, as the server would hand it over. */
+const NINETY = {
+  subjects: [
+    subject('cov', 'Holiday coverage', [0, 38],
+      point('decided', 'Per-diem covers Dec 24 and 26', 41, { short: 'Dec 24, 26: per-diem' }),
+      point('decided', 'Tom takes the Dec 25 night', 44, { short: 'Dec 25: Tom' })),
+    subject('vac', 'Vacation requests', [8, 72],
+      point('decided', 'Deputies approve if a manager is out', 16, { short: 'Deputies can approve' }),
+      point('decided', 'Backlog cleared by Friday', 75)),
+    subject('agy', 'Agency spend', [17, 63],
+      point('point', '12% over budget', 19),
+      point('decided', 'No new agency contracts this quarter', 66, { short: 'No new agency contracts', link: 'cov' })),
+    subject('bdg', 'Badge-in system', [29],
+      point('point', 'Goes live January 12', 31, { short: 'Live Jan 12' })),
+    subject('trn', 'Patient transport', [47],
+      point('point', 'ED-to-floor waits up to 3 hours', 50, { short: 'Waits up to 3 hours' }),
+      point('open', 'Short of beds, or of porters?', 56, { short: 'Beds or porters?' }),
+      point('action', 'track ED-to-floor times', 61, { short: 'track the waits', who: 'Priya' })),
+    subject('nxt', 'Next steps', [82],
+      point('action', 'night-shift training plan', 84, { short: 'training plan', who: 'Tom', link: 'bdg' }),
+      point('point', 'Next meeting December 10', 88, { short: 'Next meeting Dec 10' })),
+  ],
+  upTo: 90,
+};
+
+const NOW = { subject: 'nxt', title: 'Next steps', gist: 'Owners and dates for each item', atMin: 90 };
+
+function state(overrides = {}) {
+  return {
+    map: NINETY,
+    now: NOW,
+    status: { state: 'listening', message: '' },
+    live: true,
+    startedAt: NINE,
+    nextRebuildAt: NINE + 100 * 60000,
+    ...overrides,
+  };
 }
 
-const THREE_TOPICS = [
-  { id: 't1', title: 'Renewal quote', rollup: 'Vendor came back 12% up.', rank: 'cold', nodes: [] },
-  {
-    id: 't2',
-    title: 'Headcount',
-    rollup: 'Hiring frozen until Q4.',
-    rank: 'warm',
-    nodes: [
-      { id: 'n1', kind: 'decision', text: 'Freeze hiring until Q4', status: 'open' },
-      { id: 'n2', kind: 'question', text: 'Who signs off?', status: 'open' },
-    ],
-  },
-  {
-    id: 't3',
-    title: 'Contractor spend',
-    rollup: 'Capped pending Q3 close.',
-    rank: 'live',
-    nodes: [
-      { id: 'n3', kind: 'action', text: 'Draft the cap memo', status: 'open' },
-      { id: 'n4', kind: 'risk', text: 'Legal position unknown', status: 'open' },
-    ],
-  },
-];
-
-/** A map taller than the window, for the scroll and export cases. */
-function tallMap() {
-  const topics = [];
-  for (let i = 0; i < 12; i += 1) {
-    const rank = i === 11 ? 'live' : i >= 9 ? 'warm' : i >= 6 ? 'cold' : 'seam';
-    const nodes = [];
-    // Only the detailed ranks carry nodes, so that is where the height has to
-    // come from.
-    if (rank === 'live' || rank === 'warm') {
-      for (let j = 0; j < 8; j += 1) {
-        nodes.push({
-          id: `n${i}_${j}`,
-          kind: 'point',
-          text: `A reasonably long point number ${j} inside topic ${i}`,
-          status: 'open',
-        });
-      }
-    }
-    topics.push({
-      id: `t${i}`,
-      title: `Topic ${i}`,
-      rollup: `Rollup ${i}, long enough to wrap onto more than a single line here.`,
-      rank,
-      nodes,
-    });
+/** A two-hour meeting that changes subject every five minutes. */
+function longMeeting() {
+  const subjects = [];
+  for (let i = 0; i < 24; i += 1) {
+    subjects.push(subject(`s${i}`, `Subject number ${i}`, [i * 5],
+      point('decided', `Decision ${i} that was agreed`, i * 5 + 2),
+      point('point', `A figure that mattered in part ${i}`, i * 5 + 3)));
   }
-  return topics;
+  return { subjects, upTo: 120 };
 }
 
-async function boot(page, initial) {
-  await page.addInitScript((seed) => {
-    window.__mapCbs = [];
-    window.api = {
-      getMap: async () => seed,
-      onMapState: (cb) => {
-        window.__mapCbs.push(cb);
-        return () => {};
-      },
-      mapPin: async () => ({ ok: true, pinned: true }),
-      mapClose: async () => ({ ok: true }),
-      pickSavePath: async () => ({ filePath: null }),
-      saveTextFile: async () => ({ ok: true }),
-      saveBinaryFile: async () => ({ ok: true }),
-    };
-  }, initial);
+async function boot(page, initial, { now = '' } = {}) {
+  await page.addInitScript(
+    ({ seed, nowPref }) => {
+      if (nowPref) localStorage.setItem('meetingmaster.map.now.v1', nowPref);
+      window.__mapCbs = [];
+      window.__calls = { pin: [], capture: 0, saved: null };
+      window.api = {
+        getMap: async () => seed,
+        onMapState: (cb) => {
+          window.__mapCbs.push(cb);
+          return () => {};
+        },
+        mapPin: async (on) => {
+          window.__calls.pin.push(on);
+          return { ok: true, pinned: on };
+        },
+        mapClose: async () => ({ ok: true }),
+        mapCapture: async () => {
+          window.__calls.capture += 1;
+          window.__calls.capturing = document.body.classList.contains('is-capturing');
+          return { ok: true, png: 'iVBORw0KGgo=' };
+        },
+        pickSavePath: async (name) => ({ filePath: `/tmp/${name}` }),
+        saveBinaryFile: async (filePath, base64) => {
+          window.__calls.saved = { filePath, base64 };
+          return { ok: true };
+        },
+      };
+    },
+    { seed: initial, nowPref: now }
+  );
   await page.goto(MAP_URL);
+  // The page fits the column again when the AHMC faces arrive; measure after.
+  await page.evaluate(() => document.fonts.ready);
 }
 
 function push(page, payload) {
   return page.evaluate((p) => window.__mapCbs.forEach((cb) => cb(p)), payload);
 }
 
-test('an empty map says it is listening rather than showing nothing', async ({ page }) => {
-  await boot(page, mapWith([]));
-  await expect(page.locator('#map-empty')).toBeVisible();
-  await expect(page.locator('#map-svg')).toBeHidden();
+const chapterTitles = (page) =>
+  page.locator('.ch .ttl').evaluateAll((els) => els.map((e) => e.textContent.trim()));
+
+test('before the first rebuild it says when the map will appear', async ({ page }) => {
+  await boot(page, state({ map: null, now: null, nextRebuildAt: NINE + 5 * 60000 }));
+  await expect(page.locator('#map-empty')).toHaveText('Listening. The first map appears about 9:05.');
+  await expect(page.locator('#map-legend')).toBeHidden();
 });
 
-test('the map arrives on load, not only on the next push', async ({ page }) => {
-  // The window is opened MID-meeting, after ticks have already landed. Without
-  // the pull it would sit blank for up to 90 seconds looking broken.
-  await boot(page, mapWith(THREE_TOPICS));
-  await expect(page.locator('#map-svg')).toBeVisible();
-  await expect(page.locator('.map-topic')).toHaveCount(3);
-  await expect(page.locator('#map-empty')).toBeHidden();
+test('a recording without live transcription says so, instead of an old map', async ({ page }) => {
+  await boot(page, state({
+    map: null,
+    now: null,
+    live: false,
+    startedAt: 0,
+    status: { state: 'off', message: 'The map needs live transcription. Turn on Live transcript before recording to build it.' },
+  }));
+  await expect(page.locator('#map-empty')).toContainText('Turn on Live transcript');
+  await expect(page.locator('.ch')).toHaveCount(0);
 });
 
-test('a push updates the map', async ({ page }) => {
-  await boot(page, mapWith([]));
-  await push(page, mapWith(THREE_TOPICS));
-  await expect(page.locator('.map-topic')).toHaveCount(3);
-  await expect(page.locator('.map-node')).toHaveCount(4);
+test('the map arrives on load, and a push replaces it', async ({ page }) => {
+  await boot(page, state());
+  await expect(page.locator('.ch')).toHaveCount(9);
+  await push(page, state({
+    map: { subjects: [subject('s1', 'Renewal quote', [0], point('decided', 'Hold the signature', 2))], upTo: 10 },
+  }));
+  await expect(page.locator('.ch')).toHaveCount(1);
+  await expect(page.locator('.ch .ttl')).toHaveText('Renewal quote');
 });
 
-test('the newest topic is lowest, and it is the live one', async ({ page }) => {
-  // The whole reading order: time runs downward, so the eye lands on now.
-  await boot(page, mapWith(THREE_TOPICS));
-  const bands = page.locator('.map-topic');
-  const boxes = [];
-  for (let i = 0; i < 3; i += 1) boxes.push(await bands.nth(i).boundingBox());
-  expect(boxes[0].y).toBeLessThan(boxes[1].y);
-  expect(boxes[1].y).toBeLessThan(boxes[2].y);
-  await expect(bands.nth(2)).toHaveClass(/map-topic--live/);
-  await expect(page.locator('.map-livedot')).toHaveCount(1);
+test('chapters run down the rail in time order, with clock times', async ({ page }) => {
+  await boot(page, state());
+  expect(await chapterTitles(page)).toEqual([
+    'Holiday coverage', 'Vacation requests', 'Agency spend', 'Badge-in system',
+    'Holiday coverage', 'Patient transport', 'Agency spend', 'Vacation requests', 'Next steps',
+  ]);
+  expect(await page.locator('.tm').allTextContents()).toEqual([
+    '9:00', '9:08', '9:17', '9:29', '9:38', '9:47', '10:03', '10:12', '10:22',
+  ]);
+  // The latest chapter is the current one: its time is filled and its title larger.
+  const cur = page.locator('.ch.cur');
+  await expect(cur).toHaveCount(1);
+  await expect(cur.locator('.ttl')).toHaveText('Next steps');
+  await expect(cur.locator('.tm.cur')).toHaveText('10:22');
 });
 
-test('a collapsed topic shows its rollup instead of its nodes', async ({ page }) => {
-  // The compression that keeps a two-hour meeting readable: the sentence the
-  // model keeps current stands in for everything underneath it.
-  await boot(page, mapWith(THREE_TOPICS));
-  const cold = page.locator('.map-topic--cold');
-  await expect(cold).toHaveCount(1);
-  await expect(cold.locator('.map-rollup')).toContainText('Vendor came back 12% up.');
-  await expect(cold.locator('.map-node')).toHaveCount(0);
-  // …while the current topics still show theirs.
-  await expect(page.locator('.map-topic--live .map-node')).toHaveCount(2);
+test('a return to a subject is marked, and its points move to the latest visit', async ({ page }) => {
+  await boot(page, state());
+  const rows = page.locator('.ch');
+  // 9:00 Holiday coverage is an earlier visit: grey, no points.
+  await expect(rows.nth(0)).toHaveClass(/old/);
+  await expect(rows.nth(0).locator('.pt')).toHaveCount(0);
+  // 9:38 is the return: a back arrow, and the coverage decisions are here.
+  // (At 90 minutes the fit writes older points in their short form.)
+  await expect(rows.nth(4).locator('svg.back')).toHaveAttribute('aria-label', 'back to');
+  await expect(rows.nth(4).locator('.pt svg[aria-label="Decided"]')).toHaveCount(2);
+  await expect(rows.nth(4)).toContainText('Dec 25');
 });
 
-test('a seam is a bar with its rollup on hover, costing no vertical space', async ({ page }) => {
-  const many = [];
-  for (let i = 0; i < 9; i += 1) {
-    many.push({
-      id: `t${i}`,
-      title: `Topic ${i}`,
-      rollup: `Rollup ${i}.`,
-      rank: i === 8 ? 'live' : i >= 6 ? 'warm' : i >= 3 ? 'cold' : 'seam',
-      nodes: [],
+test('every decision survives the fit at 90 minutes, and the column fits the TV', async ({ page }) => {
+  await boot(page, state());
+  const stats = await page.evaluate(() => {
+    const body = document.getElementById('map-body');
+    const inner = document.getElementById('map-inner');
+    const decided = [...inner.querySelectorAll('.pt svg[aria-label="Decided"]')].length;
+    let min = Infinity;
+    document.querySelectorAll('.tv *').forEach((el) => {
+      if (el.closest('svg')) return;
+      if ([...el.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim())) {
+        min = Math.min(min, parseFloat(getComputedStyle(el).fontSize));
+      }
     });
-  }
-  await boot(page, mapWith(many));
-  const seams = page.locator('.map-topic--seam');
-  await expect(seams).toHaveCount(3);
-  await expect(seams.first().locator('title')).toHaveText('Rollup 0.');
-
-  const seamBox = await seams.first().boundingBox();
-  const liveBox = await page.locator('.map-topic--live').boundingBox();
-  expect(seamBox.height).toBeLessThan(liveBox.height);
+    return { fits: inner.offsetHeight <= body.clientHeight, decided, min };
+  });
+  expect(stats.fits).toBe(true);
+  expect(stats.decided).toBe(5);
+  expect(stats.min).toBeGreaterThanOrEqual(24);
+  // The current chapter never loses a point to the fit.
+  await expect(page.locator('.ch.cur .pt')).toHaveCount(2);
 });
 
-test('a callback arc is drawn between two visible nodes', async ({ page }) => {
-  // The arc is what makes this a map rather than a feed.
-  await boot(page, mapWith(THREE_TOPICS, [{ from: 'n3', to: 'n1', kind: 'answers' }]));
-  const arc = page.locator('.map-arc');
-  await expect(arc).toHaveCount(1);
-  await expect(arc).toHaveClass(/map-arc--answers/);
-
-  // It runs in the LEFT GUTTER, clear of the bands, or it would cross the text.
-  const arcBox = await arc.boundingBox();
-  const bandBox = await page.locator('.map-band').first().boundingBox();
-  expect(arcBox.x).toBeLessThan(bandBox.x);
+test('kinds read by shape and name, not colour alone; links name their subject', async ({ page }) => {
+  await boot(page, state());
+  const labels = await page.locator('.ch .pt > svg').evaluateAll((els) => els.map((e) => e.getAttribute('aria-label')));
+  expect(labels).toContain('Decided');
+  expect(labels).toContain('Action');
+  await expect(page.locator('.ch.cur')).toContainText('Tom:');
+  await expect(page.locator('.ch.cur .rel')).toHaveText('links to Badge-in system');
+  await expect(page.locator('#map-legend')).toHaveText(/Decided\s*Open\s*Action\s*Again/);
 });
 
-test('an arc to a node that is not drawn is dropped, not left dangling', async ({ page }) => {
-  await boot(page, mapWith(THREE_TOPICS, [{ from: 'n3', to: 'ghost', kind: 'answers' }]));
-  await expect(page.locator('.map-arc')).toHaveCount(0);
+test('a two-hour meeting folds its oldest parts and still fits', async ({ page }) => {
+  await boot(page, state({ map: longMeeting(), now: null }));
+  const fits = await page.evaluate(() => {
+    const body = document.getElementById('map-body');
+    return document.getElementById('map-inner').offsetHeight <= body.clientHeight;
+  });
+  expect(fits).toBe(true);
+  await expect(page.locator('.folded')).toContainText(/\d+ earlier parts? not shown/);
+  await expect(page.locator('.ch.cur .ttl')).toHaveText('Subject number 23');
+  await expect(page.locator('.ch.cur')).toContainText('Decision 23 that was agreed');
 });
 
-test('node kind and status read without relying on colour', async ({ page }) => {
-  const topics = [
-    {
-      id: 't1',
-      title: 'Kinds',
-      rollup: '',
-      rank: 'live',
-      nodes: [
-        { id: 'n1', kind: 'decision', text: 'A decision', status: 'open' },
-        { id: 'n2', kind: 'risk', text: 'A risk', status: 'resolved' },
-        { id: 'n3', kind: 'action', text: 'An action', status: 'parked' },
-      ],
-    },
-  ];
-  await boot(page, mapWith(topics));
-  // A distinct glyph per kind — shape, not hue.
-  const glyphs = await page.locator('.map-glyph').allTextContents();
-  expect(new Set(glyphs).size).toBe(3);
-  // Resolved is struck through; parked is faded. Both survive a projector.
-  await expect(page.locator('.map-node--resolved .map-node-text')).toHaveCSS(
-    'text-decoration-line',
-    'line-through'
-  );
-  const parkedOpacity = await page
-    .locator('.map-node--parked')
-    .evaluate((el) => getComputedStyle(el.querySelector('.map-node-text')).opacity);
-  expect(Number(parkedOpacity)).toBeLessThan(1);
+test('the header shows the minutes so far, and the Now line what is being said', async ({ page }) => {
+  await page.clock.install({ time: NINE + 93 * 60000 });
+  await boot(page, state());
+  await expect(page.locator('#map-elapsed')).toHaveText('93 min');
+  await expect(page.locator('#map-now-title')).toHaveText('Now · Next steps');
+  await expect(page.locator('#map-now-at')).toHaveText('as of 10:30');
+  await expect(page.locator('#map-now-gist')).toHaveText('Owners and dates for each item');
+  // With the Now line up, its own "as of" says what is current.
+  await expect(page.locator('#map-rebuilt')).toBeHidden();
+
+  await push(page, state({ live: false }));
+  await expect(page.locator('#map-elapsed')).toHaveText('Ended');
+});
+
+test('turning the Now line off brings back how fresh the map is, and is remembered', async ({ page }) => {
+  await boot(page, state());
+  const toggle = page.locator('#map-now-toggle');
+  await expect(toggle).toHaveAttribute('aria-pressed', 'true');
+  await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-pressed', 'false');
+  await expect(page.locator('#map-now')).toBeHidden();
+  await expect(page.locator('#map-rebuilt')).toHaveText('Map up to 10:30 · next about 10:40');
+  expect(await page.evaluate(() => localStorage.getItem('meetingmaster.map.now.v1'))).toBe('0');
+
+  await page.reload();
+  await expect(page.locator('#map-now-toggle')).toHaveAttribute('aria-pressed', 'false');
 });
 
 test('the status line only interrupts when something is actually wrong', async ({ page }) => {
-  // This sits beside a live meeting: a screen reader narrating every tick
-  // would talk over the room.
-  await boot(page, mapWith(THREE_TOPICS));
-  const status = page.locator('#map-status');
-
-  await push(page, {
-    ...mapWith(THREE_TOPICS),
-    status: { state: 'asking', message: 'Updating the map…' },
-  });
-  await expect(status).toHaveAttribute('aria-live', 'off');
-
-  await push(page, {
-    ...mapWith(THREE_TOPICS),
-    status: { state: 'error', message: 'The home server is not answering.' },
-  });
-  await expect(status).toBeVisible();
-  await expect(status).toHaveText('The home server is not answering.');
-  await expect(status).toHaveAttribute('aria-live', 'polite');
-});
-
-test('scrolling up stops the auto-follow and offers a way back', async ({ page }) => {
-  // Deliberately taller than the window: with nothing to scroll there is
-  // nothing to jump back to, and the pill correctly never appears.
-  await boot(page, mapWith(tallMap()));
-  await expect(page.locator('#map-jump')).toBeHidden();
-
-  await page.locator('#map-scroll').evaluate((el) => {
-    el.scrollTop = 0;
-    el.dispatchEvent(new Event('scroll'));
-  });
-  await expect(page.locator('#map-jump')).toBeVisible();
-
-  await page.locator('#map-jump').click();
-  await expect(page.locator('#map-jump')).toBeHidden();
+  await boot(page, state());
+  await expect(page.locator('#map-status')).toBeHidden();
+  await push(page, state({ status: { state: 'asking', message: 'Rebuilding the map…' } }));
+  await expect(page.locator('#map-status')).toBeHidden();
+  await push(page, state({ status: { state: 'error', message: 'The last rebuild failed — timeout. Retrying in two minutes.' } }));
+  await expect(page.locator('#map-status')).toHaveText(/last rebuild failed/);
+  await expect(page.locator('#map-status')).toHaveAttribute('aria-live', 'polite');
+  // …and the map it already had stays up. The line takes room, which comes
+  // out of the oldest title-only chapters, never out of what was decided.
+  await expect(page.locator('.ch.cur .ttl')).toHaveText('Next steps');
+  await expect(page.locator('.folded')).toBeVisible();
+  await expect(page.locator('.pt svg[aria-label="Decided"]')).toHaveCount(5);
 });
 
 test('the pin toggles and reports itself to the main process', async ({ page }) => {
-  await boot(page, mapWith(THREE_TOPICS));
-  await page.evaluate(() => {
-    window.__pins = [];
-    window.api.mapPin = async (on) => {
-      window.__pins.push(on);
-      return { ok: true, pinned: on };
-    };
-  });
+  await boot(page, state());
   const pin = page.locator('#map-pin');
   await expect(pin).toHaveAttribute('aria-pressed', 'true');
   await pin.click();
   await expect(pin).toHaveAttribute('aria-pressed', 'false');
   await pin.click();
   await expect(pin).toHaveAttribute('aria-pressed', 'true');
-  expect(await page.evaluate(() => window.__pins)).toEqual([false, true]);
+  expect(await page.evaluate(() => window.__calls.pin)).toEqual([true, false, true]);
 });
 
-test('Save offers both formats and exports the WHOLE map, not the visible part', async ({
-  page,
-}) => {
-  await boot(page, mapWith(tallMap()));
-  await page.evaluate(() => {
-    window.__saved = null;
-    window.api.pickSavePath = async (name) => ({ filePath: `/tmp/${name}` });
-    window.api.saveTextFile = async (filePath, text) => {
-      window.__saved = { filePath, text };
-      return { ok: true };
-    };
-  });
-
+test('Save captures the window without its controls and saves a dated PNG', async ({ page }) => {
+  await boot(page, state());
+  await page.locator('.mh').hover();
   await page.locator('#map-save').click();
-  await expect(page.locator('#map-save-menu')).toBeVisible();
-  await page.locator('#map-save-menu button[data-format="svg"]').click();
+  await expect.poll(() => page.evaluate(() => window.__calls.saved)).not.toBeNull();
+  const calls = await page.evaluate(() => window.__calls);
+  expect(calls.capture).toBe(1);
+  expect(calls.capturing).toBe(true);
+  expect(calls.saved.filePath).toMatch(/meeting-map-\d{4}-\d{2}-\d{2}\.png$/);
+  expect(calls.saved.base64).toBe('iVBORw0KGgo=');
+  await expect(page.locator('body')).not.toHaveClass(/is-capturing/);
+});
 
-  const saved = await page.evaluate(() => window.__saved);
-  expect(saved.filePath).toMatch(/meeting-map-\d{4}-\d{2}-\d{2}\.svg$/);
-  // Self-contained: styles inlined and an explicit background, because an SVG
-  // is transparent by default and a dark-theme map would look empty.
-  expect(saved.text).toContain('<?xml version="1.0"');
-  expect(saved.text).toContain('<style>');
-  expect(saved.text).toContain('--ink:');
-  // Every topic is in the file, including ones scrolled out of view.
-  expect(saved.text).toContain('Topic 0');
-  expect(saved.text).toContain('Topic 11');
+test('the column scales with the window, so a laptop window reads like the TV', async ({ page }) => {
+  await page.setViewportSize({ width: 432, height: 810 });
+  await boot(page, state());
+  const scale = await page.locator('#map-stage').evaluate((el) => new DOMMatrix(getComputedStyle(el).transform).a);
+  expect(scale).toBeCloseTo(432 / 576, 3);
+  await expect(page.locator('.ch')).toHaveCount(9);
 });
 
 test('the text scale setting reaches this window', async ({ page }) => {
-  // map.css has no literal font-size (mapWiring.test.js pins that); this is the
-  // other half — that the tokens actually respond here, on a page the operator
-  // reads from across a desk.
-  await boot(page, mapWith(THREE_TOPICS));
-  const before = await page
-    .locator('.map-topic-title')
-    .first()
-    .evaluate((el) => parseFloat(getComputedStyle(el).fontSize));
+  await boot(page, state({ map: { subjects: [subject('s1', 'Renewal quote', [0])], upTo: 5 } }));
+  const size = () => page.locator('.ch .ttl').first().evaluate((el) => parseFloat(getComputedStyle(el).fontSize));
+  const before = await size();
+  await page.evaluate(() => document.documentElement.style.setProperty('--fs-scale', '1.25'));
+  expect(await size()).toBeGreaterThan(before * 1.2);
+});
 
-  await page.evaluate(() =>
-    document.documentElement.style.setProperty('--fs-scale', '1.5')
-  );
-  const after = await page
-    .locator('.map-topic-title')
-    .first()
-    .evaluate((el) => parseFloat(getComputedStyle(el).fontSize));
-
-  expect(after).toBeGreaterThan(before * 1.4);
+test('the map stays light in the dark app theme', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('meetingmaster.theme.v1', 'dark'));
+  await boot(page, state());
+  expect(await page.evaluate(() => document.documentElement.dataset.theme)).toBe('dark');
+  const bg = await page.locator('.tv').evaluate((el) => getComputedStyle(el).backgroundColor);
+  expect(bg).toBe('rgb(255, 255, 255)');
 });

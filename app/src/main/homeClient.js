@@ -326,11 +326,12 @@ async function postLiveQuestions(payload, timeoutMs) {
 }
 
 /**
- * POST /live/map — one mid-meeting ask: recent transcript plus a digest of the
- * map so far in, CHANGES to that map out.
+ * POST /live/map — one rebuild of the meeting map: the map as it stands plus
+ * everything said since (with [mm] minute markers) in, the whole map out.
  *
  * Same timeout rule as postLiveQuestions: the budget is passed in from
- * GET /live/config and is deliberately longer than the server's own.
+ * GET /live/config and is deliberately longer than the server's own — which,
+ * for a rebuild, is longer than a questions ask's.
  */
 async function postLiveMap(payload, timeoutMs) {
   const { base, headers } = requireServerConfig();
@@ -348,6 +349,26 @@ async function postLiveMap(payload, timeoutMs) {
   return res.json();
 }
 
+/**
+ * POST /live/now — the map's one-line Now strip: the last couple of minutes
+ * and the map's subjects in, { subject, title, gist } out.
+ */
+async function postLiveNow(payload, timeoutMs) {
+  const { base, headers } = requireServerConfig();
+  const res = await doFetch(
+    `${base}/live/now`,
+    {
+      method: 'POST',
+      headers: { ...headers, 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(timeoutMs || 110000),
+    },
+    'asking what the meeting is discussing now'
+  );
+  if (!res.ok) await throwHttpError(res, 'asking what the meeting is discussing now');
+  return res.json();
+}
+
 /** GET /logs/tail — the last N server log lines. */
 async function getLogTail(lines = 200) {
   const { base, headers } = requireServerConfig();
@@ -360,4 +381,4 @@ async function getLogTail(lines = 200) {
   return res.json();
 }
 
-module.exports = { uploadMeeting, getJob, postPdf, health, listJobs, getLogTail, getJobPrompt, retrySummary, getEmailPreview, getJobNames, applyJobNames, postLiveQuestions, postLiveMap, getLiveConfig, postLiveWarmup, draftAnswers };
+module.exports = { uploadMeeting, getJob, postPdf, health, listJobs, getLogTail, getJobPrompt, retrySummary, getEmailPreview, getJobNames, applyJobNames, postLiveQuestions, postLiveMap, postLiveNow, getLiveConfig, postLiveWarmup, draftAnswers };

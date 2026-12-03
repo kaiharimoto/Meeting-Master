@@ -89,6 +89,12 @@ const CHANNELS = Object.freeze({
   MAP_PIN: 'map:pin', // toggle always-on-top from inside the map window
   MAP_GET: 'map:get', // pull the current map — the window opens mid-meeting
   MAP_STATE: 'map:state', // main -> BOTH windows push (the whole map)
+  // Recorder -> main: a recording started without live transcription, so the
+  // map cannot be built. The TV says why instead of showing the last meeting.
+  MAP_NOTICE: 'map:notice',
+  // Map window -> main: capture the window as a PNG (main-side capturePage,
+  // because the Timeline is HTML now, not an SVG to rasterise in-page).
+  MAP_CAPTURE: 'map:capture',
   // Generic sibling of FILE_SAVE_TEXT, for the map's PNG export.
   FILE_SAVE_BINARY: 'file:saveBinary',
   // Offline finish (v0.23.0): read a transcript made off the home server.

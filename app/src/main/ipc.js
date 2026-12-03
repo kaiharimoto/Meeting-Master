@@ -339,12 +339,21 @@ function registerIpcHandlers(getMainWindow, hooks = {}) {
   handleLocal(CHANNELS.LIVE_START, (opts) => {
     const input = opts || {};
     const model = config.get().liveModel || 'small';
-    const out = liveTranscriber.start({
-      attendees: Array.isArray(input.attendees) ? input.attendees : [],
-      model,
-    });
+    let out;
+    try {
+      out = liveTranscriber.start({
+        attendees: Array.isArray(input.attendees) ? input.attendees : [],
+        model,
+      });
+    } catch (err) {
+      // Without live transcription there is nothing to build a map from. Say
+      // so on the TV, rather than leave the last meeting's map up as if it
+      // were this one's.
+      liveMap.idle(`The map needs live transcription, which could not start: ${err.message}`);
+      throw err;
+    }
     liveFlagger.start(); // silent-skip loop; dies with the transcriber session
-    liveMap.start(); // its own loop, its own switch, its own failures
+    liveMap.start(); // its own loops, its own switch, its own failures
     return out;
   });
 
@@ -358,7 +367,7 @@ function registerIpcHandlers(getMainWindow, hooks = {}) {
     return liveTranscriber.stop();
   });
 
-  // ---- Meeting progress map (v0.22.0) ---------------------------------------
+  // ---- Meeting map (v0.22.0; a rebuilt Timeline from v0.24.0) ----------------
 
   handleLocal(CHANNELS.MAP_OPEN, () =>
     mapWindow.open({ loadBounds: hooks.loadBounds, saveBounds: hooks.saveBounds })
@@ -368,9 +377,18 @@ function registerIpcHandlers(getMainWindow, hooks = {}) {
     return { ok: true };
   });
   handleLocal(CHANNELS.MAP_PIN, (pinned) => mapWindow.setPinned(pinned));
+  // A recording started without live transcription (switched off, or the
+  // audio tap failed after the session began). The reason is the recorder's
+  // own words, shown on the TV; it is length-capped there and here.
+  handleLocal(CHANNELS.MAP_NOTICE, (reason) => {
+    liveMap.idle(typeof reason === 'string' ? reason.slice(0, 300) : '');
+    return { ok: true };
+  });
+  // Save as PNG: the main process captures the window itself.
+  handleLocal(CHANNELS.MAP_CAPTURE, () => mapWindow.capturePng());
   // A PULL as well as the push above. The map window is opened mid-meeting,
-  // after N ticks have already landed, so a push-only design would leave it
-  // blank until the next one — up to 90 seconds of looking broken.
+  // after rebuilds have already landed, so a push-only design would leave it
+  // blank until the next one — up to ten minutes of looking broken.
   handleLocal(CHANNELS.MAP_GET, () => ({
     ...liveMap.getState(),
     pinned: mapWindow.isPinned(),
