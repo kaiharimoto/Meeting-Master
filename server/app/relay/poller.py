@@ -197,6 +197,10 @@ class Relay:
         # fid -> how many cycles Google has failed this request before its
         # route ran. It is tried again until AGAIN_TRIES, then answered 502.
         self.again: dict[str, int] = {}
+        # fids this run has tried to claim and not yet started: a claim whose
+        # reply Google lost may still have landed, and the next cycle must
+        # see it as this run's own, not as one a dead run left behind.
+        self.claiming: set[str] = set()
 
     def use(self, drive: Drive) -> None:
         """A new sign-in: the same relay, the same run, on the new session.
@@ -237,8 +241,10 @@ class Relay:
                 self._start(fid, self._finish(fid, **self.done[fid]))
                 continue
             claimed = props.get("claimed")
-            if fid in self.again and claimed == self.boot:
-                # This run claimed it, and Google failed before the route ran.
+            if claimed == self.boot and (fid in self.again or fid in self.claiming):
+                # This run claimed it, and Google failed before the route ran
+                # (or lost the reply to the claim itself, which had landed).
+                self.claiming.discard(fid)
                 self._start(fid, self._handle(fid, rid, props))
                 continue
             if claimed:
@@ -246,12 +252,19 @@ class Relay:
                 # (or this run did, and has no record of finishing it).
                 self._start(fid, self._restarted(fid, rid, props))
                 continue
+            self.claiming.add(fid)
             try:
                 await self.drive.set_props(fid, {"claimed": self.boot})
             except DriveError as exc:
                 if exc.status == 404:
+                    self.claiming.discard(fid)
                     continue  # the laptop took it back between the list and the claim
-                raise
+                # The claim may have landed with its reply lost. Next cycle
+                # either claims it again or, finding this run's claim on it,
+                # runs it; answering it "restarted" deleted the recording.
+                log.warning("Drive relay: could not claim request %s (%s); next cycle", rid, exc)
+                continue
+            self.claiming.discard(fid)
             self.active_until = time.monotonic() + ACTIVE_FOR_SEC
             _set(lastRequestAt=_now_iso())
             self._start(fid, self._handle(fid, rid, props))

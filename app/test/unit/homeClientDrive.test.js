@@ -332,6 +332,24 @@ test('a recording nobody collects within a week is taken back and the meeting sa
   assert.ok(jobs.failure(rid), 'and it stays failed');
 });
 
+test('a recording just past its week is given the hour of slack before it is taken back', async () => {
+  // The home PC may be waking this minute, and the two clocks need not
+  // agree: taking it back at the stroke of the week raced a claim.
+  const { fake, homeClient, dir } = load();
+  const id = await homeClient.uploadMeeting({ details: {} }, wav(dir));
+  const rid = id.replace(/^drive:/, '');
+  const file = path.join(dir, 'jobs.json');
+  const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const { DRIVE_UPLOAD_DEADLINE_MS, DRIVE_LATE_SLACK_MS } = homeClient.__test;
+  data[rid].at = Date.now() - DRIVE_UPLOAD_DEADLINE_MS - DRIVE_LATE_SLACK_MS / 2;
+  fs.writeFileSync(file, JSON.stringify(data));
+  homeClient.__test.recentChecks.clear();
+  const job = await homeClient.getJob(id);
+  assert.equal(job.state, 'drive_waiting');
+  assert.equal(fake.byKind('req').length, 1, 'still in Drive');
+  assert.equal(fake.byKind('blob').length, 1);
+});
+
 test('a week-old recording the home PC has just claimed is left to run', async () => {
   const { fake, homeClient, dir } = load();
   const id = await homeClient.uploadMeeting({ details: {} }, wav(dir));

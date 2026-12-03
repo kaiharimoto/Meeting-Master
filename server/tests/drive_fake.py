@@ -53,6 +53,12 @@ class FakeGoogle:
         self.partial_next: int | None = None
         # (file id, bytes): that file's next download breaks off after so many.
         self.break_download: tuple[str, int] | None = None
+        # More of them, in order: (file id, bytes) per download that breaks.
+        self.break_downloads: list[tuple[str, int]] = []
+        # Answer a ranged download with the whole file and 200, as an HTTP
+        # server that ignores Range may; and the Range each download asked for.
+        self.ignore_range = False
+        self.range_asks: list[str | None] = []
         # The next upload piece is stored, and then the connection drops
         # before its answer arrives.
         self.lose_answer_next = False
@@ -156,12 +162,16 @@ class FakeGoogle:
             status = 200
             # Documented: a Range header on a media download gets 206 and
             # just those bytes.
+            self.range_asks.append(request.headers.get("range"))
             m = re.fullmatch(r"bytes=(\d+)-", request.headers.get("range") or "")
-            if m:
+            if m and not self.ignore_range:
                 content, status = content[int(m.group(1)):], 206
             if self.break_download and self.break_download[0] == fid:
                 cut = self.break_download[1]
                 self.break_download = None
+                return httpx.Response(status, stream=_Breaking(content[:cut]))
+            if self.break_downloads and self.break_downloads[0][0] == fid:
+                cut = self.break_downloads.pop(0)[1]
                 return httpx.Response(status, stream=_Breaking(content[:cut]))
             return httpx.Response(status, content=content)
         if request.method == "PATCH" and upload:
@@ -225,11 +235,19 @@ class FakeGoogle:
         return httpx.Response(200, json={"id": self._create(meta, data)})
 
     def _resume(self, request: httpx.Request, sid: str) -> httpx.Response:
-        sess = self.sessions[sid]
+        sess = self.sessions.get(sid)
+        if sess is None:
+            # Documented: a session that has ended (or expired) answers 404.
+            return httpx.Response(404, json={"error": {"code": 404, "message": "Not Found"}})
         crange = request.headers["content-range"]
         have = len(sess["buf"])
-        # Documented: "bytes */total" asks how much arrived.
+        # Documented: "bytes */total" asks how much arrived — and once every
+        # byte has, it answers 200 with the file, as the last piece would have.
         if crange.startswith("bytes */"):
+            if have and have == int(crange[len("bytes */"):]):
+                fid = self._create(sess.pop("meta"), sess.pop("buf"))
+                del self.sessions[sid]
+                return httpx.Response(200, json={"id": fid})
             headers = {"range": f"bytes=0-{have - 1}"} if have else {}
             return httpx.Response(308, headers=headers)
         m = re.fullmatch(r"bytes (\d+)-(\d+)/(\d+)", crange)

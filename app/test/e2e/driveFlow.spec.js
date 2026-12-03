@@ -65,6 +65,29 @@ test('an upload that ends after New meeting gives its job to the meeting in Hist
   expect(current.job && current.job.id).toBeFalsy();
 });
 
+test('an upload still on its way is kept when another meeting is opened from History', async ({ page }) => {
+  // Untitled and empty but for the upload: opening another meeting must keep
+  // it, so the job it becomes has a History entry to land in.
+  await page.evaluate(() => {
+    localStorage.setItem('meetingmaster.history.v1', JSON.stringify([{
+      meetingId: 'm-saved', savedAt: new Date().toISOString(),
+      details: { title: 'Board review', date: '2026-11-30', time: '11:00', attendees: [] },
+      cards: [], recipients: [], options: {}, job: { id: null, state: null }, recording: null,
+    }]));
+  });
+  await page.locator('#pick-audio-btn').dispatchEvent('click'); // in a later step of the page
+  await page.waitForFunction(() => typeof window.__finishUpload === 'function');
+  await page.getByRole('button', { name: 'History' }).click();
+  await page.locator('.history-row', { hasText: 'Board review' }).getByRole('button', { name: 'Open' }).click();
+  await expect(page.locator('#meeting-title-input')).toHaveValue('Board review');
+  await page.evaluate(() => window.__finishUpload());
+  await expect(page.locator('body')).toContainText('The previous meeting finished uploading');
+  const history = await page.evaluate(() => JSON.parse(localStorage.getItem('meetingmaster.history.v1') || '[]'));
+  const kept = history.find((s) => s.meetingId !== 'm-saved');
+  expect(kept, 'the uploading meeting is in History').toBeTruthy();
+  expect(kept.job && kept.job.id).toBe('drive:abc');
+});
+
 test('the app says which job is on screen, and that none is after New meeting', async ({ page }) => {
   // Found by review: the main process took "on screen" to mean the job the
   // window last asked about, which stayed set after New meeting, so the

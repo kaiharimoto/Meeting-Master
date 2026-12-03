@@ -16,7 +16,7 @@ import httpx
 import pytest
 
 from app.relay import gdrive, poller
-from app.relay.gdrive import Client, Drive, DriveAuthError, Token
+from app.relay.gdrive import Client, Drive, DriveAuthError, DriveError, Token
 
 from .drive_fake import FakeGoogle
 
@@ -349,6 +349,30 @@ def test_a_request_withdrawn_before_the_claim_is_skipped(relay, google, monkeypa
     assert not [f for f in google.by_kind("res") if f["appProperties"]["rid"] == gone]
 
 
+def test_a_claim_whose_reply_was_lost_is_run_not_called_a_restart(relay, google, client, monkeypatch):
+    """Google applied the claim and the reply never came back. The next cycle
+    found this run's own claim with no record of it, and answered 503
+    "restarted" — deleting a recording nothing had gone wrong with."""
+    rid = ask(google, "POST", "/jobs", form={"meeting": json.dumps(MEETING)},
+              files={"file": ("m.wav", b"RIFF" + b"\0" * 64, "audio/wav")})
+    real = relay.drive.set_props
+    lost = []
+
+    async def reply_lost(fid, props):
+        await real(fid, props)
+        if not lost:
+            lost.append(fid)
+            raise DriveError("Google Drive did not answer (connection reset)", 0)
+
+    monkeypatch.setattr(relay.drive, "set_props", reply_lost)
+    relay.run()
+    assert lost and not google.by_kind("res"), "nothing answered while the claim was in doubt"
+    relay.run()
+    status, body, _ = answer(google, rid)
+    assert status == 202, body
+    assert not google.by_kind("blob"), "the recording was used, then cleared"
+
+
 def test_an_upload_left_while_the_server_slept_is_still_run(relay, google):
     """Hours old by the time this machine wakes, and still wanted: the sweep
     must not take a recording whose request is waiting."""
@@ -618,6 +642,13 @@ def no_waiting(monkeypatch):
     monkeypatch.setattr(gdrive.asyncio, "sleep", fast)
 
 
+@pytest.fixture()
+def small_reads(monkeypatch):
+    """Read downloads 1 KiB at a time, so a break keeps what came before it
+    (at the real 1 MiB, a test file would arrive in one piece)."""
+    monkeypatch.setattr(gdrive, "_DOWNLOAD_PIECE", 1024)
+
+
 def _blob_id(google, rid):
     return next(f["id"] for f in google.by_kind("blob") if f["appProperties"]["rid"] == rid)
 
@@ -674,6 +705,77 @@ def test_google_failing_for_minutes_is_waited_out_then_reported(relay, google, n
     status, body, doc = answer(google, rid)
     assert status == 502 and "kept failing" in json.loads(body)["detail"]
     assert doc.get("relay") is True
+
+
+def test_one_failed_read_of_the_request_waits_for_the_next_cycle(relay, google):
+    """The request file itself, before the route has run: one passing error
+    there answered 502, and the answer deleted the recording with it."""
+    rid = ask(google, "POST", "/jobs", form={"meeting": json.dumps(MEETING)},
+              files={"file": ("m.wav", b"RIFF" + b"\0" * 64, "audio/wav")})
+    req = next(f["id"] for f in google.by_kind("req") if f["appProperties"]["rid"] == rid)
+    google.fail("GET", req + r".*alt=media", 503, times=1)
+    relay.run()
+    assert not google.by_kind("res") and google.by_kind("blob"), "nothing answered, nothing thrown away"
+    relay.run()
+    assert answer(google, rid)[0] == 202
+
+
+def test_a_download_goes_on_from_the_byte_it_reached(relay, google, no_waiting, small_reads):
+    """Not from the start: a 600 MB recording on a home connection that
+    drops every few minutes would never finish."""
+    audio = b"RIFF" + bytes(range(256)) * 64
+    rid = ask(google, "POST", "/jobs", form={"meeting": json.dumps(MEETING)},
+              files={"file": ("m.wav", audio, "audio/wav")})
+    blob = _blob_id(google, rid)
+    google.break_download = (blob, 5000)
+    google.range_asks.clear()
+    relay.run()
+    assert answer(google, rid)[0] == 202
+    assert "bytes=4096-" in google.range_asks, google.range_asks
+
+
+def test_a_download_that_keeps_getting_further_is_never_given_up(relay, google, no_waiting, small_reads):
+    """Only tries that get no further count: more breaks than the limit, each
+    further along, still bring the whole recording."""
+    audio = b"RIFF" + bytes(range(256)) * 256
+    rid = ask(google, "POST", "/jobs", form={"meeting": json.dumps(MEETING)},
+              files={"file": ("m.wav", audio, "audio/wav")})
+    blob = _blob_id(google, rid)
+    google.break_downloads = [(blob, 3000)] * (gdrive._DOWNLOAD_TRIES + 2)  # 2 KiB kept each time
+    got = {}
+    real = relay.drive.download
+
+    async def spy(fid, dest):
+        n = await real(fid, dest)
+        got["bytes"] = dest.read_bytes()
+        return n
+
+    relay.drive.download = spy
+    relay.run()
+    assert answer(google, rid)[0] == 202
+    assert got["bytes"] == audio
+
+
+def test_a_download_answered_whole_after_a_break_is_not_doubled(relay, google, no_waiting, small_reads):
+    """A 200 to a ranged request is the whole file: what was written before
+    is thrown away, not kept in front of a second copy."""
+    audio = b"RIFF" + bytes(range(256)) * 64
+    rid = ask(google, "POST", "/jobs", form={"meeting": json.dumps(MEETING)},
+              files={"file": ("m.wav", audio, "audio/wav")})
+    google.break_download = (_blob_id(google, rid), 5000)
+    google.ignore_range = True
+    got = {}
+    real = relay.drive.download
+
+    async def spy(fid, dest):
+        n = await real(fid, dest)
+        got["bytes"] = dest.read_bytes()
+        return n
+
+    relay.drive.download = spy
+    relay.run()
+    assert answer(google, rid)[0] == 202
+    assert got["bytes"] == audio
 
 
 def test_a_download_that_is_not_the_file_is_refused(relay, google, no_waiting):
@@ -741,6 +843,69 @@ def test_an_upload_to_drive_goes_on_from_what_the_status_check_says(google, clie
     assert json.loads(answer(google, rid)[1]) == big
 
 
+def test_an_upload_to_drive_that_keeps_getting_further_is_never_given_up(google, client, monkeypatch, no_waiting):
+    """Every other piece refused with a 503, far more refusals than the
+    limit: each try after one gets further, so the count starts again."""
+    monkeypatch.setattr(gdrive, "_MULTIPART_MAX", 1024)
+    monkeypatch.setattr(gdrive, "_CHUNK", 4096)
+    big = {"detail": "q" * (80 * 1024)}  # twenty-odd pieces
+    rid = laptop_rid()
+    real = google.handle
+    pieces = []
+
+    def every_other(request):
+        piece = request.method == "PUT" and not request.headers.get("content-range", "").startswith("bytes */")
+        if piece:
+            pieces.append(1)
+            if len(pieces) % 2:
+                return httpx.Response(503, json={"error": {"code": 503, "message": "Backend Error",
+                                                           "errors": [{"reason": "backendError"}]}})
+        return real(request)
+
+    google.handle = every_other
+    asyncio.run(_upload_answer(google, rid, big))
+    assert len(pieces) > 2 * (gdrive._UPLOAD_RETRIES + 1)
+    assert json.loads(answer(google, rid)[1]) == big
+
+
+def test_an_upload_whose_answers_keep_going_missing_still_finishes(google, client, monkeypatch, no_waiting):
+    """Every piece is stored and its answer lost: the status check finds it
+    each time, and that progress starts the count again."""
+    monkeypatch.setattr(gdrive, "_MULTIPART_MAX", 1024)
+    monkeypatch.setattr(gdrive, "_CHUNK", 4096)
+    big = {"detail": "r" * (80 * 1024)}
+    rid = laptop_rid()
+    google.lose_answer_next = True
+
+    async def rearm(_s):
+        google.lose_answer_next = True
+
+    monkeypatch.setattr(gdrive.asyncio, "sleep", rearm)
+    asyncio.run(_upload_answer(google, rid, big))
+    assert json.loads(answer(google, rid)[1]) == big
+
+
+def test_an_upload_google_closed_says_so(google, client, small_parts, monkeypatch):
+    """The status check answers 404: the session is gone, and no further try
+    can land in it."""
+    from app.config import get_settings
+
+    google.fail("PUT", r"upload_id", 503, times=1)
+
+    async def closed(_s):
+        google.sessions.clear()
+
+    monkeypatch.setattr(gdrive.asyncio, "sleep", closed)
+
+    async def go():
+        async with httpx.AsyncClient(transport=google.transport()) as http:
+            drive = Drive(Client("id.apps.googleusercontent.com", "s"), Token("fake-refresh"), http)
+            await drive.create("x.json", b"y" * (600 * 1024), {"notation": "res"})
+
+    with pytest.raises(DriveError, match="closed the upload"):
+        asyncio.run(go())
+
+
 def test_an_upload_to_drive_that_gets_no_further_ends(google, client, small_parts, no_waiting):
     """Found by review: a 308 reset the count whether or not Google had
     gained anything, so a session that kept answering 308 went round for
@@ -763,3 +928,34 @@ def test_a_binned_folder_takes_the_heartbeat_with_it_and_a_new_one_is_made(relay
     live = [f for f in google.by_kind("heartbeat") if not f["trashed"]]
     assert len(live) == 1
     assert old not in live[0]["parents"]
+
+
+# ---- A restart, said by stage ---------------------------------------------------
+
+
+@pytest.mark.parametrize("transcribed,says", [
+    (False, "before the recording was transcribed. Upload it again."),
+    (True, "while writing the notes. The transcript is safe: press Retry AI."),
+])
+def test_a_job_cut_off_by_a_restart_says_what_to_do_by_stage(tmp_path, transcribed, says):
+    """Past the transcript the recording's work is safe; sending the owner to
+    upload again there redid an hour of transcription for nothing."""
+    from app.config import Settings
+    from app.models import JobRecord
+    from app.store import JobStore
+
+    settings = Settings(DATA_DIR=str(tmp_path))
+    record = {
+        "id": "job-1", "state": "summarizing" if transcribed else "transcribing",
+        "createdAt": "2026-01-01T00:00:00+00:00", "updatedAt": "2026-01-01T00:00:00+00:00",
+        "meeting": {"details": {"title": "Ward rounds"}},
+    }
+    if transcribed:
+        record["transcript"] = {"text": "hello"}
+    (tmp_path / "job-1").mkdir()
+    (tmp_path / "job-1" / "job.json").write_text(JobRecord.model_validate(record).model_dump_json())
+    store = JobStore(settings)
+    store.load_all()
+    job = store.get("job-1")
+    assert job.state.value == "failed"
+    assert job.error.endswith(says)

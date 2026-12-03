@@ -87,6 +87,8 @@ class _Again(Exception):
 
 
 _DOWNLOAD_TRIES = 6
+# Bytes read from a download at a time; what a break keeps is whole pieces.
+_DOWNLOAD_PIECE = 1024 * 1024
 _BACKOFF_MAX_SEC = 30
 
 
@@ -515,7 +517,7 @@ class Drive:
                             raise exc
                         raise _Again(exc)
                     with dest.open("ab" if written else "wb") as fh:
-                        async for part in res.aiter_bytes(1024 * 1024):
+                        async for part in res.aiter_bytes(_DOWNLOAD_PIECE):
                             fh.write(part)
                             written += len(part)
                 return written

@@ -675,7 +675,10 @@ so the `/setup` guard would refuse it anyway. It looks every 30 s, and every
 5 s for 15 minutes after a request. A request found after its deadline is
 answered `410`, not run (nobody is waiting, and a stale upload would make a
 meeting the laptop gave up on); one claimed by a previous run that died is
-answered `503`, not re-run. Unread answers are swept after an hour, except an
+answered `503`, not re-run. A claim whose reply Google lost may have landed,
+so this run remembers the claims it tried: finding its own on one it never
+started, it runs it, where answering "restarted" deleted a recording nothing
+had gone wrong with. Unread answers are swept after an hour, except an
 upload's: it carries the job id, the laptop may stay shut for days, and it is
 kept for 30.
 
