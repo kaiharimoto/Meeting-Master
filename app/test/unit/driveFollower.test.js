@@ -141,3 +141,30 @@ test('"Through Google Drive only" never opens the direct event stream, and the p
   assert.equal(st.via, 'drive');
   assert.equal(st.reason, null);
 });
+
+test('a failed job says which way on: Retry AI with a transcript, upload again without', () => {
+  const noTranscript = noteFor({ state: 'failed', error: 'The home server restarted before the recording was transcribed. Upload it again.' });
+  assert.equal(noTranscript.title, 'The home PC could not transcribe the recording');
+  const withTranscript = noteFor({ state: 'failed', transcript: { text: 'x' }, error: null });
+  assert.equal(withTranscript.title, 'The home PC could not finish the notes');
+  assert.match(withTranscript.body, /transcript is safe.*Retry AI/);
+  const lost = noteFor({ state: 'failed', handover: true, lost: true, error: 'The home PC collected the recording, but…' });
+  assert.equal(lost.title, 'The home PC took the recording, but its answer went missing');
+  const refused = noteFor({ state: 'failed', handover: true, error: 'Set aside.' });
+  assert.equal(refused.title, 'The recording did not reach the home PC');
+});
+
+test('a long reason is cut at a word, never mid-word', () => {
+  const long = `${'The AI step failed because the model on the home server ran out of room; '.repeat(3)}see the log on the dashboard.`;
+  const note = noteFor({ state: 'ready', summary: null, summaryError: long });
+  assert.doesNotMatch(note.body, /dashboar\./);
+  assert.match(note.body, /…/);
+  assert.doesNotMatch(note.body, /…\./, 'no full stop after the ellipsis');
+});
+
+test('only the job on screen, in a window in front, counts as watched', () => {
+  // ipc.js hands the notifier "focused" only for the window's own job: a job
+  // followed in the background must still notify while another is on screen.
+  const ipc = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'main', 'ipc.js'), 'utf8');
+  assert.match(ipc, /observe: \(jobId, job\) => observeJob\(jobId, job, \{ focused: windowFocused\(\) && jobId === windowJob \}\)/);
+});

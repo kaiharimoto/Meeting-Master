@@ -479,6 +479,16 @@ async function refreshDriveSection() {
   // Stubbed or older preloads: the section has nothing to drive.
   section.hidden = !(api && typeof api.driveState === 'function');
   if (section.hidden) return;
+  // On the home PC the relay is the server's, set up on its dashboard. The
+  // laptop's controls here connected nothing, and said nothing about it.
+  const homePc = document.getElementById('settings-drive-homepc');
+  const mode = typeof api.getMode === 'function' ? await api.getMode().catch(() => null) : null;
+  if (mode && mode.mode === 'server') {
+    section.hidden = true;
+    if (homePc) homePc.hidden = false;
+    return;
+  }
+  if (homePc) homePc.hidden = true;
   try {
     renderDrive(await api.driveState());
   } catch (err) {

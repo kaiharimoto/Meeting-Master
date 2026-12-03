@@ -76,8 +76,8 @@ function hasContent() {
 
 // Upsert a snapshot of the current meeting, keyed by meetingId so re-saving the
 // same meeting updates its entry instead of duplicating it. Returns true if saved.
-export function saveCurrentToHistory() {
-  if (!hasContent()) return false;
+export function saveCurrentToHistory({ force = false } = {}) {
+  if (!force && !hasContent()) return false;
   const list = load();
   const snap = { savedAt: new Date().toISOString() };
   SNAPSHOT_FIELDS.forEach((f) => { snap[f] = ctx.state[f]; });
@@ -86,6 +86,23 @@ export function saveCurrentToHistory() {
   const idx = list.findIndex((s) => s.meetingId && s.meetingId === snap.meetingId);
   if (idx >= 0) list[idx] = snap;
   else list.unshift(snap);
+  store(list);
+  return true;
+}
+
+/**
+ * Give a saved meeting the job its upload became. For an upload that ends
+ * after "New meeting" (or after another meeting was opened): the meeting it
+ * came from is in History by then, and without this its notes were written
+ * on the home PC for a meeting no one could open. Returns whether it found
+ * the meeting.
+ */
+export function setHistoryJob(meetingId, job) {
+  if (!meetingId) return false;
+  const list = load();
+  const snap = list.find((s) => s.meetingId === meetingId);
+  if (!snap) return false;
+  snap.job = job;
   store(list);
   return true;
 }
@@ -219,8 +236,10 @@ function openSnapshot(snap) {
   )) {
     return;
   }
-  // Preserve the current meeting so it isn't lost by opening another.
-  if (dirty) saveCurrentToHistory();
+  // Preserve the current meeting so it isn't lost by opening another — and
+  // one still uploading whatever it holds: its notes come back to it there.
+  const uploadingNow = typeof ctx.uploadInFlight === 'function' && ctx.uploadInFlight();
+  if (dirty || uploadingNow) saveCurrentToHistory({ force: uploadingNow });
 
   SNAPSHOT_FIELDS.forEach((f) => {
     if (snap[f] !== undefined) ctx.state[f] = snap[f];

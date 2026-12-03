@@ -681,10 +681,12 @@ every few minutes, so a folder put in the bin is replaced instead of
 swallowing what is sent into it.
 
 **The bearer token travels in every request file** (`auth`), as it does in
-every header over Tailscale. The folder is in the owner's own Drive, visible
-only through the one OAuth client, and each request is deleted once answered;
-but anyone the owner shares that folder with can read the token, so it is not
-to be shared.
+every header over Tailscale. `drive.file` limits what *Notation* can see, not
+who can see the folder: the owner can open these files, and so can anything
+with full access to the owner's Drive (Google Drive for desktop syncing it, or
+another app granted all of Drive), and anyone the folder is shared with. Each
+request is deleted once answered, so the token sits there for seconds to
+minutes, but the folder is not to be shared or synced.
 
 **The laptop chooses per call** (`app/src/main/transport.js`, Settings → *Reach
 the home server*): `direct`, `drive`, or `auto`. Auto asks `/health` directly
@@ -699,11 +701,25 @@ error, not a status, because the live loops read a route's `503` as
 "switched off for this meeting", and a home server that restarted mid-request
 is nothing of the kind.
 
-**Uploads resume.** Both ends upload large files in pieces through Google's
-resumable-upload session. A piece that breaks off, times out (five minutes),
-or gets a 5xx or 429 is followed by a growing wait and a status check, and the
-upload goes on from the byte Google says it has; six failures in a row, or a
-closed session (404), end it with a message saying how much got there.
+**Uploads and downloads resume.** Both ends upload large files in pieces
+through Google's resumable-upload session. A piece that breaks off, gets a
+5xx, 429 or 408, or a 403 whose reason is a rate limit, is followed by a
+growing wait (capped at 30 s) and a status check, and the upload goes on from
+the byte Google says it has. Only a try that gains nothing counts against it —
+a 308 from the status check does not reset the count — so six such tries end
+it (twelve when the connection itself drops, about three and a half minutes,
+since a workplace uplink comes back), as does a closed session (404). The
+laptop also gives a piece five minutes before treating it as broken off; the
+server's calls time out after 30 s. When the laptop gives up, nothing has been
+sent to the home PC and the message says to upload again.
+
+The home PC's download of a recording resumes the same way, from the byte it
+reached (`Range`, `206`), and six tries that get no further hand it on: a
+passing failure before the route has run (reading the request, fetching the
+recording) leaves the request where it is for the next cycle rather than
+answering it, because answering deleted the recording with it, and one blip
+on the home network cost the owner a 600 MB upload. After six cycles (about
+five minutes) the laptop is told, with `502`.
 
 **An upload through Drive does not wait for its job.** The home PC may be
 asleep. The upload returns as soon as the recording is in Drive, with a
@@ -717,8 +733,18 @@ recorded too, in plain words per status, because the answer is gone once
 read: the job fails and stays failed, as a *handover* failure whose card
 offers *Upload again* rather than *Retry AI*. A request that has left the
 folder with no answer beside it — still so two minutes later, since Google's
-listings can lag — is recorded as a lost answer, pointing at the home PC's
-Jobs list.
+listings can lag — is recorded as a lost answer, titled as one, pointing at
+the home PC's Jobs list and offering *Upload again*. A recording still not
+collected an hour past its week is taken back out of Drive (unless the home PC
+has just claimed it) and the job fails saying so: otherwise a home PC that
+never came back left the meeting saying "waiting" for good.
+
+**An upload that ends after the meeting was replaced** (New meeting, or another
+meeting opened from History) gives its job to that meeting's History entry,
+which is saved even untitled while an upload is on its way; dropping it left
+the notes on the home PC for a meeting no one could open. A job that failed
+before its transcript offers *Upload again*, after it *Retry AI*, and a home
+server that restarted mid-job says which (`store.py`).
 
 Uploads through Drive run the AI without stopping at the names checkpoint —
 nobody may be at the laptop to click *Start AI*. **Every recording sent

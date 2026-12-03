@@ -60,6 +60,11 @@ function createJobMap(file, now = () => Date.now()) {
     known(rid) {
       return Boolean(load()[rid]);
     },
+    /** When a recording still unanswered was sent (ms), or null. */
+    sentAt(rid) {
+      const entry = load()[rid];
+      return entry && !entry.jobId && !entry.error ? entry.at : null;
+    },
     resolved(rid, jobId) {
       const data = load();
       data[rid] = { ...(data[rid] || {}), jobId, at: now() };

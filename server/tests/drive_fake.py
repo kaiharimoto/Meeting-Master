@@ -26,6 +26,20 @@ ACCESS = "fake-access-token"
 _PROP = re.compile(r"appProperties has \{ key='((?:[^'\\]|\\.)*)' and value='((?:[^'\\]|\\.)*)' \}")
 
 
+class _Breaking(httpx.AsyncByteStream):
+    """A download that sends some bytes and then loses the connection."""
+
+    def __init__(self, head: bytes):
+        self.head = head
+
+    async def __aiter__(self):
+        yield self.head
+        raise httpx.ReadError("connection reset")
+
+    async def aclose(self) -> None:
+        pass
+
+
 class FakeGoogle:
     def __init__(self, refresh_token: str = "fake-refresh"):
         self.refresh_tokens = {refresh_token}
@@ -37,6 +51,13 @@ class FakeGoogle:
         self.failures: list[list] = []
         # Bytes a resumable session keeps of its next chunk (a partial 308).
         self.partial_next: int | None = None
+        # (file id, bytes): that file's next download breaks off after so many.
+        self.break_download: tuple[str, int] | None = None
+        # The next upload piece is stored, and then the connection drops
+        # before its answer arrives.
+        self.lose_answer_next = False
+        # Every upload piece is answered 308 and nothing is kept.
+        self.stuck_sessions = False
 
     # ---- helpers the tests use ------------------------------------------------
 
@@ -62,10 +83,13 @@ class FakeGoogle:
         self.tick()
         return fid
 
-    def fail(self, method: str, path_re: str, status: int, times: int = 1) -> None:
+    def fail(self, method: str, path_re: str, status: int, times: int = 1,
+             reason: str = "backendError") -> None:
         """The next ``times`` matching calls answer ``status`` (Google's
-        documented transient errors are 5xx; the relay must survive them)."""
-        self.failures.append([method, path_re, status, times])
+        documented transient errors are 5xx, 429, and a 403 whose reason is
+        rateLimitExceeded or userRateLimitExceeded; the relay must survive
+        them)."""
+        self.failures.append([method, path_re, status, times, reason])
 
     def trash(self, fid: str) -> None:
         """The owner puts a folder in the bin. Documented: files in a binned
@@ -86,7 +110,11 @@ class FakeGoogle:
         for rule in self.failures:
             if rule[3] > 0 and rule[0] == request.method and re.search(rule[1], str(url)):
                 rule[3] -= 1
-                return httpx.Response(rule[2], json={"error": {"code": rule[2], "message": "Backend Error"}})
+                # The documented error shape: errors[].reason names the cause.
+                return httpx.Response(rule[2], json={"error": {
+                    "code": rule[2], "message": "Backend Error",
+                    "errors": [{"domain": "usageLimits", "reason": rule[4]}],
+                }})
         if url.host == "oauth2.googleapis.com" and url.path == "/token":
             return self._token(request)
         q = parse_qs(url.query.decode())
@@ -117,10 +145,25 @@ class FakeGoogle:
             meta = json.loads(request.content)
             return httpx.Response(200, json={"id": self._create(meta, b"")})
         f = self.files.get(fid or "")
-        if f is None or f["trashed"]:
+        # Documented: a file in the bin is still there by its id — it can be
+        # read and updated until it is deleted for good. Only searches leave
+        # it out ("trashed = false"). This fake used to answer 404, the
+        # opposite, and a test passed that the real Drive would fail.
+        if f is None:
             return httpx.Response(404, json={"error": {"code": 404, "message": "File not found"}})
         if request.method == "GET" and q.get("alt") == ["media"]:
-            return httpx.Response(200, content=f["content"])
+            content = f["content"]
+            status = 200
+            # Documented: a Range header on a media download gets 206 and
+            # just those bytes.
+            m = re.fullmatch(r"bytes=(\d+)-", request.headers.get("range") or "")
+            if m:
+                content, status = content[int(m.group(1)):], 206
+            if self.break_download and self.break_download[0] == fid:
+                cut = self.break_download[1]
+                self.break_download = None
+                return httpx.Response(status, stream=_Breaking(content[:cut]))
+            return httpx.Response(status, content=content)
         if request.method == "PATCH" and upload:
             f["content"] = request.content
             return httpx.Response(200, json={"id": fid})
@@ -192,10 +235,16 @@ class FakeGoogle:
         m = re.fullmatch(r"bytes (\d+)-(\d+)/(\d+)", crange)
         start, end, total = (int(x) for x in m.groups())
         assert start == have, f"a chunk from byte {start}, but Google has {have}"
+        if self.stuck_sessions:
+            headers = {"range": f"bytes=0-{have - 1}"} if have else {}
+            return httpx.Response(308, headers=headers)
         data = request.content
         if self.partial_next is not None:
             data, self.partial_next = data[: self.partial_next], None
         sess["buf"] += data
+        if self.lose_answer_next:
+            self.lose_answer_next = False
+            raise httpx.ReadError("connection reset after the piece was stored")
         if len(sess["buf"]) < total:
             return httpx.Response(308, headers={"range": f"bytes=0-{len(sess['buf']) - 1}"})
         fid = self._create(sess.pop("meta"), sess.pop("buf"))

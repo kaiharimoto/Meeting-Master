@@ -219,7 +219,7 @@ test('each refusal says why in plain words and ends in what to do', async () => 
     [{ status: 503, relay: true, body: { detail: 'The home server restarted while handling this. Try again.' } },
       /^The home PC restarted while it was taking the recording in\. Upload the recording again\.$/],
     [{ status: 401, body: { detail: 'Unauthorized' } },
-      /did not accept this laptop's connection code\. Paste the code from the home PC's dashboard into Settings/],
+      /did not accept this laptop's connection code\. Copy the code from the home PC's dashboard into Settings → Paste connection code/],
     [{ status: 400, relay: true, body: { detail: 'This laptop speaks a different relay version — update both.' } },
       /runs a different version of Notation.*Update both computers/],
     [{ status: 502, relay: true, body: { detail: 'The Drive relay could not read this request: boom' } },
@@ -282,7 +282,7 @@ test('collected but not answered yet says so; an answer that went missing fails 
   assert.equal(job.state, 'failed');
   assert.equal(job.handover, true);
   assert.equal(job.lost, true);
-  assert.match(job.error, /answer did not come back through Google Drive.*under Jobs on its dashboard.*upload the recording again/);
+  assert.match(job.error, /answer did not come back through Google Drive.*under Jobs.*upload the recording again/);
   homeClient.__test.recentChecks.clear();
   assert.equal((await homeClient.getJob(id)).state, 'failed', 'and stays failed');
 });
@@ -308,4 +308,39 @@ test("a relay failure on an ordinary call is an error, never the route's 503", a
   });
   await assert.rejects(homeClient.getLiveConfig(), (err) =>
     err.status === undefined && /Google Drive relay failed while .*restarted while handling this/.test(err.message));
+});
+
+test('a recording nobody collects within a week is taken back and the meeting says so', async () => {
+  const { fake, homeClient, jobs, dir } = load();
+  const id = await homeClient.uploadMeeting({ details: {} }, wav(dir));
+  const rid = id.replace(/^drive:/, '');
+  // Sent eight days ago, never claimed: the home PC never came back.
+  const file = path.join(dir, 'jobs.json');
+  const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const { DRIVE_UPLOAD_DEADLINE_MS, DRIVE_LATE_SLACK_MS } = homeClient.__test;
+  data[rid].at = Date.now() - DRIVE_UPLOAD_DEADLINE_MS - DRIVE_LATE_SLACK_MS - 1000;
+  fs.writeFileSync(file, JSON.stringify(data));
+  homeClient.__test.recentChecks.clear();
+  const job = await homeClient.getJob(id);
+  assert.equal(job.state, 'failed');
+  assert.equal(job.handover, true);
+  assert.match(job.error, /did not collect the recording within a week.*Upload it again once the home PC is on/);
+  assert.equal(fake.byKind('req').length, 0, 'the request is taken back');
+  assert.equal(fake.byKind('blob').length, 0, 'and the recording with it');
+  assert.ok(jobs.failure(rid), 'and it stays failed');
+});
+
+test('a week-old recording the home PC has just claimed is left to run', async () => {
+  const { fake, homeClient, dir } = load();
+  const id = await homeClient.uploadMeeting({ details: {} }, wav(dir));
+  const rid = id.replace(/^drive:/, '');
+  const file = path.join(dir, 'jobs.json');
+  const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+  data[rid].at = Date.now() - homeClient.__test.DRIVE_UPLOAD_DEADLINE_MS * 2;
+  fs.writeFileSync(file, JSON.stringify(data));
+  fake.byKind('req')[0].appProperties.claimed = 'boot-x';
+  homeClient.__test.recentChecks.clear();
+  const job = await homeClient.getJob(id);
+  assert.equal(job.state, 'drive_waiting');
+  assert.equal(fake.byKind('req').length, 1);
 });

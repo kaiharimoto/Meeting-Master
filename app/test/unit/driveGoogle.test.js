@@ -167,6 +167,101 @@ test('an upload survives a 5xx, a dropped connection and a piece Google kept onl
   assert.ok(fake2.files.get(id2).content.equals(bytes));
 });
 
+test('after a piece breaks, the upload asks how much Google has before it sends again', async () => {
+  const fake = new FakeGoogle();
+  const file = tmpFile(crypto.randomBytes(256 * 1024 * 2));
+  const ranges = [];
+  let n = 0;
+  const once = async (url, init = {}) => {
+    if ((init.method || '') === 'PUT') {
+      ranges.push(init.headers['Content-Range']);
+      if (++n === 2) return new Response('unavailable', { status: 503 });
+    }
+    return fake.fetch(url, init);
+  };
+  await drive(fake, { fetch: once, chunk: 256 * 1024, sleep: async () => {} })
+    .upload(file, 'b', { notation: 'blob', rid: 's' }, 'audio/wav');
+  assert.match(ranges[1], /^bytes 262144-/, 'the second piece');
+  assert.equal(ranges[2], `bytes */${256 * 1024 * 2}`, 'then the status check, not the piece again');
+  assert.match(ranges[3], /^bytes 262144-/, 'then on from what Google said it has');
+});
+
+for (const [status, body, label] of [
+  [429, 'Too Many Requests', 'a 429'],
+  [403, '{"error":{"errors":[{"domain":"usageLimits","reason":"rateLimitExceeded"}],"code":403}}', 'a 403 rate limit'],
+]) {
+  test(`${label} is waited out, not taken for a refusal`, async () => {
+    const fake = new FakeGoogle();
+    const file = tmpFile(crypto.randomBytes(256 * 1024 * 2));
+    let n = 0;
+    const limited = async (url, init = {}) => {
+      if ((init.method || '') === 'PUT' && ++n === 1) return new Response(body, { status });
+      return fake.fetch(url, init);
+    };
+    const waits = [];
+    const id = await drive(fake, { fetch: limited, chunk: 256 * 1024, sleep: async (ms) => waits.push(ms) })
+      .upload(file, 'b', { notation: 'blob', rid: `r${status}` }, 'audio/wav');
+    assert.ok(id);
+    assert.equal(waits.length, 1);
+  });
+}
+
+test('a 403 that is not a rate limit is a refusal', async () => {
+  const fake = new FakeGoogle();
+  const file = tmpFile(crypto.randomBytes(256 * 1024));
+  const forbidden = async (url, init = {}) => {
+    if ((init.method || '') === 'PUT') return new Response('{"error":{"errors":[{"reason":"forbidden"}]}}', { status: 403 });
+    return fake.fetch(url, init);
+  };
+  await assert.rejects(
+    drive(fake, { fetch: forbidden, chunk: 256 * 1024, sleep: async () => assert.fail('not waited on') })
+      .upload(file, 'b', { notation: 'blob', rid: 'f' }, 'audio/wav'),
+    /refused part of an upload \(403\)/
+  );
+});
+
+test('a proxy that breaks every piece but lets the status check through cannot keep the upload going', async () => {
+  const fake = new FakeGoogle();
+  const file = tmpFile(crypto.randomBytes(256 * 1024 * 3));
+  // Found by review: a 308 from the empty status check reset the count, so
+  // this looped for ever (204 tries and counting).
+  let dataPuts = 0;
+  let checks = 0;
+  const proxy = async (url, init = {}) => {
+    if ((init.method || '') === 'PUT') {
+      if (/^bytes \*\//.test(init.headers['Content-Range'])) checks += 1;
+      else if (++dataPuts > 100) return new Response('the loop never ended', { status: 400 });
+      else if (dataPuts > 1) return new Response('bad gateway', { status: 502 });
+    }
+    return fake.fetch(url, init);
+  };
+  await assert.rejects(
+    drive(fake, { fetch: proxy, chunk: 256 * 1024, sleep: async () => {} })
+      .upload(file, 'b', { notation: 'blob', rid: 'p' }, 'audio/wav'),
+    /kept breaking off \(HTTP 502\)/
+  );
+  assert.equal(dataPuts, 1 + google.UPLOAD_TRIES, 'the first piece, then six that gained nothing');
+  assert.ok(checks >= google.UPLOAD_TRIES - 1, 'it did ask how much Google had');
+});
+
+test('a try that moves the upload on starts the count again', async () => {
+  const fake = new FakeGoogle();
+  const pieces = google.UPLOAD_TRIES + 2;
+  const file = tmpFile(crypto.randomBytes(256 * 1024 * pieces));
+  // Every piece fails once before it goes: more failures in all than
+  // UPLOAD_TRIES, never that many in a row without progress.
+  let n = 0;
+  const flaky = async (url, init = {}) => {
+    if ((init.method || '') === 'PUT' && !/^bytes \*\//.test(init.headers['Content-Range']) && ++n % 2 === 1) {
+      return new Response('unavailable', { status: 503 });
+    }
+    return fake.fetch(url, init);
+  };
+  const id = await drive(fake, { fetch: flaky, chunk: 256 * 1024, sleep: async () => {} })
+    .upload(file, 'b', { notation: 'blob', rid: 'q' }, 'audio/wav');
+  assert.ok(id);
+});
+
 test('an upload that keeps breaking off gives up and says how much got there; a closed session is not retried', async () => {
   const fake = new FakeGoogle();
   const bytes = crypto.randomBytes(256 * 1024 * 2);
@@ -181,9 +276,9 @@ test('an upload that keeps breaking off gives up and says how much got there; a 
   await assert.rejects(
     drive(fake, { fetch: broken, chunk: 256 * 1024, sleep: async (ms) => waits.push(ms) })
       .upload(file, 'b', { notation: 'blob', rid: 'x' }, 'audio/wav'),
-    /kept breaking off \(fetch failed\)\. Google has 50% of it\./
+    /kept breaking off \(fetch failed\), so it stopped\. Nothing reached the home PC; press Generate transcript/
   );
-  assert.equal(waits.length, google.UPLOAD_TRIES - 1);
+  assert.equal(waits.length, google.DROP_TRIES - 1, 'a dropped connection is waited on longer');
   assert.ok(waits.every((ms, i) => i === 0 || ms >= waits[i - 1]), 'each wait at least as long as the last');
 
   fake.fail('PUT', /upload_id=/, 404, 1);

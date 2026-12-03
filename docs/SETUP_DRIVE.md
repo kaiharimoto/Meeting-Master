@@ -131,10 +131,16 @@ Set it back to **Automatically** and press **Save** afterwards.
   Notation was closed, nothing pops up; the meeting picks up where it was the
   next time you open it. Open the meeting to adjust the notes.
 - **Nothing piles up in your Drive.** Each request, recording and answer is
-  deleted as soon as it is read. Anything never collected is cleared after an
-  hour. The one exception is the short note that tells the laptop which job
-  its recording became; that is kept for 30 days, in case the laptop stays
-  shut.
+  deleted as soon as it is read.
+  - An answer the laptop never collects is cleared after an hour. The
+    exception is the short note that tells the laptop which job its
+    recording became; that is kept for 30 days, in case the laptop stays
+    shut.
+  - A recording waits for the home PC for up to a week. If the home PC has
+    not collected it by then, the laptop takes it back out of Drive and the
+    meeting says to upload it again. (Only while Notation is open on the
+    laptop: if it stays shut, the recording stays in Drive until it is next
+    opened.)
 - **Don't move or delete files in the Notation folder by hand.** A file that
   is half-read when it disappears just gets an error, and you send it again.
 
@@ -145,8 +151,9 @@ Set it back to **Automatically** and press **Save** afterwards.
 | "The home PC has never checked Drive" | The home PC is not connected to Drive, or it uses a different client file or account. Its dashboard can say *running* and still be on another account. | On the home PC's dashboard, check the account it names. Do step 2 again with the same file and account as the laptop. |
 | "It last checked Drive … — it may be asleep or off, or signed out" | The home PC is asleep, off, its server is not running, or Google signed it out of Drive. | Wake it and look at its dashboard's Drive card. The recording waits safely in Drive for up to a week. |
 | "Google signed this laptop out of Drive … In production" | The consent screen is still in *Testing* (it happens every 7 days), or access was removed in your Google account. | Do step 1.4, then *Connect Google Drive* again on whichever computer says so. |
-| "The recording did not reach the home PC" | The home PC refused it; the message says why (more than a week late, a restart halfway through, a connection code that no longer matches). | Do what the message says, then press *Upload again*. |
-| "…its answer did not come back through Google Drive" | The home PC took the recording, but the note saying which job it became went missing (for example, deleted by hand). | Look for the meeting under *Jobs* on the home PC's dashboard. If it is not there, upload it again. |
+| "The recording did not reach the home PC" | The home PC refused it, or never collected it within a week; the message says why (more than a week late, a restart halfway through, a connection code that no longer matches). | Do what the message says, then press *Upload again*. |
+| "The home PC took the recording, but its answer went missing" | The home PC took the recording, but the note saying which job it became went missing (for example, deleted by hand). | The notes are probably on the home PC's dashboard under *Jobs*. To have them in the meeting, press *Upload again*. |
+| "The home PC could not transcribe the recording" | The home server failed, or restarted, before the transcript was made. | Press *Upload again*. |
 | "The client file has no client_id/client_secret pair in it" | The file was downloaded without its secret. | Step 1.5, *Missed it?* |
 | "That is a 'Web application' client" | The client file is the wrong type. | Make a **Desktop app** client (step 1.5). |
 | "No secure key store" (laptop) | The laptop has nowhere safe to keep the sign-in. | On Windows and macOS this does not happen. On Linux, install and unlock a keyring. |

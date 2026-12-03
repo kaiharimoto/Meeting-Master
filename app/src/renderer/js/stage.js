@@ -29,6 +29,9 @@ const COLLAPSED = {
   setup: ['panel-generate'],
   live: ['panel-details', 'panel-generate'],
   captured: ['panel-details'],
+  // A job that failed before its transcript: its card, with Upload again, is
+  // in the Generate panel, so that panel must not be the one folded away.
+  failed: ['panel-details'],
   processing: ['panel-details', 'panel-record'],
   review: ['panel-details', 'panel-record'],
   done: ['panel-details', 'panel-record', 'panel-qa'],
@@ -121,6 +124,10 @@ function computeStage() {
   if (s.transcript || s.summary || s.pdfPath || job.state === 'ready' || job.state === 'pdf_received') {
     return 'review';
   }
+  // Before the captured/setup check: a picked file leaves no attached
+  // recording, so a failure would otherwise read as a fresh meeting, with
+  // the card saying what happened folded away inside Generate.
+  if (job.id && job.state === 'failed' && !s.transcript) return 'failed';
   if (s.recording && s.recording.filePath) return 'captured';
   return 'setup';
 }
@@ -133,6 +140,8 @@ function nextStep(stage) {
       return ['Recording. Capture Q&A with Q — stop when the meeting ends.', 'rec-stop-btn'];
     case 'captured':
       return ["Recording attached — generate the transcript when you're ready.", 'pick-audio-btn'];
+    case 'failed':
+      return ['The home PC could not finish this recording — what to do is under Generate.', null];
     case 'processing':
       if (s.job && s.job.state === 'drive_waiting') {
         // Not working on it yet: it may be asleep until tonight.

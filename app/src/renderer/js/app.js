@@ -5,7 +5,7 @@ import { initDetailsForm, renderDetailsForm } from './detailsForm.js';
 import { initCapture, openCardModal } from './capture.js';
 import { initQuickCapture } from './quickCapture.js';
 import { initCardList, renderCards } from './cardList.js';
-import { initGenerate, updateButtons, maybeResumePolling, startAi } from './generate.js';
+import { initGenerate, updateButtons, maybeResumePolling, startAi, uploadInFlight } from './generate.js';
 import { initStatus, setStatus, showError } from './status.js';
 import { initSettings, openSettings } from './settings.js';
 import { initExtractReview, renderExtractPrompt } from './extractReview.js';
@@ -290,7 +290,9 @@ function boot() {
         (state.cards && state.cards.length)
     );
     const previous = hadContent ? JSON.parse(JSON.stringify(state)) : null;
-    saveCurrentToHistory();
+    // A meeting still uploading is kept even with no title: its notes come
+    // back to its History entry when the upload ends (generate.js).
+    saveCurrentToHistory({ force: uploadInFlight() });
     // Replace contents in place — modules hold a reference to `state`.
     Object.assign(state, defaultState());
     if (seed) {

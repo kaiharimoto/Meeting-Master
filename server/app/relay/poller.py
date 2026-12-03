@@ -78,11 +78,19 @@ from .gdrive import KIND, Drive, DriveAuthError, DriveError
 
 log = logging.getLogger(__name__)
 
+
+class _NotYet(Exception):
+    """Google failed for a moment before the route ran: try the request again
+    next cycle rather than answer it."""
+
 POLL_IDLE_SEC = 30
 POLL_ACTIVE_SEC = 5
 ACTIVE_FOR_SEC = 15 * 60
 HEARTBEAT_SEC = 60
 SWEEP_SEC = 10 * 60
+# Cycles a request may wait out Google failing (each after the download's own
+# retries) before the laptop is told. About five minutes when idle.
+AGAIN_TRIES = 6
 STALE_SEC = 60 * 60
 # The answer to an upload (the job id), kept for a laptop that stays shut.
 JOB_ANSWER_KEEP_SEC = 30 * 24 * 60 * 60
@@ -186,6 +194,9 @@ class Relay:
         # through yet: retried each cycle, never run again.
         self.done: dict[str, dict] = {}
         self.finished: deque[str] = deque(maxlen=_FINISHED_KEEP)
+        # fid -> how many cycles Google has failed this request before its
+        # route ran. It is tried again until AGAIN_TRIES, then answered 502.
+        self.again: dict[str, int] = {}
 
     def use(self, drive: Drive) -> None:
         """A new sign-in: the same relay, the same run, on the new session.
@@ -226,6 +237,10 @@ class Relay:
                 self._start(fid, self._finish(fid, **self.done[fid]))
                 continue
             claimed = props.get("claimed")
+            if fid in self.again and claimed == self.boot:
+                # This run claimed it, and Google failed before the route ran.
+                self._start(fid, self._handle(fid, rid, props))
+                continue
             if claimed:
                 # A previous run of this server took it and never answered
                 # (or this run did, and has no record of finishing it).
@@ -261,14 +276,34 @@ class Relay:
             keep = None
             relay = False
             try:
-                req = json.loads(await self.drive.read(fid))
+                try:
+                    req = json.loads(await self.drive.read(fid))
+                except DriveError as exc:
+                    if gdrive.transient(exc):
+                        raise _NotYet(exc) from exc
+                    raise
                 keep = _keep_for(req)
                 status, body, ctype, relay = await self._dispatch(rid, req)
+            except _NotYet as exc:
+                # Google failing for a moment before the route ran — nothing
+                # has happened yet, so nothing is lost by trying again next
+                # cycle. Answering 502 deleted the request AND the recording,
+                # and one blip on the home network cost the owner the upload.
+                tries = self.again.get(fid, 0) + 1
+                if tries < AGAIN_TRIES:
+                    self.again[fid] = tries
+                    log.warning("Drive relay: %s; request %s waits for the next cycle", exc, rid)
+                    return
+                status, body, ctype, relay = 502, {
+                    "detail": f"Google Drive kept failing while the home PC fetched this ({exc}). "
+                              "Upload it again.",
+                }, None, True
             except DriveError as exc:
                 status, body, ctype, relay = 502, {"detail": f"The Drive relay could not read this request: {exc}"}, None, True
             except Exception as exc:  # noqa: BLE001 — every request gets an answer
                 log.exception("Drive relay: request %s failed", rid)
                 status, body, ctype, relay = 500, {"detail": f"The Drive relay failed: {exc}"}, None, True
+        self.again.pop(fid, None)
         # Recorded before anything can fail: from here on this request is
         # answered and deleted, however many cycles that takes, and never run
         # again.
@@ -348,7 +383,12 @@ class Relay:
                 files = {}
                 for i, (name, ref) in enumerate(attached.items()):
                     dest = scratch / _safe_name(ref.get("name") or name, i)
-                    await self.drive.download(str(ref["id"]), dest)
+                    try:
+                        await self.drive.download(str(ref["id"]), dest)
+                    except DriveError as exc:
+                        if gdrive.transient(exc):
+                            raise _NotYet(exc) from exc  # before the route: safe to retry
+                        raise
                     fh = dest.open("rb")
                     handles.append(fh)
                     files[name] = (dest.name, fh, str(ref.get("type") or "application/octet-stream"))
@@ -422,20 +462,25 @@ class Relay:
             "pollIdleSec": POLL_IDLE_SEC,
             "pollActiveSec": POLL_ACTIVE_SEC,
         }).encode()
-        if not self._beat_id:
-            found = await self.drive.find({KIND: "heartbeat"}, fields="id")
-            if found:
-                self._beat_id = found[0]["id"]
-                for extra in found[1:]:
-                    await self.drive.delete(extra["id"])
-        if self._beat_id:
+        # Looked up every time, not remembered by id: a file in the bin can
+        # still be written by its id (documented), so a remembered heartbeat
+        # in a folder the owner binned went on being written where the laptop
+        # never looks, and the laptop said the home PC had never checked
+        # Drive while the relay was working. A search leaves the bin out.
+        found = await self.drive.find({KIND: "heartbeat"}, fields="id")
+        for extra in found[1:]:
+            await self.drive.delete(extra["id"])
+        if found:
             try:
-                await self.drive.rewrite(self._beat_id, doc)
+                await self.drive.rewrite(found[0]["id"], doc)
+                self._beat_id = found[0]["id"]
                 return
             except DriveError as exc:
                 if exc.status != 404:
                     raise
-                self._beat_id = None
+        # None outside the bin: the folder itself may be binned, so look it up
+        # again before making one in it.
+        self.drive.forget_root()
         self._beat_id = await self.drive.create("server.json", doc, {KIND: "heartbeat"})
 
     async def _sweep(self) -> None:

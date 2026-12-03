@@ -31,6 +31,9 @@ const DRIVE_FLOOR_MS = 90 * 1000;
 const DRIVE_UNTIMED_MS = 15 * 60 * 1000;
 // A recording left in Drive waits for the home PC however long it sleeps.
 const DRIVE_UPLOAD_DEADLINE_MS = 7 * 24 * 60 * 60 * 1000;
+// After the deadline, how long the laptop still waits before taking the
+// recording back: the home PC may be mid-claim, and clocks differ.
+const DRIVE_LATE_SLACK_MS = 60 * 60 * 1000;
 // The app checks a job every three seconds; through Drive each check is
 // several Google calls, and nothing changes that fast. Within this window a
 // check returns the last answer.
@@ -327,14 +330,29 @@ async function followDriveJob(jobId) {
       if (Date.now() - since >= LOST_AFTER_MS) {
         lostSince.delete(rid);
         const error =
-          "The home PC collected the recording, but its answer did not come back through Google Drive. " +
-          'The meeting is probably on the home PC already: look for it under Jobs on its dashboard. ' +
-          'If it is not there, upload the recording again.';
+          "The home PC collected the recording, but its answer did not come back through Google Drive, " +
+          'so this meeting cannot follow it. The notes are probably being written on the home PC anyway ' +
+          '(its dashboard lists them under Jobs). To have them here, upload the recording again.';
         jobs.failed(rid, error);
         return { id: jobId, state: 'failed', error, handover: true, lost: true };
       }
     } else {
       lostSince.delete(rid);
+    }
+    // Past the upload's deadline the home PC would refuse it (410), and if it
+    // never comes back nobody says so at all: the meeting said "waiting" for
+    // good. Take it back out of Drive and say so — unless the home PC has
+    // just claimed it, which withdraw() will not undo.
+    const sent = typeof jobs.sentAt === 'function' ? jobs.sentAt(rid) : null;
+    if (state !== 'claimed' && state !== 'gone' && sent && Date.now() - sent > DRIVE_UPLOAD_DEADLINE_MS + DRIVE_LATE_SLACK_MS) {
+      const withdrawn = await relay.withdraw(rid).catch(() => false);
+      if (withdrawn) {
+        const error =
+          'The home PC did not collect the recording within a week, so it was taken back out of Google Drive. ' +
+          'Upload it again once the home PC is on.';
+        jobs.failed(rid, error);
+        return { id: jobId, state: 'failed', error, handover: true };
+      }
     }
     return {
       id: jobId,
@@ -381,8 +399,8 @@ async function refusalMessage(res) {
     return `The home PC did not get to the recording within a week of it being sent, so it was set aside. ${again}`;
   }
   if (res.status === 401) {
-    return 'The home PC did not accept this laptop\'s connection code. Paste the code from the home PC\'s ' +
-      `dashboard into Settings → Reach the home server, then upload the recording again.`;
+    return 'The home PC did not accept this laptop\'s connection code. Copy the code from the home PC\'s ' +
+      'dashboard into Settings → Paste connection code, then upload the recording again.';
   }
   if (res.status === 503 && relayAnswered) {
     return `The home PC restarted while it was taking the recording in. ${again}`;
@@ -400,6 +418,15 @@ async function refusalMessage(res) {
 }
 
 let heartbeatCache = null; // { at, value }
+
+/** "40 min ago", "5 hours ago", "3 days ago" — not "1560 min ago". */
+function agoText(ms) {
+  const min = Math.max(1, Math.round(ms / 60000));
+  if (min < 90) return `${min} min ago`;
+  const hours = Math.round(min / 60);
+  if (hours < 36) return `${hours} hours ago`;
+  return `${Math.round(hours / 24)} days ago`;
+}
 
 /** "…it last checked Drive 2 min ago." — the difference between waiting and
  *  waiting for nothing. */
@@ -458,7 +485,7 @@ async function health() {
     const ago = Date.now() - Number(beat.at);
     if (ago > HEARTBEAT_STALE_MS) {
       throw new Error(
-        `The home server last checked Google Drive ${Math.round(ago / 60000)} min ago — it may be asleep or off, ` +
+        `The home server last checked Google Drive ${agoText(ago)} — it may be asleep or off, ` +
           'or signed out of Drive (its dashboard says).'
       );
     }
@@ -637,4 +664,4 @@ async function getLogTail(lines = 200) {
   return res.json();
 }
 
-module.exports = { uploadMeeting, getJob, postPdf, health, listJobs, getLogTail, getJobPrompt, retrySummary, getEmailPreview, getJobNames, applyJobNames, postLiveQuestions, postLiveMap, postLiveNow, getLiveConfig, postLiveWarmup, draftAnswers, __test: { lostSince, LOST_AFTER_MS, driveTimeout, DRIVE_SLACK_MS, DRIVE_FLOOR_MS, DRIVE_JOB_CHECK_MS, recentChecks, resetHeartbeat: () => { heartbeatCache = null; } } };
+module.exports = { uploadMeeting, getJob, postPdf, health, listJobs, getLogTail, getJobPrompt, retrySummary, getEmailPreview, getJobNames, applyJobNames, postLiveQuestions, postLiveMap, postLiveNow, getLiveConfig, postLiveWarmup, draftAnswers, __test: { lostSince, LOST_AFTER_MS, DRIVE_UPLOAD_DEADLINE_MS, DRIVE_LATE_SLACK_MS, driveTimeout, DRIVE_SLACK_MS, DRIVE_FLOOR_MS, DRIVE_JOB_CHECK_MS, recentChecks, resetHeartbeat: () => { heartbeatCache = null; } } };

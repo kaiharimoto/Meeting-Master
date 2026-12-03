@@ -4,9 +4,10 @@
 
 import { setStatus, showError, friendlyState, isBusyState } from './status.js';
 import { renderExtractPrompt, captureExtracted } from './extractReview.js';
-import { saveCurrentToHistory } from './history.js';
+import { saveCurrentToHistory, setHistoryJob } from './history.js';
 import { showToast } from './toast.js';
 import { showProblem, clearProblem } from './problems.js';
+import { openSettings } from './settings.js';
 import { FIRST_TRANSCRIPT_KEY } from './checklist.js';
 import { copyText } from './clipboard.js';
 import { saveTextAs, fileStem } from './saveText.js';
@@ -51,6 +52,8 @@ const confirmedSendJobs = new Set();
 
 export function initGenerate(context) {
   ctx = context;
+  // History asks, when another meeting is opened mid-upload (history.js).
+  ctx.uploadInFlight = uploadInFlight;
   els = {
     pick: document.getElementById('pick-audio-btn'),
     generate: document.getElementById('generate-pdf-btn'),
@@ -121,6 +124,11 @@ export function initGenerate(context) {
 // current job is terminal or absent this STOPS any leftover interval — an
 // interval leaked from a previous meeting would otherwise poll the restored
 // job and fire spurious ready/failed toasts.
+/** Whether an upload is on its way (History keeps a meeting that has one). */
+export function uploadInFlight() {
+  return uploading;
+}
+
 export function maybeResumePolling() {
   const job = ctx.state.job || {};
   if (ctx.api && job.id && job.state && job.state !== 'failed' &&
@@ -243,6 +251,7 @@ async function uploadAudio(filePath) {
   // reference lets us detect a mid-upload reset and drop this continuation
   // instead of attaching the old meeting's job to the new meeting.
   const jobRef = ctx.state.job;
+  const meetingId = ctx.state.meetingId;
   uploading = true;
   updateButtons(ctx);
   // A fresh upload is a fresh attempt — retire the previous failure cards.
@@ -251,8 +260,26 @@ async function uploadAudio(filePath) {
   setStatus('Uploading the recording to the home server…', { busy: true });
   try {
     const { jobId } = await api.uploadMeeting(buildMeetingJson(), filePath);
-    if (ctx.state.job !== jobRef) {
-      setStatus('Upload finished for a meeting that was discarded — ignored.');
+    // Undo after "New meeting" brings the same meeting back as a copy: still
+    // this upload's meeting, so it gets the job as usual.
+    if (ctx.state.job !== jobRef && ctx.state.meetingId !== meetingId) {
+      // The meeting it came from was put in History meanwhile. Its notes go
+      // there: dropping the job here left them on the home PC for a meeting
+      // no one could open, while the notification said they were ready.
+      const job = { id: jobId, state: 'queued' };
+      if (setHistoryJob(meetingId, job)) {
+        setStatus(
+          'The previous meeting finished uploading. Its notes will be in History ' +
+            'when the home PC has written them — open it there.'
+        );
+        showToast({
+          kind: 'info',
+          title: 'The previous meeting finished uploading',
+          message: 'Its notes will be in History when the home PC has written them.',
+        });
+      } else {
+        setStatus('Upload finished for a meeting that was discarded — ignored.');
+      }
       return;
     }
     ctx.state.job = { id: jobId, state: 'queued' };
@@ -322,6 +349,18 @@ async function pollOnce() {
       );
       return;
     }
+    // Signed out of Drive: polling goes on (the recording waits safely), but
+    // this one will not heal by itself, so the fix gets a button.
+    if (/signed this laptop out of Drive/.test(err.message)) {
+      showProblem({
+        id: 'drive-signed-out',
+        title: 'This laptop is signed out of Google Drive',
+        detail: err.message,
+        actions: [{ label: 'Open Settings', primary: true, onClick: () => openSettings() }],
+      });
+    } else {
+      clearProblem('drive-signed-out');
+    }
     // Transient network blips are expected over a home connection: keep
     // polling, but tell the operator what is happening.
     setStatus(`Waiting for the home server… (${err.message})`, { busy: true });
@@ -331,6 +370,7 @@ async function pollOnce() {
   }
   if (gen !== pollGeneration) return; // stale response — a newer one already won
   if (ctx.state.job !== jobRef) return; // meeting was replaced mid-flight
+  clearProblem('drive-signed-out');
 
   ctx.state.job.state = job.state;
   ctx.state.job.progress = typeof job.progress === 'number' ? job.progress : null;
@@ -406,10 +446,25 @@ async function pollOnce() {
     showError(job.error || 'The home PC did not take the recording. Upload it again.');
     showProblem({
       id: 'pipeline',
-      title: 'The recording did not reach the home PC',
+      title: job.lost
+        ? 'The home PC took the recording, but its answer went missing'
+        : 'The recording did not reach the home PC',
       detail: job.error || 'The home PC did not take the recording. Upload it again.',
       actions: [
         // The attached recording if it is still there, else the file picker.
+        { label: 'Upload again', primary: true, onClick: () => guarded(onPickAudio) },
+      ],
+    });
+  } else if (job.state === 'failed' && !job.transcript) {
+    // Failed before there was a transcript: Retry AI has nothing to work on
+    // (the server answers 404), so the way on is the recording again.
+    stopPolling();
+    showError(job.error || 'The home PC could not transcribe the recording. Upload it again.');
+    showProblem({
+      id: 'pipeline',
+      title: 'The home PC could not transcribe the recording',
+      detail: job.error || 'The home server reported a failure. Upload the recording again.',
+      actions: [
         { label: 'Upload again', primary: true, onClick: () => guarded(onPickAudio) },
       ],
     });

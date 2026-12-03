@@ -262,8 +262,11 @@ def test_a_request_a_dead_run_had_claimed_is_answered_not_rerun(relay, google):
     req = google.by_kind("req")[0]
     req["appProperties"]["claimed"] = "boot-before"
     relay.run()
-    status, body, _ = answer(google, rid)
+    status, body, doc = answer(google, rid)
     assert status == 503 and "restarted" in json.loads(body)["detail"]
+    # Marked as the relay's own answer: a route's 503 means "switched off",
+    # and the live loops would read a restart as the map being turned off.
+    assert doc.get("relay") is True
 
 
 def test_a_laptop_on_another_protocol_is_told_to_update(relay, google):
@@ -602,3 +605,161 @@ def test_a_binned_notation_folder_is_replaced(relay, google):
     assert len(live) == 1 and live[0]["id"] != old
     beat = [f for f in google.by_kind("heartbeat") if not f["trashed"]]
     assert beat and beat[0]["parents"] == [live[0]["id"]]
+
+
+# ---- Google failing for a moment -------------------------------------------------
+
+
+@pytest.fixture()
+def no_waiting(monkeypatch):
+    async def fast(_s):
+        return None
+
+    monkeypatch.setattr(gdrive.asyncio, "sleep", fast)
+
+
+def _blob_id(google, rid):
+    return next(f["id"] for f in google.by_kind("blob") if f["appProperties"]["rid"] == rid)
+
+
+def test_one_failed_download_does_not_cost_the_recording(relay, google, no_waiting):
+    """Found by review: one 503 on the recording's download answered 502 and
+    deleted the request and the recording — 600 MB to upload again, for a
+    blip Google documents as passing."""
+    rid = ask(google, "POST", "/jobs", form={"meeting": json.dumps(MEETING)},
+              files={"file": ("m.wav", b"RIFF" + b"\0" * 4096, "audio/wav")})
+    google.fail("GET", _blob_id(google, rid) + r".*alt=media", 503, times=1)
+    relay.run()
+    assert answer(google, rid)[0] == 202
+
+
+@pytest.mark.parametrize("status,reason", [(429, "rateLimitExceeded"), (403, "userRateLimitExceeded"),
+                                           (500, "backendError")])
+def test_a_download_waits_out_every_error_google_calls_passing(relay, google, no_waiting, status, reason):
+    rid = ask(google, "POST", "/jobs", form={"meeting": json.dumps(MEETING)},
+              files={"file": ("m.wav", b"RIFF" + b"\0" * 64, "audio/wav")})
+    google.fail("GET", _blob_id(google, rid) + r".*alt=media", status, times=2, reason=reason)
+    relay.run()
+    assert answer(google, rid)[0] == 202
+
+
+def test_a_download_that_breaks_off_goes_on_from_where_it_got(relay, google, no_waiting):
+    audio = b"RIFF" + bytes(range(256)) * 64
+    rid = ask(google, "POST", "/jobs", form={"meeting": json.dumps(MEETING)},
+              files={"file": ("m.wav", audio, "audio/wav")})
+    google.break_download = (_blob_id(google, rid), 5000)
+    got = {}
+    real = relay.drive.download
+
+    async def spy(fid, dest):
+        n = await real(fid, dest)
+        got["bytes"] = dest.read_bytes()
+        return n
+
+    relay.drive.download = spy
+    relay.run()
+    assert answer(google, rid)[0] == 202
+    assert got["bytes"] == audio, "whole, and in order"
+
+
+def test_google_failing_for_minutes_is_waited_out_then_reported(relay, google, no_waiting):
+    rid = ask(google, "POST", "/jobs", form={"meeting": json.dumps(MEETING)},
+              files={"file": ("m.wav", b"RIFF" + b"\0" * 64, "audio/wav")})
+    google.fail("GET", _blob_id(google, rid) + r".*alt=media", 503, times=10_000)
+    for _ in range(poller.AGAIN_TRIES - 1):
+        relay.run()
+        assert not [f for f in google.by_kind("res") if f["appProperties"].get("rid") == rid]
+        assert google.by_kind("blob") and google.by_kind("req"), "nothing thrown away yet"
+    relay.run()
+    status, body, doc = answer(google, rid)
+    assert status == 502 and "kept failing" in json.loads(body)["detail"]
+    assert doc.get("relay") is True
+
+
+def test_a_download_that_is_not_the_file_is_refused(relay, google, no_waiting):
+    rid = ask(google, "POST", "/jobs", form={"meeting": json.dumps(MEETING)},
+              files={"file": ("m.wav", b"RIFF" + b"\0" * 64, "audio/wav")})
+    google.fail("GET", _blob_id(google, rid) + r".*alt=media", 302, times=1)
+    relay.run()
+    assert answer(google, rid)[0] == 502, "a redirect saved as the recording would be silence"
+
+
+def test_a_request_listed_again_after_it_was_finished_is_not_run_again(relay, google, monkeypatch):
+    """Drive's list can lag a delete. A finished request that shows up once
+    more must not be taken for one a dead run left behind."""
+    rid = ask(google, "GET", "/health")
+    listed = []
+    real = relay.drive.find
+
+    async def find(props, **kw):
+        out = await real(props, **kw)
+        if props == {"notation": "req"}:
+            if out:
+                listed[:] = [dict(f, appProperties={**f["appProperties"], "claimed": relay.boot})
+                             for f in out]
+            elif listed:
+                return listed
+        return out
+
+    monkeypatch.setattr(relay.drive, "find", find)
+    relay.run()
+    relay.run()
+    assert answer(google, rid)[0] == 200  # exactly one answer
+
+
+async def _upload_answer(google, rid, body):
+    from app.config import get_settings
+
+    async with httpx.AsyncClient(transport=google.transport()) as http:
+        drive = Drive(Client("id.apps.googleusercontent.com", "s"), Token("fake-refresh"), http)
+        await poller.Relay(None, drive, get_settings())._answer(rid, 200, body)
+
+
+@pytest.fixture()
+def small_parts(monkeypatch):
+    monkeypatch.setattr(gdrive, "_MULTIPART_MAX", 1024)
+    monkeypatch.setattr(gdrive, "_CHUNK", 256 * 1024)
+
+
+@pytest.mark.parametrize("status,reason", [(429, "rateLimitExceeded"), (403, "rateLimitExceeded"),
+                                           (408, "timeout")])
+def test_an_upload_to_drive_waits_out_rate_limits(google, client, small_parts, no_waiting, status, reason):
+    big = {"detail": "z" * (600 * 1024)}
+    rid = laptop_rid()
+    google.fail("PUT", r"upload_id", status, times=1, reason=reason)
+    asyncio.run(_upload_answer(google, rid, big))
+    assert json.loads(answer(google, rid)[1]) == big
+
+
+def test_an_upload_to_drive_goes_on_from_what_the_status_check_says(google, client, small_parts, no_waiting):
+    """The piece arrived, its answer did not: the status check says Google
+    has it, and the next piece starts after it, not over it."""
+    big = {"detail": "w" * (600 * 1024)}
+    rid = laptop_rid()
+    google.lose_answer_next = True
+    asyncio.run(_upload_answer(google, rid, big))
+    assert json.loads(answer(google, rid)[1]) == big
+
+
+def test_an_upload_to_drive_that_gets_no_further_ends(google, client, small_parts, no_waiting):
+    """Found by review: a 308 reset the count whether or not Google had
+    gained anything, so a session that kept answering 308 went round for
+    ever."""
+    google.stuck_sessions = True
+    with pytest.raises(gdrive.DriveError, match="kept failing"):
+        asyncio.run(_upload_answer(google, laptop_rid(), {"detail": "v" * (600 * 1024)}))
+    assert sum(1 for m, p in google.calls if m == "PUT") < 40
+
+
+def test_a_binned_folder_takes_the_heartbeat_with_it_and_a_new_one_is_made(relay, google):
+    """Documented: a file in the bin can still be written by its id. The
+    heartbeat used to be remembered by id, and went on being written in the
+    bin, where the laptop never looks."""
+    relay.run()
+    old = google.by_kind("root")[0]["id"]
+    google.trash(old)
+    relay._beat_at = 0  # the next heartbeat, before any sweep
+    relay.run()
+    live = [f for f in google.by_kind("heartbeat") if not f["trashed"]]
+    assert len(live) == 1
+    assert old not in live[0]["parents"]

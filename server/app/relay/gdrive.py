@@ -24,6 +24,7 @@ import asyncio
 import base64
 import json
 import logging
+import re
 import secrets
 import time
 import uuid
@@ -61,6 +62,32 @@ class DriveError(Exception):
     def __init__(self, message: str, status: int = 0):
         super().__init__(message)
         self.status = status
+
+
+def transient(exc: DriveError) -> bool:
+    """A failure Google documents as passing: no answer, a 5xx, a 429 or 408,
+    or a 403 that names a rate limit. Worth waiting out, not reporting."""
+    status = getattr(exc, "status", 0) or 0
+    return (
+        status == 0 or status >= 500 or status in (408, 429)
+        or (status == 403 and bool(getattr(exc, "rate_limited", False)))
+    )
+
+
+def _rate_limited(text: str) -> bool:
+    return bool(re.search(r"rateLimitExceeded|userRateLimitExceeded", text or ""))
+
+
+class _Again(Exception):
+    """A passing failure inside download(): wait, then go on from the byte reached."""
+
+    def __init__(self, error: DriveError):
+        super().__init__(str(error))
+        self.error = error
+
+
+_DOWNLOAD_TRIES = 6
+_BACKOFF_MAX_SEC = 30
 
 
 class DriveAuthError(DriveError):
@@ -315,10 +342,12 @@ class Drive:
         if res.status_code >= 400:
             body = _json_or_empty(res)
             err = body.get("error") if isinstance(body.get("error"), dict) else {}
-            raise DriveError(
+            exc = DriveError(
                 f"Google Drive returned {res.status_code}: {err.get('message') or res.text[:200]}",
                 res.status_code,
             )
+            exc.rate_limited = res.status_code == 403 and _rate_limited(res.text)
+            raise exc
         return res
 
     async def find(self, props: dict[str, str], *, fields: str = "id,name,appProperties,createdTime,size",
@@ -394,10 +423,12 @@ class Drive:
             raise DriveError("Google Drive opened no upload session.")
         total = len(data)
         offset = 0
+        best = 0  # the most Google has ever said it has
         failures = 0
         while True:
             chunk = data[offset: offset + _CHUNK]
             end = offset + len(chunk) - 1
+            reason = ""
             try:
                 res = await self.http.put(
                     session,
@@ -412,19 +443,26 @@ class Drive:
             if res is not None and res.status_code == 308:
                 # Range says how much Google has; no Range means nothing yet.
                 offset = _received(res.headers.get("range"))
-                failures = 0
-                continue
-            if res is not None and res.status_code < 500 and res.status_code != 429:
-                raise DriveError(f"Google Drive refused part of an upload ({res.status_code}).",
+                if offset > best:
+                    best, failures = offset, 0
+                    continue
+                reason = "no progress"
+            elif res is not None:
+                exc = DriveError(f"Google Drive refused part of an upload ({res.status_code}).",
                                  res.status_code)
-            # A 5xx or a dropped connection: ask how much arrived and go on
-            # from there, as Google's upload guide says.
+                exc.rate_limited = res.status_code == 403 and _rate_limited(res.text)
+                if not transient(exc):
+                    raise exc
+                reason = str(res.status_code)
+            # A passing error, a dropped connection, or a piece that got no
+            # further: ask how much arrived and go on from there, as Google's
+            # upload guide says. Only progress past the best so far resets the
+            # count, so this cannot go round for ever.
             failures += 1
             if failures > _UPLOAD_RETRIES:
                 status = res.status_code if res is not None else None
-                raise DriveError(
-                    f"An upload to Google Drive kept failing ({status or reason}).", status)
-            await asyncio.sleep(2 ** failures)
+                raise DriveError(f"An upload to Google Drive kept failing ({reason}).", status or 0)
+            await asyncio.sleep(min(_BACKOFF_MAX_SEC, 2 ** failures))
             try:
                 probe = await self.http.put(
                     session, content=b"", headers={"Content-Range": f"bytes */{total}"})
@@ -434,6 +472,10 @@ class Drive:
                 return _json_or_empty(probe)["id"]
             if probe.status_code == 308:
                 offset = _received(probe.headers.get("range"))
+                if offset > best:
+                    best, failures = offset, 0
+            elif probe.status_code in (404, 410):
+                raise DriveError("Google Drive closed the upload before it finished.", probe.status_code)
 
     async def read(self, file_id: str) -> bytes:
         res = await self._call("GET", f"{API}/files/{_path_id(file_id)}", params={"alt": "media"})
@@ -441,25 +483,54 @@ class Drive:
 
     async def download(self, file_id: str, dest: Path) -> int:
         """Stream a file to disk: a meeting WAV is ~600 MB and must never be
-        held in memory whole."""
-        headers = {"Authorization": f"Bearer {await self._bearer()}"}
+        held in memory whole.
+
+        A broken connection or a passing error (``transient``) is waited out
+        and the download goes on from the byte it reached (Range, 206), as
+        Google's download guide describes, so one blip on the home network does
+        not cost the owner a 600 MB upload. _DOWNLOAD_TRIES in a row that get
+        no further end it; a try that gets further starts the count again."""
+        url = f"{API}/files/{_path_id(file_id)}"
         written = 0
-        try:
-            async with self.http.stream(
-                "GET", f"{API}/files/{_path_id(file_id)}", params={"alt": "media"}, headers=headers
-            ) as res:
-                # Only a 200 is the file: a redirect saved as the recording
-                # would be transcribed as silence.
-                if res.status_code != 200:
-                    raise DriveError(f"Google Drive returned {res.status_code} for a download.",
-                                     res.status_code)
-                with dest.open("wb") as fh:
-                    async for part in res.aiter_bytes(1024 * 1024):
-                        fh.write(part)
-                        written += len(part)
-        except httpx.HTTPError as exc:
-            raise DriveError(f"A download from Google Drive broke off ({exc.__class__.__name__}).") from exc
-        return written
+        failures = 0
+        while True:
+            headers = {"Authorization": f"Bearer {await self._bearer()}"}
+            if written:
+                headers["Range"] = f"bytes={written}-"
+            before = written
+            try:
+                async with self.http.stream("GET", url, params={"alt": "media"}, headers=headers) as res:
+                    if res.status_code == 200 and written:
+                        written = 0  # the Range was ignored: the whole file again
+                    if res.status_code not in (200, 206):
+                        text = (await res.aread()).decode("utf-8", "replace")
+                        if res.status_code == 401:
+                            self._access = ""
+                        # Only a 200 or 206 is the file: a redirect saved as
+                        # the recording would be transcribed as silence.
+                        exc = DriveError(
+                            f"Google Drive returned {res.status_code} for a download.", res.status_code)
+                        exc.rate_limited = res.status_code == 403 and _rate_limited(text)
+                        if not (transient(exc) or res.status_code == 401):
+                            raise exc
+                        raise _Again(exc)
+                    with dest.open("ab" if written else "wb") as fh:
+                        async for part in res.aiter_bytes(1024 * 1024):
+                            fh.write(part)
+                            written += len(part)
+                return written
+            except (httpx.HTTPError, _Again) as exc:
+                if written > before:
+                    failures = 0
+                failures += 1
+                cause = exc.error if isinstance(exc, _Again) else None
+                if failures >= _DOWNLOAD_TRIES:
+                    if cause is not None:
+                        raise cause
+                    raise DriveError(
+                        f"A download from Google Drive kept breaking off ({exc.__class__.__name__})."
+                    ) from exc
+                await asyncio.sleep(min(_BACKOFF_MAX_SEC, 2 ** (failures - 1)))
 
     async def rewrite(self, file_id: str, data: bytes, mime: str = "application/json") -> None:
         """Replace a small file's content in place (the heartbeat)."""

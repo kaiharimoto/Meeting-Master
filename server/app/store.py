@@ -107,10 +107,19 @@ class JobStore:
             if record.state not in _TERMINAL_STATES:
                 # The in-flight work (queue position, subprocesses) is gone.
                 record.state = JobState.failed
-                record.error = (
-                    "Server restarted while the job was in progress — "
-                    "re-upload the audio."
-                )
+                # Said by stage: past the transcript, the recording's work is
+                # safe and Retry AI redoes only the notes; "re-upload" there
+                # sent the owner to redo an hour of transcription for nothing.
+                if record.transcript is not None:
+                    record.error = (
+                        "The home server restarted while writing the notes. The "
+                        "transcript is safe: press Retry AI."
+                    )
+                else:
+                    record.error = (
+                        "The home server restarted before the recording was "
+                        "transcribed. Upload it again."
+                    )
                 record.updatedAt = _utcnow_iso()
                 self._jobs[record.id] = record
                 self.save(record)

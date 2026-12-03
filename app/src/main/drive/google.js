@@ -36,7 +36,14 @@ const CHUNK = 8 * 1024 * 1024; // resumable chunks: a multiple of 256 KiB, as re
 // guide for resumable uploads: on a 5xx, a 429 or a broken connection, wait
 // (exponentially longer each time), ask the session how much it has, and go
 // on from there. A 404 means the session itself has gone (they last a week).
+// Counted only while Google gains nothing: a try that moves the upload on
+// starts the count again, and one that does not (a status check included)
+// adds to it, so a proxy that breaks every piece but lets the status check
+// through cannot keep the upload going for ever. A dropped connection gets
+// longer — twelve tries is about three and a half minutes of waiting — because
+// a workplace uplink that blinks out comes back; an error answer does not.
 const UPLOAD_TRIES = 6;
+const DROP_TRIES = 12;
 const BACKOFF_MAX_MS = 30000;
 // One piece may take a while on a slow uplink, but a connection that has
 // silently died must not hold the upload for ever: after this, the piece is
@@ -377,6 +384,7 @@ class Drive {
     const fh = await fs.promises.open(filePath, 'r');
     try {
       let offset = 0;
+      let best = 0; // the most Google has ever said it has
       let stalled = 0;
       let failures = 0;
       let sending = true; // false: ask how much Google has before sending again
@@ -408,7 +416,10 @@ class Drive {
             throw new DriveError('Google Drive kept refusing the same part of the upload.', 308);
           }
           offset = next;
-          failures = 0;
+          if (next > best) {
+            best = next;
+            failures = 0;
+          }
           sending = true;
           if (onProgress) onProgress(offset, total);
           continue;
@@ -423,10 +434,12 @@ class Drive {
           throw new DriveError(`Google Drive refused part of an upload (${out.status}).`, out.status);
         }
         failures += 1;
-        if (failures >= UPLOAD_TRIES) {
+        if (failures >= (out.dropped ? DROP_TRIES : UPLOAD_TRIES)) {
+          // Nothing was sent to the home PC, and the next try starts the
+          // upload afresh: saying how much Google had suggested it was kept.
           throw new DriveError(
-            `The upload to Google Drive kept breaking off (${out.reason}). ` +
-              `Google has ${Math.round((offset / total) * 100)}% of it.`,
+            `The upload to Google Drive kept breaking off (${out.reason}), so it stopped. ` +
+              'Nothing reached the home PC; press Generate transcript to send it again.',
             out.status
           );
         }
@@ -457,8 +470,8 @@ class Drive {
       });
     } catch (err) {
       if (signal && signal.aborted) throw new DriveError('The upload was cancelled.');
-      const reason = stall.signal.aborted ? 'no answer for five minutes' : err.message;
-      return { status: 0, retry: true, reason };
+      if (stall.signal.aborted) return { status: 0, retry: true, reason: 'no answer for five minutes' };
+      return { status: 0, retry: true, dropped: true, reason: err.message };
     } finally {
       clearTimeout(timer);
     }
@@ -501,6 +514,7 @@ module.exports = {
   ROOT_NAME,
   CHUNK,
   UPLOAD_TRIES,
+  DROP_TRIES,
   ROOT_TTL_MS,
   Drive,
   DriveError,

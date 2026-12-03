@@ -10,17 +10,43 @@
 
 const READY = new Set(['ready', 'pdf_received', 'emailed']);
 
+/** At most ``n`` characters, cut at a word with an ellipsis — never mid-word
+ *  ("…from the dashboar."). */
+function clip(text, n) {
+  const t = String(text).replace(/\s+/g, ' ').trim();
+  if (t.length <= n) return t;
+  const cut = t.slice(0, n + 1).replace(/\s+\S*$/, '').replace(/[\s,;:.\-–—]+$/, '');
+  return `${cut || t.slice(0, n)}…`;
+}
+
+/** Ends with a full stop unless it already ends a sentence (or is cut). */
+function sentence(text) {
+  return /[.!?…]$/.test(text) ? text : `${text}.`;
+}
+
 function noteFor(job) {
+  if (job.state === 'failed' && job.handover && job.lost) {
+    return {
+      title: 'The home PC took the recording, but its answer went missing',
+      body: job.error ? clip(job.error, 180) : 'Open Notation to see what to do.',
+    };
+  }
   if (job.state === 'failed' && job.handover) {
     return {
       title: 'The recording did not reach the home PC',
-      body: job.error ? String(job.error).slice(0, 180) : 'Upload it again from Notation.',
+      body: job.error ? clip(job.error, 180) : 'Upload it again from Notation.',
+    };
+  }
+  if (job.state === 'failed' && !job.transcript) {
+    return {
+      title: 'The home PC could not transcribe the recording',
+      body: job.error ? clip(job.error, 180) : 'Open Notation and upload it again.',
     };
   }
   if (job.state === 'failed') {
     return {
       title: 'The home PC could not finish the notes',
-      body: job.error ? String(job.error).slice(0, 180) : 'Open Notation to see what went wrong.',
+      body: job.error ? clip(job.error, 180) : 'The transcript is safe. Open Notation and press Retry AI.',
     };
   }
   if (job.state === 'ready') {
@@ -29,7 +55,7 @@ function noteFor(job) {
       // ready" here sent the owner to an empty summary.
       return {
         title: 'The notes could not be written',
-        body: `The transcript is ready, but the AI step failed: ${String(job.summaryError).slice(0, 120).replace(/\.?\s*$/, '.')} ` +
+        body: `The transcript is ready, but the AI step failed: ${sentence(clip(job.summaryError, 120))} ` +
           'Open Notation and press Retry summary.',
       };
     }
