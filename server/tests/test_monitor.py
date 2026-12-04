@@ -322,6 +322,32 @@ def test_summarize_retry_endpoint(client):
     assert local.post(f"/setup/jobs/{job_id}/summarize").status_code == 200
 
 
+def test_asking_again_for_a_run_that_waits_or_runs_is_not_a_second_run():
+    """Found by review: two presses of Retry summary through Google Drive
+    queued two AI runs, holding the GPU twice. Once it has finished, asking
+    again is a new run."""
+    import asyncio
+
+    from app import worker
+
+    class NoJobs:
+        def get(self, _id):
+            return None
+
+    async def go():
+        worker.reset_queue()
+        assert worker.enqueue("summarize:j1") is True
+        assert worker.enqueue("summarize:j1") is False
+        assert worker.enqueue("summarize:j2") is True
+        loop_task = asyncio.create_task(worker.worker_loop(NoJobs()))
+        await worker.queue.join()
+        loop_task.cancel()
+        assert worker.enqueue("summarize:j1") is True, "finished: asking again is a new run"
+
+    asyncio.run(go())
+    worker.reset_queue()
+
+
 # ---- Two-step pipeline + transcript name tools ------------------------------
 
 def test_skip_ai_stops_after_transcript_and_names_roundtrip(client):

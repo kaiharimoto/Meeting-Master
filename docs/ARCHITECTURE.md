@@ -538,7 +538,9 @@ every answer against the previous map before it leaves, deterministically:
    "mostly the same words": two that each have a significant word the other
    lacks are two ("on weekdays" / "on weekends", "Tom covers" / "Maria
    covers"), and they are one only when one says everything the other does
-   (allowing "approve" / "approved"), the later one kept. Plain
+   (allowing "approve" / "approved", "hire" / "hired", "fund" / "funding",
+   and a count in words or digits: "Hire 2 night porters" / "Two night
+   porters to be hired"), the later one kept. Plain
    points merge at 60 % of their words in common, or when one's words are all
    in the other. A decision or action and the very same words with a "not"
    ("Tom covers the Dec 25 night" / "Tom will not cover the Dec 25 night"),

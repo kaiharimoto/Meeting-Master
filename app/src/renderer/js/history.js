@@ -55,14 +55,19 @@ export function initHistory(context, opts) {
   }
 }
 
-/** Keep a saved meeting's job state current. Returns whether one changed. */
+/** Keep a saved meeting's job state current. Returns whether one changed.
+ *  Only the state comes this way, never the transcript or the notes: the
+ *  entry is marked `stale`, and opening it fetches them (generate.js
+ *  maybeResumePolling). Found by review: opened from the notification or
+ *  from History, a meeting whose notes were ready showed its title and
+ *  nothing else. */
 export function updateHistoryJobState(jobId, state) {
   if (!jobId || !state) return false;
   const list = load();
   let changed = false;
   for (const snap of list) {
     if (snap.job && snap.job.id === jobId && snap.job.state !== state) {
-      snap.job = { ...snap.job, state };
+      snap.job = { ...snap.job, state, stale: true };
       changed = true;
     }
   }

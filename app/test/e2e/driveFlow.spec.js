@@ -107,8 +107,39 @@ test('History says where a meeting sent through Drive stands, and a clicked noti
   const row = page.locator('.history-row', { hasText: 'Board review' });
   await expect(row).toContainText('Notes ready');
   await page.locator('#history-close-btn').click();
+  // The home PC's answer, as the next look at the job finds it.
+  await page.evaluate(() => {
+    window.__job = {
+      id: 'drive:abc', state: 'ready', transcript: { text: 'The vendor came back at twelve percent.', segments: [] },
+      summary: { keyTakeaways: ['Hold the signature'], decisions: [], actionItems: [], openQuestions: [] },
+      questions: [],
+    };
+  });
   await page.evaluate(() => window.__openJob('drive:abc'));
   await expect(page.locator('#meeting-title-input')).toHaveValue('Board review');
+  // Found by review: it opened with the title and nothing else, and nothing
+  // on screen could load the notes.
+  await expect.poll(() => page.evaluate(() => {
+    const m = JSON.parse(localStorage.getItem('meetingmaster.meeting.v1'));
+    return [Boolean(m.transcript), m.summary && m.summary.keyTakeaways[0], Boolean(m.job.stale)];
+  })).toEqual([true, 'Hold the signature', false]);
+  await expect(page.locator('body')).toContainText('Summary & Q&A are ready');
+});
+
+test('a meeting that failed while it was in History shows why when it is opened', async ({ page }) => {
+  await page.locator('#meeting-title-input').fill('Board review');
+  await page.locator('#pick-audio-btn').dispatchEvent('click'); // in a later step of the page
+  await page.evaluate(() => window.__finishUpload());
+  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('meetingmaster.meeting.v1')).job.id)).toBe('drive:abc');
+  await page.locator('#new-meeting-btn').click();
+  await page.evaluate(() => {
+    window.__followed({ jobId: 'drive:abc', state: 'failed' });
+    window.__job = { id: 'drive:abc', state: 'failed', error: 'The home server restarted before the recording was transcribed. Upload it again.' };
+  });
+  await page.getByRole('button', { name: 'History' }).click();
+  await page.locator('.history-row', { hasText: 'Board review' }).getByRole('button', { name: 'Open' }).click();
+  await expect(problem(page, 'pipeline')).toContainText('The home PC could not transcribe the recording');
+  await expect(problem(page, 'pipeline').getByRole('button', { name: 'Upload again' })).toBeVisible();
 });
 
 test('sending a recording again while the home PC still has it asks first', async ({ page }) => {
@@ -253,6 +284,37 @@ test('a ready job whose AI step failed says so on the strip, not "Summary ready"
   await expect(problem(page, 'pipeline')).toContainText('AI summary failed');
   await expect(page.locator('#next-step-text')).toContainText('The AI step failed');
   await expect(page.locator('#next-step-text')).not.toContainText('Summary ready');
+});
+
+test('Retry summary through Drive says so at once, and a second press is not a second run', async ({ page }) => {
+  // Found by review: through Drive nothing on screen changed for up to half a
+  // minute after the press, and pressing again ran the AI twice.
+  await page.evaluate(() => {
+    window.__job = {
+      id: 'drive:abc', state: 'ready', transcript: { text: 'hello', segments: [] },
+      summary: { keyTakeaways: [], decisions: [], actionItems: [], openQuestions: [] },
+      summaryError: 'The AI on the home server did not answer in time',
+    };
+    window.__retries = 0;
+    window.api.retrySummary = () => {
+      window.__retries += 1;
+      return new Promise((resolve) => { window.__answerRetry = () => resolve({ ok: true, queued: true }); });
+    };
+  });
+  await page.locator('#pick-audio-btn').dispatchEvent('click'); // in a later step of the page
+  await page.evaluate(() => window.__finishUpload());
+  const retry = problem(page, 'pipeline').getByRole('button', { name: 'Retry summary' });
+  await retry.click();
+  await expect(page.locator('#status-text')).toContainText('Asking the home PC to run the AI');
+  await expect(page.locator('#start-ai-btn')).toBeDisabled();
+  await retry.click();
+  expect(await page.evaluate(() => window.__retries)).toBe(1);
+  await page.evaluate(() => {
+    window.__job = { ...window.__job, state: 'summarizing', summaryError: '' };
+    window.__answerRetry();
+  });
+  await expect(page.locator('#status-text')).toContainText(/Running the AI|Writing the summary|summar/i);
+  await expect(problem(page, 'pipeline')).toHaveCount(0);
 });
 
 test('a lost answer is titled as what happened', async ({ page }) => {

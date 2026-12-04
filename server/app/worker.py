@@ -24,14 +24,27 @@ log = logging.getLogger(__name__)
 queue: asyncio.Queue[str] = asyncio.Queue()
 
 
+# What has been asked for and not finished yet: asking again for the same
+# thing while it waits or runs is not a second run. Found by review: two
+# presses of Retry summary, through Google Drive, ran the AI twice.
+pending: set[str] = set()
+
+
 def reset_queue() -> None:
     """Replace the queue — called at startup so it binds to the current loop."""
     global queue
     queue = asyncio.Queue()
+    pending.clear()
 
 
-def enqueue(job_id: str) -> None:
+def enqueue(job_id: str) -> bool:
+    """Queue the work unless the same is already waiting or running. Returns
+    whether it was queued."""
+    if job_id in pending:
+        return False
+    pending.add(job_id)
     queue.put_nowait(job_id)
+    return True
 
 
 async def process(store: JobStore, job) -> None:
@@ -172,4 +185,5 @@ async def worker_loop(store: JobStore) -> None:
             # process() handles its own failures; this guards the loop itself.
             log.exception("Unexpected worker error for job %s", job_id)
         finally:
+            pending.discard(job_id)
             queue.task_done()

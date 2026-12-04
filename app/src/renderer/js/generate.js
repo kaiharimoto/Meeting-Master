@@ -141,6 +141,14 @@ export function maybeResumePolling() {
       !READY_STATES.includes(job.state)) {
     setStatus(friendlyState(job.state || 'queued'), { busy: true });
     startPolling();
+  } else if (ctx.api && job.id && (job.stale || (READY_STATES.includes(job.state) && !ctx.state.transcript))) {
+    // Finished while it was not on screen (the main process follows a Drive
+    // job whichever meeting is open, and History heard only its state), or
+    // finished with nothing of it here: fetch what it came to. The poll stops
+    // itself at the answer, filling the meeting in, or showing the card for
+    // a failure. Found by review: it opened empty, with nothing to load it.
+    setStatus('Fetching the notes from the home server…', { busy: true });
+    startPolling();
   } else {
     stopPolling();
   }
@@ -446,6 +454,7 @@ async function pollOnce() {
   ctx.driveSignedOut = false;
 
   ctx.state.job.state = job.state;
+  delete ctx.state.job.stale; // fetched: what it came to is here now
   ctx.state.job.progress = typeof job.progress === 'number' ? job.progress : null;
   // Kept for the strip (stage.js): "the AI failed", not "summary ready".
   ctx.state.job.summaryError = job.summaryError ? String(job.summaryError) : '';
@@ -857,7 +866,7 @@ export function updateButtons(context) {
   if (els.startAi) {
     const jobId = c.state.job && c.state.job.id;
     els.startAi.disabled =
-      !hasApi || !jobId || !transcriptText || typeof c.api.retrySummary !== 'function';
+      !hasApi || !jobId || !transcriptText || typeof c.api.retrySummary !== 'function' || aiAsking;
   }
   const emailBtn = document.getElementById('email-text-btn');
   if (emailBtn) {
@@ -871,18 +880,34 @@ export function updateButtons(context) {
 
 // ---- Transcript / external-AI escape hatch ----------------------------------
 
+// A Start AI / Retry summary on its way. Through Google Drive the answer
+// waits for the home PC's next look, up to half a minute; found by review,
+// nothing on screen changed meanwhile, and a second press ran the AI twice.
+let aiAsking = false;
+
 /** Start (or re-run) the AI stages on the server's stored transcript. */
 export async function startAi() {
   const jobId = ctx.state.job && ctx.state.job.id;
   if (!jobId || !ctx.api || typeof ctx.api.retrySummary !== 'function') return;
+  if (aiAsking) return;
+  aiAsking = true;
+  updateButtons(ctx);
+  setStatus('Asking the home PC to run the AI…', { busy: true });
   try {
     await ctx.api.retrySummary(jobId);
+    // The meeting on screen may have changed while it asked.
+    if (!ctx.state.job || ctx.state.job.id !== jobId) return;
     ctx.state.job.state = 'summarizing';
     ctx.persist();
+    clearProblem('pipeline'); // the failure it retries is not the news any more
     setStatus('Running the AI summary + question detection…', { busy: true });
     maybeResumePolling();
   } catch (err) {
+    setStatus('');
     showError(err && err.message ? err.message : String(err));
+  } finally {
+    aiAsking = false;
+    updateButtons(ctx);
   }
 }
 

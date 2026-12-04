@@ -2238,3 +2238,34 @@ def test_rule3_a_new_subject_with_no_visits_and_nothing_shared_is_not_a_rename()
     out = _reconcile(prev, [_subj("s3", "Parking garage", [], _pt("point", "Level 2 shut", 24)),
                             _subj("s2", "Holiday coverage", [15])], up_to=30)
     assert sorted(s.title for s in out.subjects) == ["Holiday coverage", "Parking garage", "Vacation requests"]
+
+
+@pytest.mark.parametrize("kind,first,again", [
+    # A count in words is the same count in digits.
+    ("decided", "Hire 2 night porters", "Two night porters to be hired"),
+    # "hire"/"hired", "fund"/"funding": too short for five shared letters,
+    # the same word all the same.
+    ("open", "Can we fund 2 more beds?", "Funding for 2 more beds?"),
+    ("action", "Dev audits the bed alarms", "Bed alarms audited by Dev"),
+])
+def test_rule6_a_count_in_words_or_another_form_of_a_word_is_the_same_point(kind, first, again):
+    """Found by review's simulation: the TV kept "Hire 2 night porters" and
+    "Two night porters to be hired" as two decisions in a third of meetings."""
+    prev = _map(_subj("s1", "Night porters", [0], _pt(kind, first, 2, who="Dev" if kind == "action" else "")),
+                up_to=10)
+    out = _reconcile(prev, [_subj("s1", "Night porters", [0], _pt(kind, first, 2, who="Dev" if kind == "action" else ""),
+                                  _pt(kind, again, 2, who="Dev" if kind == "action" else ""))])
+    assert len(_by_id(out)["s1"].points) == 1
+
+
+def test_word_forms_match_only_by_an_ending_not_any_added_letters():
+    from app.pipeline import livemap
+
+    assert livemap._same_stem("hire", "hired") and livemap._same_stem("fund", "funding")
+    assert livemap._same_stem("fund", "funded") and livemap._same_stem("cover", "covered")
+    assert not livemap._same_stem("car", "card"), "a d is an ending only after an e"
+    assert not livemap._same_stem("bed", "beds2")
+    assert not livemap._same_stem("staff", "start")
+    # Two and three are two different counts, in words or digits.
+    assert livemap._words("Hire two night porters") != livemap._words("Hire three night porters")
+    assert livemap._words("Hire two night porters") == livemap._words("Hire 2 night porters")

@@ -350,6 +350,11 @@ def _minute(value, hi: int, *, drop_future: bool = False):
     return max(0, min(hi, m))
 
 
+# Counts a meeting says in words, as the digits a model as often writes.
+_DIGITS = {w: str(i) for i, w in enumerate(
+    "zero one two three four five six seven eight nine ten eleven twelve".split())}
+
+
 def _words(text: str) -> set[str]:
     """The significant words of a title or point, roughly singularised.
 
@@ -360,7 +365,8 @@ def _words(text: str) -> set[str]:
     """
     out = set()
     for token in _WORD_RE.findall(text):
-        w = token.casefold()
+        # "Two night porters" is "2 night porters": a figure either way.
+        w = _DIGITS.get(token.casefold(), token.casefold())
         acronym = len(token) == 2 and token.isupper()
         has_digit = any(ch.isdigit() for ch in w)
         if not acronym and not has_digit and (w in _STOP or len(w) < 3):
@@ -427,10 +433,19 @@ _STEM_SLACK = 3
 _STEM_MIN = 5
 
 
+# The endings that make a word another form of the same one, for a word too
+# short for the five shared letters: "hire"/"hired", "fund"/"funding".
+_INFLECTIONS = ("ed", "ing")
+
+
 def _same_stem(a: str, b: str) -> bool:
     if a == b:
         return True
-    shorter = min(len(a), len(b))
+    short, long_ = sorted((a, b), key=len)
+    end = long_[len(short):]
+    if long_.startswith(short) and (end in _INFLECTIONS or (end == "d" and short.endswith("e"))):
+        return True
+    shorter = len(short)
     common = 0
     for x, y in zip(a, b):
         if x != y:

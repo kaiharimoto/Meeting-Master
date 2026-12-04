@@ -156,8 +156,10 @@ def summarize_retry_response(request: Request, job_id: str) -> dict:
     from .. import worker  # late import — worker pulls the pipeline stack
 
     record = _job_with_transcript(request, job_id)
-    worker.enqueue(f"summarize:{record.id}")
-    return {"ok": True, "id": record.id, "queued": True}
+    # False when a run for this job is already waiting or under way: that one
+    # is the answer, and the laptop follows it as it would a new one.
+    queued = worker.enqueue(f"summarize:{record.id}")
+    return {"ok": True, "id": record.id, "queued": queued}
 
 
 def prompt_response(request: Request, job_id: str) -> PlainTextResponse:
