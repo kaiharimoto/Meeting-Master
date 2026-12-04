@@ -259,6 +259,14 @@ async function onPickFileExplicit() {
   await uploadAudio(filePath);
 }
 
+
+/** Through Google Drive the recording waits in Drive until the home PC
+ *  collects it: "queued" said "the home server is working on it" for the
+ *  seconds until the first check. */
+function afterUpload(jobId) {
+  return String(jobId).startsWith('drive:') ? 'drive_waiting' : 'queued';
+}
+
 async function uploadAudio(filePath) {
   const api = requireApi();
   // Still with the home PC (waiting in Drive, or being worked on): sending it
@@ -296,7 +304,7 @@ async function uploadAudio(filePath) {
       // The meeting it came from was put in History meanwhile. Its notes go
       // there: dropping the job here left them on the home PC for a meeting
       // no one could open, while the notification said they were ready.
-      const job = { id: jobId, state: 'queued' };
+      const job = { id: jobId, state: afterUpload(jobId) };
       if (setHistoryJob(meetingId, job)) {
         setStatus(
           'The previous meeting finished uploading. Its notes will be in History ' +
@@ -312,7 +320,7 @@ async function uploadAudio(filePath) {
       }
       return;
     }
-    ctx.state.job = { id: jobId, state: 'queued' };
+    ctx.state.job = { id: jobId, state: afterUpload(jobId) };
     // A re-run on the same meeting (no "New meeting") must surface the NEW
     // recording's detected questions — clear the prior review so pollOnce's
     // `!questionsReviewed` capture guard doesn't drop them.
@@ -458,6 +466,10 @@ async function pollOnce() {
   ctx.state.job.progress = typeof job.progress === 'number' ? job.progress : null;
   // Kept for the strip (stage.js): "the AI failed", not "summary ready".
   ctx.state.job.summaryError = job.summaryError ? String(job.summaryError) : '';
+  // Kept for the strip too: a recording that never reached the home PC is
+  // not one the home PC "could not finish".
+  ctx.state.job.handover = Boolean(job.state === 'failed' && job.handover);
+  ctx.state.job.lost = Boolean(job.state === 'failed' && job.lost);
   if (job.state !== lastPolledState) {
     lastPolledState = job.state;
     transcribeStartedAt = job.state === 'transcribing' ? Date.now() : null;

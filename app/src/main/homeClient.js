@@ -16,7 +16,7 @@ const path = require('path');
 const config = require('./config');
 const transport = require('./transport');
 const link = require('./drive/link');
-const { isDriveId, ridOf } = require('./drive/jobs');
+const { isDriveId, ridOf, PREFIX: DRIVE_PREFIX } = require('./drive/jobs');
 
 const BODY_SNIPPET_LIMIT = 300;
 
@@ -266,7 +266,16 @@ async function uploadMeeting(meeting, wavFilePath, { onProgress } = {}) {
       throw new Error(`Could not put the recording in Google Drive: ${err.message}`);
     }
     const title = meeting && meeting.details && typeof meeting.details.title === 'string' ? meeting.details.title.trim() : '';
-    return link.getJobs().sent(rid, title);
+    // The request is live: the home PC WILL run it. A record that cannot be
+    // saved here must not turn that into "the upload failed", which invited
+    // Upload again and made the notes twice. The meeting follows the job by
+    // its id alone; the record is written again when the answer is read.
+    try {
+      return link.getJobs().sent(rid, title);
+    } catch (err) {
+      console.warn(`[drive] could not save the record of ${rid}: ${err.message}`);
+      return `${DRIVE_PREFIX}${rid}`;
+    }
   }
 
   const res = await call('uploading the recording', '/jobs', {
@@ -438,9 +447,17 @@ function agoText(ms) {
   return `${Math.round(hours / 24)} days ago`;
 }
 
+/** The heartbeat; `{ unread: err }` when Drive could not be looked at, which
+ *  is not the same as a home PC that never looked. */
 async function lastBeat(relay) {
   if (!heartbeatCache || Date.now() - heartbeatCache.at > 60000) {
-    heartbeatCache = { at: Date.now(), value: await relay.heartbeat().catch(() => null) };
+    let value;
+    try {
+      value = await relay.heartbeat();
+    } catch (err) {
+      return { unread: err }; // not cached: the next check looks again
+    }
+    heartbeatCache = { at: Date.now(), value };
   }
   return heartbeatCache.value;
 }
@@ -471,6 +488,10 @@ async function takenNote(relay) {
 async function waitingNote(relay) {
   const beat = await lastBeat(relay);
   const lead = 'The recording is in Google Drive, waiting for the home PC to collect it';
+  if (beat && beat.unread) {
+    return `${lead}. This laptop could not read when the home PC last checked Drive just now ` +
+      `(${beat.unread.message}); the recording waits safely.`;
+  }
   if (!beat || !beat.at) {
     return `${lead}. The home PC has never checked Drive: connect Google Drive on its dashboard (Overview) too, ` +
       'with the same client file and Google account as this laptop.';
@@ -508,7 +529,13 @@ async function postPdf(jobId, pdfPath) {
 async function health() {
   const cfg = config.get();
   if ((await transport.route()) === 'drive') {
-    const beat = await requireRelay().heartbeat();
+    let beat;
+    try {
+      beat = await requireRelay().heartbeat();
+    } catch (err) {
+      if (err && err.name === 'DriveAuthError') throw err;
+      throw new Error(`Could not read the home server's heartbeat from Google Drive just now: ${err.message}`);
+    }
     if (!beat || !beat.at) {
       throw new Error(
         'The home server has never checked Google Drive — connect Drive on its dashboard (Overview), with the same ' +

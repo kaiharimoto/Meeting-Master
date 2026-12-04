@@ -32,6 +32,8 @@ class FakeGoogle {
     this.clock = Date.now();
     this.failures = []; // [{method, path: RegExp, status, times}] — status 0 = connection dropped
     this.partialNext = 0; // keep only this many bytes of the next upload piece
+    this.pageMax = 0; // >0: list no more than this many files a page
+    this.emptyPages = 0; // the next N listings start with an empty page that says more follow
     this.fetch = this.fetch.bind(this);
   }
 
@@ -102,6 +104,11 @@ class FakeGoogle {
       if (form.get('grant_type') === 'refresh_token') {
         if (this.refreshTokens.has(form.get('refresh_token'))) {
           return json(200, { access_token: ACCESS, expires_in: 3599 });
+        }
+        if (form.get('refresh_token') === 'admin-blocked') {
+          // Google's documented code for a Workspace admin's restriction; its
+          // wording on a refresh has not been observed (placeholder reason).
+          return json(400, { error: 'admin_policy_enforced', error_description: 'Blocked by the admin.' });
         }
         return json(400, { error: 'invalid_grant', error_description: 'Token has been expired or revoked.' });
       }
@@ -188,10 +195,21 @@ class FakeGoogle {
     const hits = [...this.files.values()]
       .filter((f) => !this.isTrashed(f))
       .filter((f) => wanted.every(([k, v]) => f.appProperties[k] === v))
-      .sort((a, b) => a.createdTime.localeCompare(b.createdTime))
-      .slice(0, Number(params.get('pageSize') || 100));
+      .sort((a, b) => a.createdTime.localeCompare(b.createdTime));
+    // Documented: "The service may return fewer than this value"; the list
+    // ends only where nextPageToken is absent. `pageMax` makes it do so.
+    const wantsPages = /nextPageToken/.test(params.get('fields') || '');
+    if (this.emptyPages && !params.get('pageToken')) {
+      this.emptyPages -= 1;
+      return json(200, { files: [], ...(wantsPages ? { nextPageToken: '0' } : {}) });
+    }
+    const from = Number(params.get('pageToken') || 0);
+    const size = Math.min(Number(params.get('pageSize') || 100), this.pageMax || Infinity);
+    const page = hits.slice(from, from + size);
+    const more = from + size < hits.length;
     return json(200, {
-      files: hits.map(({ content, ...rest }) => rest), // eslint-disable-line no-unused-vars
+      files: page.map(({ content, ...rest }) => rest), // eslint-disable-line no-unused-vars
+      ...(more && wantsPages ? { nextPageToken: String(from + size) } : {}),
     });
   }
 

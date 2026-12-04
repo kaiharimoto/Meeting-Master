@@ -414,6 +414,14 @@ test('an expired access token is refreshed once and the call repeated', async ()
   assert.ok(fake.calls.includes('POST /token'));
 });
 
+test("a Workspace admin's block is a lost sign-in that names the admin, not a passing error", async () => {
+  const fake = new FakeGoogle();
+  const d = new google.Drive({ fetch: fake.fetch, client: CLIENT, refreshToken: 'admin-blocked' });
+  await assert.rejects(d.find({ notation: 'req' }), (err) =>
+    err.name === 'DriveAuthError' && /Workspace admin has blocked this app's access to Drive/.test(err.message));
+  assert.equal(fake.calls.filter((c) => c.endsWith('/token')).length, 1, 'asked once: no retry helps');
+});
+
 test('a revoked sign-in says to connect again, and why it might recur weekly', async () => {
   const fake = new FakeGoogle();
   const d = new google.Drive({ fetch: fake.fetch, client: CLIENT, refreshToken: 'revoked' });

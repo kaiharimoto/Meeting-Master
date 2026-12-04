@@ -69,9 +69,13 @@ async function relayFailure(res) {
   return err;
 }
 
-// A request file whose POST got no answer: looked for (after a moment, for
-// Google's listing to catch up) and made again, this many times in all.
-const SUBMIT_TRIES = 3;
+// A request file that could not be written for a passing reason (no
+// answer, or Google's 5xx/429) is looked for — after a moment, for Google's
+// listing to catch up — and made again, for this long: at least as long as
+// the recording's own pieces ride out a dropped link (about four minutes).
+// Found by review: three tries, about 35 seconds, ended an hour's upload on a
+// workplace link that blinked out just after its last piece.
+const SUBMIT_PATIENCE_MS = 10 * 60 * 1000;
 const SUBMIT_LOOK_MS = 5000;
 
 class Relay {
@@ -134,7 +138,8 @@ class Relay {
     } else if (req.form) {
       doc.form = req.form;
     }
-    for (let attempt = 1; ; attempt += 1) {
+    const giveUpAt = this.now() + SUBMIT_PATIENCE_MS;
+    for (;;) {
       try {
         await this.drive.create(`req-${rid}.json`, JSON.stringify(doc), { [KIND]: 'req', rid });
         return rid;
@@ -144,14 +149,20 @@ class Relay {
         // id, so look for it first, and make it again only if it is not
         // there. One dropped connection here, after an hour's recording had
         // gone up, used to throw the recording away. (The home PC runs one
-        // request per id, should a lagging listing still make two.)
-        if (err && err.name === 'DriveError' && !err.status && attempt < SUBMIT_TRIES) {
+        // request per id, should a lagging listing still make two.) A look
+        // that fails is the same outage: wait on.
+        const unanswered = err && err.name === 'DriveError' && !err.status;
+        const passing = err && err.name === 'DriveError' && (err.status >= 500 || err.status === 429);
+        if ((unanswered || passing) && this.now() < giveUpAt && !(signal && signal.aborted)) {
+          if (onProgress) onProgress(1, 1, { retrying: err.message });
           await this.sleep(SUBMIT_LOOK_MS);
-          const found = await this.drive
-            .find({ [KIND]: 'req', rid }, { fields: 'id', limit: 2 })
-            .catch(() => null);
-          if (found && found.length) return rid;
-          if (found) continue;
+          if (unanswered) {
+            const found = await this.drive
+              .find({ [KIND]: 'req', rid }, { fields: 'id', limit: 2 })
+              .catch(() => null);
+            if (found && found.length) return rid;
+          }
+          continue;
         }
         // Without its request the recording is an orphan nobody will
         // collect: take it back out of Drive (best effort) before saying so.
@@ -202,10 +213,14 @@ class Relay {
   async withdraw(rid) {
     const found = await this.drive.find({ [KIND]: 'req', rid }, { fields: 'id,appProperties', limit: 5 });
     if (found.some((f) => (f.appProperties || {}).claimed)) return false;
-    for (const f of found) await this.drive.delete(f.id);
+    // Attachments first, the request last: a withdraw that fails half way
+    // then leaves the request in Drive, and the next look takes it back again.
+    // The other way round, the request was gone while its recording stayed,
+    // and the meeting failed as "the home PC collected it, answer lost".
     for (const b of await this.drive.find({ [KIND]: 'blob', rid }, { fields: 'id', limit: 10 })) {
       await this.drive.delete(b.id);
     }
+    for (const f of found) await this.drive.delete(f.id);
     return true;
   }
 
@@ -239,7 +254,15 @@ class Relay {
         return res;
       }
       if (this.now() >= deadline) {
-        const withdrawn = await this.withdraw(rid).catch(() => false);
+        // A withdraw that FAILED is Google failing, not the home PC being
+        // slow: read as "not taken back", it was reported as a home server
+        // that took the request and did not answer.
+        let withdrawn = false;
+        try {
+          withdrawn = await this.withdraw(rid);
+        } catch (err) {
+          if (!lastLookError) lastLookError = err;
+        }
         // A request already gone may have been ANSWERED since the last look:
         // read as "not collected", its answer was left unread in Drive and
         // the caller invited to ask again — running it twice. Look once more.
@@ -263,14 +286,17 @@ class Relay {
     }
   }
 
-  /** The server's heartbeat, or null if it has never written one. */
+  /** The server's heartbeat, or null if it has never written one. A look
+   *  that FAILS throws: read as null, a Drive blip told the owner the home
+   *  PC had never checked Drive and to set it up again. */
   async heartbeat() {
     const found = await this.drive.find({ [KIND]: 'heartbeat' }, { fields: 'id', limit: 5 });
     if (!found.length) return null;
+    const text = (await this.drive.read(found[0].id)).toString('utf8');
     try {
-      return JSON.parse((await this.drive.read(found[0].id)).toString('utf8'));
+      return JSON.parse(text);
     } catch {
-      return null;
+      return null; // half-written by the home PC: its next one will do
     }
   }
 }

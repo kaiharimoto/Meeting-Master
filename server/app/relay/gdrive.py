@@ -90,6 +90,7 @@ _DOWNLOAD_TRIES = 6
 # Bytes read from a download at a time; what a break keeps is whole pieces.
 _DOWNLOAD_PIECE = 1024 * 1024
 _BACKOFF_MAX_SEC = 30
+_MAX_PAGES = 50  # a listing longer than this is not one the relay made
 
 
 class DriveAuthError(DriveError):
@@ -325,6 +326,15 @@ class Drive:
             ) from exc
         body = _json_or_empty(res)
         if res.status_code != 200 or not body.get("access_token"):
+            if body.get("error") == "admin_policy_enforced":
+                # Documented by Google: a Workspace admin has restricted this
+                # app. No retry helps, and neither does signing in alone.
+                raise DriveAuthError(
+                    "The Google Workspace admin has blocked this app's access to Drive "
+                    f"({str(body.get('error_description') or body.get('error')).rstrip('.')}). "
+                    "Ask them to allow it, then Connect Google Drive again on this dashboard.",
+                    res.status_code,
+                )
             if body.get("error") in ("invalid_grant", "unauthorized_client", "invalid_client"):
                 # invalid_grant is OAuth's word for a refresh token that was
                 # revoked or has expired. Google expires them after SEVEN DAYS
@@ -368,18 +378,31 @@ class Drive:
 
     async def find(self, props: dict[str, str], *, fields: str = "id,name,appProperties,createdTime,size",
                    order: str = "createdTime", limit: int = 100) -> list[dict[str, Any]]:
-        res = await self._call(
-            "GET",
-            f"{API}/files",
-            params={
+        # Google may answer with fewer files than asked for ("The service may
+        # return fewer than this value") and says the list ends only where
+        # nextPageToken is absent. One page read as the whole list made the
+        # sweep delete the recording of a request it had not been shown.
+        found: list[dict[str, Any]] = []
+        token = ""
+        for _ in range(_MAX_PAGES):
+            params = {
                 "q": props_query(props),
-                "fields": f"files({fields})",
+                "fields": f"nextPageToken,files({fields})",
                 "orderBy": order,
                 "pageSize": str(limit),
                 "spaces": "drive",
-            },
-        )
-        return list(_json_or_empty(res).get("files") or [])
+            }
+            if token:
+                params["pageToken"] = token
+            body = _json_or_empty(await self._call("GET", f"{API}/files", params=params))
+            if not isinstance(body.get("files"), list):
+                # Not an empty folder: an empty one still says "files": [].
+                raise DriveError("Google Drive's list of files came back without the list.")
+            found.extend(body["files"])
+            token = body.get("nextPageToken") or ""
+            if not token or len(found) >= limit:
+                return found[:limit]
+        raise DriveError(f"Google Drive's list of files did not end after {_MAX_PAGES} pages.")
 
     def forget_root(self) -> None:
         """Look the folder up afresh next time (it may have been binned)."""

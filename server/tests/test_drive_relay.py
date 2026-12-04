@@ -388,6 +388,111 @@ def test_an_upload_left_while_the_server_slept_is_still_run(relay, google):
     assert answer(google, rid)[0] == 202
 
 
+def test_a_listing_google_gives_in_short_pages_is_read_to_its_end(relay, google, client):
+    """files.list: "The service may return fewer than this value", and the
+    list ends only where nextPageToken is absent. Read as one page, a first
+    page that came back empty made the sweep delete the recording of an upload
+    still waiting, and its request was then answered 502."""
+    from datetime import datetime, timedelta, timezone
+
+    rid = ask(google, "POST", "/jobs", form={"meeting": json.dumps(MEETING)},
+              files={"file": ("m.wav", b"RIFF" + b"\0" * 64, "audio/wav")},
+              deadline=int((time.time() + 86400) * 1000))
+    hours_ago = (datetime.now(timezone.utc) - timedelta(hours=3)).isoformat().replace("+00:00", "Z")
+    for f in google.files.values():
+        f["createdTime"] = hours_ago
+    google.empty_pages = 3  # each of the sweep's three listings
+
+    async def sweep():
+        await relay._sweep()
+    client.portal.call(sweep)
+    assert google.by_kind("blob"), "the recording of a waiting request was swept"
+    relay.run()
+    assert answer(google, rid)[0] == 202
+
+    rids = [ask(google, "GET", "/health") for _ in range(3)]
+    google.page_max = 1
+    relay.run()
+    assert [answer(google, r)[0] for r in rids] == [200, 200, 200], "one run answers every page"
+
+
+def test_a_sign_in_lost_before_the_route_ran_leaves_the_recording_waiting(relay, google):
+    """SETUP_DRIVE: while the home PC is signed out, "the recording waits
+    safely in Drive". Found by review: a sign-in lost mid-request was answered
+    502 once the owner reconnected, deleting a recording that never ran."""
+    rid = ask(google, "POST", "/jobs", form={"meeting": json.dumps(MEETING)},
+              files={"file": ("m.wav", b"RIFF" + b"\0" * 4096, "audio/wav")})
+    real = relay.drive.read
+
+    async def signed_out_then_read(fid):
+        google.refresh_tokens.clear()  # Google signs the server out...
+        relay.drive._expires = 0  # ...as the hour's token falls due
+        relay.drive.read = real
+        return await real(fid)
+
+    relay.drive.read = signed_out_then_read
+    relay.run()
+    assert not google.by_kind("res"), "no answer while signed out"
+    assert google.by_kind("blob") and google.by_kind("req"), "the recording waits"
+    google.refresh_tokens.add("new-refresh")  # Connect Google Drive again
+    relay.use(Drive(Client("id.apps.googleusercontent.com", "secret"), Token("new-refresh"), relay.drive.http))
+    relay.run()
+    assert answer(google, rid)[0] == 202, "run once signed in again"
+
+
+def test_an_answer_written_without_reading_its_request_is_kept_like_an_uploads(relay, google):
+    """Unread, nobody knows it was an upload; swept after an hour, the laptop
+    later said its notes were "probably being written"."""
+    rid = ask(google, "POST", "/jobs", form={"meeting": json.dumps(MEETING)},
+              files={"file": ("m.wav", b"RIFF" + b"\0" * 64, "audio/wav")})
+    req = next(f for f in google.by_kind("req") if f["appProperties"]["rid"] == rid)
+    req["appProperties"]["claimed"] = "a-dead-run"
+    google.fail("GET", req["id"] + r".*alt=media", 503, times=1)
+    relay.run()
+    assert answer(google, rid)[0] == 503
+    res = next(f for f in google.by_kind("res") if f["appProperties"].get("rid") == rid)
+    assert res["appProperties"].get("keep") == "job"
+
+
+def test_a_route_that_raises_is_the_routes_500_not_the_relays(relay, google, monkeypatch):
+    from app.main import app
+
+    def boom(*a, **k):
+        raise RuntimeError("disk on fire")
+
+    monkeypatch.setattr(app.state.store, "list", boom)
+    rid = ask(google, "GET", "/jobs")
+    relay.run()
+    status, _body, doc = answer(google, rid)
+    assert status == 500 and not doc.get("relay"), "as over the network: a plain 500 from the route"
+
+
+def test_a_workspace_admins_block_is_a_lost_sign_in(google):
+    import asyncio
+
+    async def go():
+        http = httpx.AsyncClient(transport=google.transport())
+        drive = Drive(Client("id.apps.googleusercontent.com", "s"), Token("admin-blocked"), http)
+        try:
+            await drive.find({"notation": "req"})
+        finally:
+            await http.aclose()
+
+    with pytest.raises(DriveAuthError) as err:
+        asyncio.run(go())
+    assert "Workspace admin has blocked" in str(err.value)
+
+
+def test_scratch_a_crash_left_mid_download_is_cleared_at_start(relay):
+    from app.relay.poller import Relay
+
+    stale = gdrive.drive_dir(relay.settings) / "incoming" / "dead"
+    stale.mkdir(parents=True, exist_ok=True)
+    (stale / "m.wav").write_bytes(b"RIFF" * 100)
+    Relay(relay.app, relay.drive, relay.settings)
+    assert not stale.exists()
+
+
 def test_both_ends_share_one_notation_folder(relay, google):
     rid = ask(google, "GET", "/health")
     relay.run()

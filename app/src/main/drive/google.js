@@ -59,6 +59,7 @@ const ROOT_TTL_MS = 5 * 60 * 1000;
 // small request file after a whole recording had gone up used to end the
 // upload and strand the recording in Drive.
 const CALL_TRIES = 6;
+const MAX_PAGES = 50; // a listing longer than this is not one the relay made
 // And how long one may take: a call that never answers held the meeting's
 // follower, and the window's polling, for the rest of the session.
 const CALL_TIMEOUT_MS = 5 * 60 * 1000;
@@ -277,6 +278,15 @@ class Drive {
         this.authError = '';
         return this.access;
       }
+      if (body.error === 'admin_policy_enforced') {
+        // Documented by Google: a Workspace admin has restricted this app. No
+        // retry helps, and neither does signing in alone.
+        this.authError = body.error;
+        throw new DriveAuthError(
+          `The Google Workspace admin has blocked this app's access to Drive (${String(body.error_description || body.error).replace(/\.+$/, '')}). ` +
+            'Ask them to allow it, then Connect Google Drive again in Settings.'
+        );
+      }
       if (['invalid_grant', 'unauthorized_client', 'invalid_client'].includes(body.error)) {
         this.authError = body.error;
         // invalid_grant is OAuth's word for a refresh token that was revoked
@@ -363,17 +373,35 @@ class Drive {
   }
 
   async find(props, { fields = 'id,name,appProperties,createdTime', limit = 100 } = {}) {
-    const params = new URLSearchParams({
-      q: propsQuery(props),
-      fields: `files(${fields})`,
-      orderBy: 'createdTime',
-      pageSize: String(limit),
-      spaces: 'drive',
-    });
-    // A listing whose body breaks off is NOT an empty folder: read as one, a
-    // request still in Drive looked "gone", the week deadline said a
-    // recording was taken back that was not, and a waiting upload failed as
-    // "answer went missing". It is a passing error, tried again like one.
+    // Google may answer with fewer files than asked for ("The service may
+    // return fewer than this value"); the list ends only where nextPageToken
+    // is absent. One page read as the whole list made a request still in
+    // Drive look "gone" or "taken back".
+    const found = [];
+    let token = '';
+    for (let page = 0; page < MAX_PAGES; page += 1) {
+      const params = new URLSearchParams({
+        q: propsQuery(props),
+        fields: `nextPageToken,files(${fields})`,
+        orderBy: 'createdTime',
+        pageSize: String(limit),
+        spaces: 'drive',
+      });
+      if (token) params.set('pageToken', token);
+      const body = await this.listPage(params);
+      found.push(...body.files);
+      token = body.nextPageToken || '';
+      if (!token || found.length >= limit) return found.slice(0, limit);
+    }
+    throw new DriveError(`Google Drive's list of files did not end after ${MAX_PAGES} pages.`);
+  }
+
+  /** One page of a listing. A body that breaks off is NOT an empty folder:
+   *  read as one, a request still in Drive looked "gone", the week deadline
+   *  said a recording was taken back that was not, and a waiting upload
+   *  failed as "answer went missing". It is a passing error, tried again
+   *  like one. */
+  async listPage(params) {
     for (let failures = 1; ; failures += 1) {
       const res = await this.call('GET', `${API}/files?${params}`);
       let body;
@@ -382,7 +410,7 @@ class Drive {
       } catch {
         body = null;
       }
-      if (body && Array.isArray(body.files)) return body.files;
+      if (body && Array.isArray(body.files)) return body;
       if (failures >= CALL_TRIES) {
         throw new DriveError(`Google Drive's list of files kept breaking off, ${CALL_TRIES} tries over about half a minute.`);
       }
@@ -546,6 +574,9 @@ class Drive {
             out.status
           );
         }
+        // Say so: progress moves only with the bytes, and a link that
+        // blinked out sat at "39%" for minutes with no sign of life.
+        if (onProgress) onProgress(best, total, { retrying: out.reason });
         await this.sleep(Math.min(BACKOFF_MAX_MS, 1000 * 2 ** (failures - 1)));
         sending = false;
       }

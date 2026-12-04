@@ -67,6 +67,8 @@ class FakeGoogle:
         self.lose_answer_next = False
         # Every upload piece is answered 308 and nothing is kept.
         self.stuck_sessions = False
+        self.page_max = 0  # >0: list no more than this many files a page
+        self.empty_pages = 0  # the next N listings start with an empty page that says more follow
 
     # ---- helpers the tests use ------------------------------------------------
 
@@ -210,6 +212,13 @@ class FakeGoogle:
         if form.get("grant_type") == ["refresh_token"]:
             if form.get("refresh_token", [""])[0] in self.refresh_tokens:
                 return httpx.Response(200, json={"access_token": ACCESS, "expires_in": 3599})
+            if form.get("refresh_token", [""])[0] == "admin-blocked":
+                # admin_policy_enforced is Google's documented error code for a
+                # Workspace admin's restriction (OAuth guide, error codes). Its
+                # wording on a refresh has not been observed: the reason here
+                # is a placeholder, and the code is what the client matches.
+                return httpx.Response(400, json={"error": "admin_policy_enforced",
+                                                 "error_description": "Blocked by the admin."})
             # The OAuth error code is RFC 6749's; the description is the
             # wording widely reported for a revoked or expired Google token.
             return httpx.Response(400, json={
@@ -233,10 +242,20 @@ class FakeGoogle:
             if not f["trashed"] and all(f["appProperties"].get(k) == v for k, v in wanted)
         ]
         hits.sort(key=lambda f: f["createdTime"])
-        limit = int((q.get("pageSize") or ["100"])[0])
-        return httpx.Response(200, json={
-            "files": [{k: v for k, v in f.items() if k != "content"} for f in hits[:limit]]
-        })
+        # Documented: "The service may return fewer than this value"; the list
+        # ends only where nextPageToken is absent. `page_max` makes it do so.
+        wants_pages = "nextPageToken" in (q.get("fields") or [""])[0]
+        if self.empty_pages and not q.get("pageToken"):
+            self.empty_pages -= 1
+            return httpx.Response(200, json={"files": [], **({"nextPageToken": "0"} if wants_pages else {})})
+        start = int((q.get("pageToken") or ["0"])[0])
+        size = int((q.get("pageSize") or ["100"])[0])
+        if self.page_max:
+            size = min(size, self.page_max)
+        body = {"files": [{k: v for k, v in f.items() if k != "content"} for f in hits[start:start + size]]}
+        if start + size < len(hits) and wants_pages:
+            body["nextPageToken"] = str(start + size)
+        return httpx.Response(200, json=body)
 
     def _multipart(self, request: httpx.Request) -> httpx.Response:
         ctype = request.headers["content-type"]

@@ -118,8 +118,18 @@ function registerIpcHandlers(getMainWindow, hooks = {}) {
       const jobId = await homeClient.uploadMeeting(meeting, wavFilePath, {
         // Only the Drive path reports progress: 8 MB at a time, so a slow
         // workplace uplink shows it is moving.
-        onProgress: (sent, total) => {
+        onProgress: (sent, total, info) => {
           const pct = total ? Math.floor((sent / total) * 100) : 100;
+          if (info && info.retrying) {
+            lastPct = -1; // the next bytes that move say so again
+            sendProgress({
+              jobId: null,
+              state: 'uploading',
+              message: `Uploading the recording to Google Drive — ${pct}%. Google Drive did not answer ` +
+                `(${info.retrying}); trying again — keep Notation open.`,
+            });
+            return;
+          }
           if (pct === lastPct) return;
           lastPct = pct;
           sendProgress({
@@ -131,7 +141,7 @@ function registerIpcHandlers(getMainWindow, hooks = {}) {
       });
       sendProgress({
         jobId,
-        state: 'queued',
+        state: jobId.startsWith('drive:') ? 'drive_waiting' : 'queued',
         message: jobId.startsWith('drive:')
           ? 'The recording is in Google Drive. The home PC will collect it, transcribe it and write the notes.'
           : 'Upload complete — the home server queued the job.',

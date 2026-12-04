@@ -31,7 +31,7 @@ Three rules keep that from being a hole:
   downloaded. Nothing a request says is ever joined into a path: its id must
   look like one the laptop makes, and scratch folders get names of their own.
 
-And three that keep it honest about time:
+And four that keep it honest about time:
 
 * Polls every 30 s idle and every 5 s for 15 minutes after a request, so a
   meeting's live map is not waiting half a minute per ask.
@@ -210,6 +210,9 @@ class Relay:
         # reply Google lost may still have landed, and the next cycle must
         # see it as this run's own, not as one a dead run left behind.
         self.claiming: set[str] = set()
+        # Scratch folders a crash left mid-download (up to a recording each):
+        # nothing is in flight before the first cycle, so all of it is stale.
+        shutil.rmtree(gdrive.drive_dir(settings) / "incoming", ignore_errors=True)
 
     def use(self, drive: Drive) -> None:
         """A new sign-in: the same relay, the same run, on the new session.
@@ -310,7 +313,12 @@ class Relay:
 
     async def _handle(self, fid: str, rid: str, props: dict) -> None:
         async with self.sem:
-            keep = None
+            # Until the request is read, nobody knows whether it is an upload,
+            # whose answer is the only record of its job: keep it as long as
+            # one. Left None, an unreadable upload's answer was swept after an
+            # hour and the laptop then said its notes were "probably being
+            # written".
+            keep = "job"
             relay = False
             try:
                 try:
@@ -321,6 +329,16 @@ class Relay:
                     raise
                 keep = _keep_for(req)
                 status, body, ctype, relay = await self._dispatch(rid, req)
+            except DriveAuthError as exc:
+                # The sign-in lapsed before the route ran: nothing has happened
+                # yet, and only the owner reconnecting fixes it. The request
+                # waits for that in Drive, as SETUP_DRIVE promises; answered
+                # 502, the reconnect deleted the recording of a meeting the
+                # home PC never ran. Kept as this run's, so the cycle after the
+                # reconnect runs it.
+                self.again.setdefault(fid, 0)
+                log.warning("Drive relay: %s; request %s waits for the sign-in", exc, rid)
+                return
             except _NotYet as exc:
                 # Google failing for a moment before the route ran — nothing
                 # has happened yet, so nothing is lost by trying again next
@@ -353,10 +371,8 @@ class Relay:
     async def _restarted(self, fid: str, rid: str, props: dict) -> None:
         try:
             keep = _keep_for(json.loads(await self.drive.read(fid)))
-        except (DriveError, ValueError):
-            keep = None
-        except Exception:  # noqa: BLE001
-            keep = None
+        except Exception:  # noqa: BLE001 — unread: kept as long as an upload's, in case it was one
+            keep = "job"
         self.done[fid] = {"rid": rid, "props": props, "status": 503, "ctype": None, "keep": keep,
                           "relay": True, "answered": False,
                           "body": {"detail": "The home server restarted while handling this. Try again."}}
@@ -438,7 +454,9 @@ class Relay:
             elif req.get("form"):
                 kw["data"] = req["form"]
 
-            transport = httpx.ASGITransport(app=self.app, client=("drive-relay", 0))
+            # A route that raises is the route's own 500, as over the network,
+            # not "the Drive relay failed".
+            transport = httpx.ASGITransport(app=self.app, client=("drive-relay", 0), raise_app_exceptions=False)
             async with httpx.AsyncClient(transport=transport, base_url="http://drive-relay",
                                          timeout=None) as client:
                 res = await client.request(method, path, **kw)
@@ -536,7 +554,7 @@ class Relay:
                 await self.drive.delete(f["id"])
         pending = {
             (f.get("appProperties") or {}).get("rid")
-            for f in await self.drive.find({KIND: "req"}, fields="id,appProperties")
+            for f in await self.drive.find({KIND: "req"}, fields="id,appProperties", limit=1000)
         }
         for f in await self.drive.find({KIND: "blob"}, fields="id,appProperties,createdTime"):
             rid = (f.get("appProperties") or {}).get("rid")

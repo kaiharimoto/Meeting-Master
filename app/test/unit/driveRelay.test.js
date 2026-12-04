@@ -196,6 +196,25 @@ test('requestState tells waiting from claimed from gone', async () => {
   assert.equal(await relay.requestState(rid), 'gone');
 });
 
+test('a listing Google gives in short pages is read to its end, so a waiting request is not "gone"', async () => {
+  // Google's files.list: "The service may return fewer than this value";
+  // the list ends only where nextPageToken is absent. Read as one page, a
+  // first page that came back empty took back nothing and reported the
+  // recording gone.
+  const { fake, relay } = setup();
+  const rid = await relay.submit({ method: 'GET', path: '/health', auth: 'Bearer t', deadline: 1 });
+  fake.emptyPages = 1;
+  assert.equal(await relay.requestState(rid), 'waiting');
+  fake.byKind('req')[0].appProperties.claimed = 'boot';
+  fake.emptyPages = 1;
+  assert.equal(await relay.withdraw(rid), false, 'claimed, so left to run');
+  for (let i = 0; i < 3; i += 1) await relay.submit({ method: 'GET', path: '/health', auth: 'Bearer t', deadline: 1 });
+  fake.pageMax = 1;
+  const all = await relay.drive.find({ notation: 'req' }, { fields: 'id', limit: 10 });
+  assert.equal(all.length, 4, 'every page read');
+  assert.equal((await relay.drive.find({ notation: 'req' }, { fields: 'id', limit: 2 })).length, 2, 'and no more than asked for');
+});
+
 test('the heartbeat is read when there is one, and null when the server never looked', async () => {
   const { fake, relay } = setup();
   assert.equal(await relay.heartbeat(), null);
@@ -326,6 +345,42 @@ test('looks that keep failing to the deadline say Drive failed, not that the hom
   );
 });
 
+test('a take-back that fails at the deadline says Drive failed, not that the home PC was slow', async () => {
+  // Found by review: the failure was swallowed as "not taken back", which
+  // reads as "the home server took the request and did not answer", and the
+  // meeting map then said the home server was too slow.
+  const { fake, drive } = quick();
+  let clock = 1_000_000;
+  const relay = new Relay({
+    drive,
+    now: () => clock,
+    sleep: async (ms) => {
+      clock += ms;
+      if (clock - 1_000_000 >= 3 * 60000) fake.fail('DELETE', /\/drive\/v3\/files\//, 400, 10);
+    },
+  });
+  await assert.rejects(
+    relay.send({ method: 'GET', path: '/health' }, { timeoutMs: 3 * 60000 }),
+    (err) => err.relay === 'unreadable' && /Google Drive kept failing while this laptop waited/.test(err.message)
+  );
+});
+
+test('a take-back that fails half way leaves the request, so the next one finishes it', async () => {
+  // Found by review: the request went first, then the attachment delete
+  // failed; the next looks found the request "gone" and failed the meeting as
+  // "the home PC collected it, and its answer went missing".
+  const { fake, relay } = setup();
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'relay-')), 'a.wav');
+  fs.writeFileSync(file, 'RIFF');
+  const rid = await relay.submit({ method: 'POST', path: '/jobs', auth: 'Bearer t', files: { file: { path: file } }, deadline: 1 });
+  fake.fail('DELETE', new RegExp(fake.byKind('blob')[0].id), 400, 1); // the recording's delete
+  await assert.rejects(relay.withdraw(rid));
+  assert.equal(await relay.requestState(rid), 'waiting', 'not "gone": nobody collected it');
+  assert.equal(await relay.withdraw(rid), true);
+  assert.deepEqual(fake.byKind('req'), []);
+  assert.deepEqual(fake.byKind('blob'), []);
+});
+
 test('an answer that lands after the last look, before the deadline, is read, not reported uncollected', async () => {
   // Found by review: the server writes its answer, then deletes the request;
   // withdraw() then found no request and said "taken back", the answer was
@@ -347,6 +402,59 @@ test('an answer that lands after the last look, before the deadline, is read, no
   const res = await relay.send({ method: 'GET', path: '/jobs/job-1', auth: 'Bearer x' }, { timeoutMs: 90_000 });
   assert.equal(res.status, 200);
   assert.equal(fake.byKind('res').length, 0, 'the answer was read');
+});
+
+test('an outage of minutes just after the last piece is ridden out, saying so, and the recording kept', async () => {
+  // Found by review: three tries (about 35 s) at the request file, then the
+  // uploaded recording was deleted, while the pieces themselves ride out four
+  // minutes. A link that blinked out for a minute cost an hour's upload.
+  const { fake, drive } = quick();
+  let clock = 1_000_000;
+  const relay = new Relay({ drive, now: () => clock, sleep: async (ms) => { clock += ms; } });
+  const outageEnds = clock + 3 * 60000;
+  const real = fake.fetch;
+  drive.fetch = async (url, init = {}) => {
+    const isReq = (init.method || '') === 'POST' && /"notation":"req"/.test(String(init.body || ''));
+    const look = (init.method || 'GET') === 'GET' && /value%3D%27req%27/.test(url);
+    if ((isReq || look) && clock < outageEnds) throw new TypeError('fetch failed', { cause: new Error('ENETUNREACH') });
+    return real(url, init);
+  };
+  const said = [];
+  const rid = await relay.submit(
+    { method: 'POST', path: '/jobs', auth: 'Bearer x', files: { file: { path: wavFile() } }, deadline: 9e15 },
+    { onProgress: (sent, total, info) => { if (info && info.retrying) said.push(info.retrying); } }
+  );
+  assert.equal(fake.byKind('req').length, 1);
+  assert.equal(fake.byKind('req')[0].appProperties.rid, rid);
+  assert.equal(fake.byKind('blob').length, 1, 'the recording stays');
+  assert.ok(said.length >= 1, 'the wait is shown, not a frozen percentage');
+});
+
+test('an outage longer than ten minutes at the request file ends the upload, saying why', async () => {
+  const { fake, drive } = quick();
+  let clock = 1_000_000;
+  const relay = new Relay({ drive, now: () => clock, sleep: async (ms) => { clock += ms; } });
+  const real = fake.fetch;
+  drive.fetch = async (url, init = {}) => {
+    const isReq = (init.method || '') === 'POST' && /"notation":"req"/.test(String(init.body || ''));
+    const look = (init.method || 'GET') === 'GET' && /value%3D%27req%27/.test(url);
+    if (isReq || look) throw new TypeError('fetch failed', { cause: new Error('ENETUNREACH') });
+    return real(url, init);
+  };
+  const started = clock;
+  await assert.rejects(relay.submit({ method: 'POST', path: '/jobs', files: { file: { path: wavFile() } }, deadline: 9e15 }));
+  assert.ok(clock - started >= 10 * 60000, 'not before ten minutes');
+});
+
+test('the recording\'s own pieces say when they are waiting out a dropped link', async () => {
+  const { fake, drive } = quick();
+  fake.fail('PUT', /upload_id=/, 0, 2);
+  const said = [];
+  await drive.upload(wavFile(), 'b', { notation: 'blob', rid: 'r' }, 'audio/wav', {
+    onProgress: (sent, total, info) => { if (info && info.retrying) said.push([sent, info.retrying]); },
+  });
+  assert.equal(said.length, 2);
+  assert.match(said[0][1], /fetch failed/);
 });
 
 test('a request file whose POST went unanswered is looked for, not lost and not made twice', async () => {

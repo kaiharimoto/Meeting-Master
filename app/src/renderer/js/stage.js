@@ -156,6 +156,10 @@ function nextStep(stage) {
       return ["Recording attached — generate the transcript when you're ready.", 'pick-audio-btn'];
     case 'failed':
       if (!(s.job && s.job.id)) return ['The recording was not sent — what to do is under Generate.', null];
+      if (s.job.handover && s.job.lost) {
+        return ["The home PC took the recording, but its answer did not come back — what to do is under Generate.", null];
+      }
+      if (s.job.handover) return ['The recording did not reach the home PC — what to do is under Generate.', null];
       return ['The home PC could not finish this recording — what to do is under Generate.', null];
     case 'processing':
       if (!(s.job && s.job.id)) {

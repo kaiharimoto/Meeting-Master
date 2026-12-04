@@ -102,7 +102,9 @@ test('dismiss hides the prompt without adding any cards', async ({ page }) => {
   const prompt = page.locator('#extract-review');
   await expect(prompt).toBeVisible();
 
-  await page.getByRole('button', { name: 'Dismiss' }).click();
+  // The prompt's own button: a ready job with nothing fetched is fetched on
+  // load, and its toast has a "Dismiss notification" button too.
+  await prompt.getByRole('button', { name: 'Dismiss', exact: true }).click();
 
   await expect(prompt).toBeHidden();
   await expect(page.locator('#card-list .qa-card')).toHaveCount(0);

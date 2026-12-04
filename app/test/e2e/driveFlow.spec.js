@@ -65,7 +65,7 @@ test('an upload that ends after New meeting gives its job to the meeting in Hist
   const history = await page.evaluate(() => JSON.parse(localStorage.getItem('meetingmaster.history.v1') || '[]'));
   const snap = history.find((s) => s.job && s.job.id === 'drive:abc');
   expect(snap, 'the uploading meeting is in History, holding its job').toBeTruthy();
-  expect(snap.job.state).toBe('queued');
+  expect(snap.job.state).toBe('drive_waiting'); // waiting in Drive, not yet being worked on
   const current = await page.evaluate(() => JSON.parse(localStorage.getItem('meetingmaster.meeting.v1')));
   expect(current.meetingId).not.toBe(snap.meetingId);
   expect(current.job && current.job.id).toBeFalsy();
@@ -325,6 +325,18 @@ test('a lost answer is titled as what happened', async ({ page }) => {
   await page.evaluate(() => window.__finishUpload());
   await expect(problem(page, 'pipeline')).toContainText('The home PC took the recording, but its answer went missing');
   await expect(problem(page, 'pipeline').getByRole('button', { name: 'Upload again' })).toBeVisible();
+  await expect(page.locator('#next-step-text')).toContainText('its answer did not come back');
+});
+
+test('a recording that never reached the home PC is not one the home PC "could not finish"', async ({ page }) => {
+  await page.evaluate(() => {
+    window.__job = { id: 'drive:abc', state: 'failed', handover: true, error: 'The home PC did not collect the recording within a week.' };
+  });
+  await page.locator('#pick-audio-btn').dispatchEvent('click'); // in a later step of the page
+  await page.evaluate(() => window.__finishUpload());
+  await expect(problem(page, 'pipeline')).toContainText('The recording did not reach the home PC');
+  await expect(page.locator('#next-step-text')).toContainText('The recording did not reach the home PC');
+  await expect(page.locator('#next-step-text')).not.toContainText('could not finish');
 });
 
 test('signed out of Drive while a meeting waits: the fix is one button away', async ({ page }) => {

@@ -210,6 +210,44 @@ test('health through Drive is the heartbeat: fresh, stale, or never', async () =
   assert.equal(h.version, '0.24.0');
 });
 
+test('a heartbeat Drive cannot show right now is not "never checked"', async () => {
+  // Found by review: a failed look read as no heartbeat at all, and the owner
+  // was told to set the home PC up again because of a Drive blip.
+  const { fake, homeClient, dir } = load();
+  fake.heartbeat(Date.now() - 10 * 1000);
+  fake.fail('GET', /\/drive\/v3\/files\?q=/, 400, 1);
+  await assert.rejects(homeClient.health(), (err) =>
+    /Could not read the home server's heartbeat from Google Drive just now/.test(err.message) &&
+    !/never checked/.test(err.message));
+  const id = await homeClient.uploadMeeting({ details: {} }, wav(dir));
+  homeClient.__test.resetHeartbeat();
+  fake.fail('GET', /value%3D%27heartbeat%27/, 400, 1); // the heartbeat's listing only
+  const job = await homeClient.getJob(id);
+  assert.equal(job.state, 'drive_waiting');
+  assert.match(job.relayNote, /could not read when the home PC last checked Drive just now .*the recording waits safely/);
+  assert.doesNotMatch(job.relayNote, /never checked/);
+  homeClient.__test.recentChecks.clear();
+  assert.match((await homeClient.getJob(id)).relayNote, /checks every half minute/, 'looked at again, not remembered');
+});
+
+test('an upload whose local record cannot be saved is still an upload, not a failure', async () => {
+  // Found by review: the request was already live, so the home PC would run
+  // it, but the upload was reported failed and Upload again made the notes twice.
+  const { fake, homeClient, jobs, dir } = load();
+  jobs.sent = () => {
+    throw new Error('EPERM: operation not permitted, rename');
+  };
+  const id = await homeClient.uploadMeeting({ details: { title: 'Ops' } }, wav(dir));
+  assert.match(id, /^drive:/);
+  assert.equal(fake.byKind('req').length, 1);
+  fake.serve(() => ({ status: 202, body: { id: 'job-77' } }));
+  homeClient.__test.recentChecks.clear();
+  fake.serve(() => ({ status: 200, body: { id: 'job-77', state: 'queued' } }));
+  const job = await homeClient.getJob(id);
+  assert.equal(job.id, id);
+  assert.equal(jobs.jobId(id.slice('drive:'.length)), 'job-77', 'the record is written when the answer is read');
+});
+
 test('an ordinary call goes through Drive and comes back as the route answered it', async () => {
   const { homeClient } = load({
     server: (req) => {
