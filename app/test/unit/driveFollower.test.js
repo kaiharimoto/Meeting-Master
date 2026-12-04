@@ -266,6 +266,25 @@ test('a torn jobs file does not lose which job each recording became', () => {
   assert.deepEqual(fs.readdirSync(dir).sort(), ['jobs.json', 'jobs.json.bak'], 'no temporary file left behind');
 });
 
+test('the jobs file is never written where it is read: beside it, then renamed over', (t) => {
+  // The torn-file test above survives an in-place write while the .bak is
+  // whole; this one pins the rule itself.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jobs-rename-'));
+  const file = path.join(dir, 'jobs.json');
+  const jobs = createJobMap(file);
+  const written = [];
+  const write = fs.writeFileSync;
+  t.mock.method(fs, 'writeFileSync', (target, ...rest) => {
+    written.push(String(target));
+    return write(target, ...rest);
+  });
+  jobs.sent('r1');
+  jobs.resolved('r1', 'job-1');
+  assert.ok(written.length >= 2);
+  assert.ok(!written.includes(file) && !written.includes(`${file}.bak`), `written in place: ${written.join(', ')}`);
+  assert.equal(jobs.jobId('r1'), 'job-1');
+});
+
 test('one meeting whose look keeps failing does not silence the ones after it, and one tick runs at a time', async () => {
   const jobs = jobMap();
   const a = jobs.sent('ra');

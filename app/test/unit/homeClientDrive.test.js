@@ -55,7 +55,7 @@ function load({ relayMode = 'drive', server = null } = {}) {
   const homeClient = require(HOME_CLIENT);
   homeClient.__test.recentChecks.clear();
   homeClient.__test.resetHeartbeat();
-  return { fake, homeClient, jobs, dir };
+  return { fake, homeClient, jobs, dir, relay };
 }
 
 function wav(dir) {
@@ -457,4 +457,57 @@ test('a week-old recording the home PC has just claimed is left to run', async (
   const job = await homeClient.getJob(id);
   assert.equal(job.state, 'drive_waiting');
   assert.equal(fake.byKind('req').length, 1);
+});
+
+// ---- Guarantees a review found no test for ------------------------------------
+
+test("the relay's verdict on a wait that ran out reaches the caller, for the map to name", async () => {
+  const { homeClient, relay } = load();
+  let t = 1_000_000;
+  relay.now = () => t;
+  relay.sleep = async (ms) => { t += ms; };
+  await assert.rejects(homeClient.getLiveConfig(), (err) =>
+    err.relay === 'uncollected' && err.via === 'drive' &&
+    /did not pick up this request from Google Drive in time .*\(while /.test(err.message));
+});
+
+test('a check that failed is asked again at once, not served from the last few seconds', async () => {
+  let n = 0;
+  const { homeClient } = load({
+    server: (req) => {
+      if (req.path !== '/jobs/job-7') return null;
+      n += 1;
+      return n === 1
+        ? { status: 503, relay: true, body: { detail: 'The home server restarted while handling this. Try again.' } }
+        : { status: 200, body: { id: 'job-7', state: 'transcribing' } };
+    },
+  });
+  await assert.rejects(homeClient.getJob('job-7'), /restarted while handling this/);
+  assert.deepEqual(await homeClient.getJob('job-7'), { id: 'job-7', state: 'transcribing' });
+  assert.equal(n, 2);
+});
+
+test('Retry summary makes the next check ask the home PC, not repeat "ready"', async () => {
+  let state = 'ready';
+  const { homeClient } = load({
+    server: (req) => {
+      if (req.method === 'POST' && req.path === '/jobs/job-7/summarize') {
+        state = 'summarizing';
+        return { status: 202, body: { id: 'job-7', state } };
+      }
+      if (req.path === '/jobs/job-7') return { status: 200, body: { id: 'job-7', state } };
+      return null;
+    },
+  });
+  assert.equal((await homeClient.getJob('job-7')).state, 'ready');
+  await homeClient.retrySummary('job-7');
+  assert.equal((await homeClient.getJob('job-7')).state, 'summarizing');
+});
+
+test('every wait through Drive allows the home PC a look, and none is shorter than the floor', () => {
+  const { homeClient } = load();
+  const { driveTimeout, DRIVE_SLACK_MS, DRIVE_FLOOR_MS } = homeClient.__test;
+  assert.equal(driveTimeout(5000), DRIVE_FLOOR_MS, 'a five-second call still waits out a 30 s idle look and the call');
+  assert.equal(driveTimeout(60000), 60000 + DRIVE_SLACK_MS);
+  assert.equal(driveTimeout(undefined), 15 * 60 * 1000, 'a call with no time limit of its own still ends');
 });

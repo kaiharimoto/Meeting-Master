@@ -140,6 +140,9 @@ test('a job that finishes while the window is behind others is announced once', 
   const note = observe('drive:r2', { state: 'ready', summary: { a: 1 } }, { focused: false });
   assert.deepEqual(note, { title: 'Your meeting notes are ready', body: 'Open Notation to review and adjust them.', jobId: 'drive:r2' });
   assert.equal(observe('drive:r2', { state: 'pdf_received' }, { focused: false }), null, 'ready to ready is not news');
+  // Back to 'ready' from a later ready state (the PDF step undone) is not
+  // news either: the owner was told once.
+  assert.equal(observe('drive:r2', { state: 'ready', summary: { a: 1 } }, { focused: false }), null, 'nor is it the other way');
   assert.equal(shown.length, 1);
 });
 

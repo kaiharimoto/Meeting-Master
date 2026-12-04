@@ -1141,3 +1141,117 @@ def test_two_files_for_one_request_run_once(relay, google, client):
     assert answer(google, rid)[0] == 202
     assert not google.by_kind("req"), "both copies cleared"
     assert len(client.get("/jobs", headers={"Authorization": TOKEN}).json()["jobs"]) == before + 1, "one job"
+
+
+# ---- Guarantees no test pinned (found by review: surviving mutants) ---------------
+
+
+def _drive_call(google, fn):
+    import asyncio
+
+    async def go():
+        http = httpx.AsyncClient(transport=google.transport())
+        drive = Drive(Client("id.apps.googleusercontent.com", "s"), Token(sorted(google.refresh_tokens)[0]), http)
+        try:
+            return await fn(drive)
+        finally:
+            await http.aclose()
+
+    return asyncio.run(go())
+
+
+def test_a_401_is_answered_with_a_fresh_token_and_the_call_made_again(google, no_waiting, tmp_path):
+    """Google's access tokens expire within the hour, sometimes early: a 401
+    means refresh and repeat, for a listing and for a download alike."""
+    fid = google.add("blob-x", b"RIFF" + b"\0" * 64, {"notation": "blob", "rid": "x"})
+
+    async def go(drive, tmp=tmp_path / "dl.wav"):
+        google.fail("GET", r"/drive/v3/files\?", 401, times=1)
+        found = await drive.find({"notation": "blob"})
+        google.fail("GET", fid + r".*alt=media", 401, times=1)
+        n = await drive.download(fid, tmp)
+        tmp.unlink()
+        return found, n
+
+    found, n = _drive_call(google, go)
+    assert [f["id"] for f in found] == [fid] and n == 68
+
+
+def test_deleting_a_file_already_gone_is_not_an_error(google):
+    """Two cycles, or two ends, may delete the same file: the second finds it
+    gone, and raising there retried the discard for ever."""
+    fid = google.add("res-x", b"{}", {"notation": "res", "rid": "x"})
+
+    async def go(drive):
+        await drive.delete(fid)
+        await drive.delete(fid)
+
+    _drive_call(google, go)
+    assert not google.by_kind("res")
+
+
+def test_a_rate_limit_while_reading_a_request_waits_for_the_next_cycle(relay, google):
+    """A 403 that names a rate limit is Google's documented "slow down", not
+    a refusal: the request waits, and runs."""
+    rid = ask(google, "GET", "/health")
+    req = next(f for f in google.by_kind("req") if f["appProperties"]["rid"] == rid)
+    google.fail("GET", req["id"] + r".*alt=media", 403, times=12, reason="userRateLimitExceeded")
+    relay.run()
+    assert not google.by_kind("res"), "no answer yet: it waits"
+    google.failures.clear()
+    relay.run()
+    assert answer(google, rid)[0] == 200
+
+
+def test_google_failing_before_the_route_waits_six_cycles_even_when_the_minutes_have_passed(relay, google, monkeypatch):
+    """At least AGAIN_TRIES cycles AND AGAIN_MIN_SEC: a home PC that wakes and
+    finds Google failing must not answer 502 on its second look because its
+    clock says five minutes went by while it slept."""
+    from app.relay import poller
+
+    monkeypatch.setattr(poller, "AGAIN_MIN_SEC", 0)
+    rid = ask(google, "GET", "/health")
+    req = next(f for f in google.by_kind("req") if f["appProperties"]["rid"] == rid)
+    google.fail("GET", req["id"] + r".*alt=media", 503, times=10_000)
+    for _ in range(poller.AGAIN_TRIES - 1):
+        relay.run()
+        assert not google.by_kind("res"), "still waiting"
+    relay.run()
+    assert answer(google, rid)[0] == 502
+
+
+def test_after_a_request_the_relay_looks_every_few_seconds_for_fifteen_minutes(relay, google, monkeypatch):
+    """A meeting's live map asks every few minutes: half a minute per ask
+    between them was the map waiting on the poll, not on the model."""
+    from app.relay import poller
+
+    assert relay.interval == poller.POLL_IDLE_SEC
+    ask(google, "GET", "/health")
+    relay.run()
+    assert relay.interval == poller.POLL_ACTIVE_SEC
+    now = time.monotonic()
+    monkeypatch.setattr(poller.time, "monotonic", lambda: now + 14 * 60)
+    assert relay.interval == poller.POLL_ACTIVE_SEC
+    monkeypatch.setattr(poller.time, "monotonic", lambda: now + 16 * 60)
+    assert relay.interval == poller.POLL_IDLE_SEC
+
+
+def test_extra_heartbeat_files_are_cleared_to_one(relay, google, client):
+    for _ in range(3):
+        google.add("server.json", b'{"at": 1}', {"notation": "heartbeat"})
+
+    async def beat():
+        await relay._heartbeat()
+    client.portal.call(beat)
+    assert len(google.by_kind("heartbeat")) == 1
+
+
+def test_a_restart_answer_to_an_upload_read_fine_keeps_its_30_days(relay, google):
+    rid = ask(google, "POST", "/jobs", form={"meeting": json.dumps(MEETING)},
+              files={"file": ("m.wav", b"RIFF" + b"\0" * 64, "audio/wav")})
+    req = next(f for f in google.by_kind("req") if f["appProperties"]["rid"] == rid)
+    req["appProperties"]["claimed"] = "a-dead-run"
+    relay.run()
+    assert answer(google, rid)[0] == 503
+    res = next(f for f in google.by_kind("res") if f["appProperties"].get("rid") == rid)
+    assert res["appProperties"].get("keep") == "job"

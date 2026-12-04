@@ -43,4 +43,7 @@ test('both Connect buttons carry the patient-information line', () => {
 test('every recording sent through Drive is followed from the main process', () => {
   const ipc = read(APP, 'src', 'main', 'ipc.js');
   assert.match(ipc, /createFollower\(\{[\s\S]*?getJob: \(jobId\) => homeClient\.getJob\(jobId\)[\s\S]*?\}\);\s*follower\.start\(\);/);
+  // Only on a laptop: the home PC answers Drive requests, and a follower
+  // there would ask itself about its own jobs through the folder.
+  assert.match(ipc, /createFollower\(\{[\s\S]*?ready: \(\) => config\.get\(\)\.mode !== 'server' && transport\.driveReady\(\),[\s\S]*?\}\);/);
 });

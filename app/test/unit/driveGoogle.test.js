@@ -452,3 +452,130 @@ test('upload pieces must be a multiple of 256 KiB, as Google requires', () => {
   assert.throws(() => drive(new FakeGoogle(), { chunk: 1000 }), /256 KiB/);
   assert.equal(google.CHUNK % (256 * 1024), 0);
 });
+
+// ---- Guarantees a review found no test for ------------------------------------
+
+test('a listing whose body breaks off is asked for again, never read as an empty folder', async () => {
+  const fake = new FakeGoogle();
+  const d = drive(fake, { sleep: async () => {} });
+  const id = await d.create('req-x.json', '{}', { notation: 'req', rid: 'x' });
+  let broken = 2;
+  const breaks = async (url, init = {}) => {
+    if ((init.method || 'GET') === 'GET' && /\/drive\/v3\/files\?/.test(url) && broken > 0) {
+      broken -= 1;
+      // A 200 whose body stops half way: what a dropped link looks like once
+      // Google has answered.
+      return new Response('{"files":[{"id":"', { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    return fake.fetch(url, init);
+  };
+  d.fetch = breaks;
+  const found = await d.find({ notation: 'req', rid: 'x' }, { fields: 'id' });
+  assert.deepEqual(found.map((f) => f.id), [id]);
+  assert.equal(broken, 0);
+  // One that never stops breaking is an error, still not an empty folder.
+  d.fetch = async (url, init = {}) => ((init.method || 'GET') === 'GET' && /\/drive\/v3\/files\?/.test(url)
+    ? new Response('{"files":[', { status: 200 })
+    : fake.fetch(url, init));
+  await assert.rejects(d.find({ notation: 'req', rid: 'x' }), /list of files kept breaking off/);
+});
+
+test('a listing whose body stalls half way is cut off at the time limit and asked again', { timeout: 10000 }, async () => {
+  const fake = new FakeGoogle();
+  const d = drive(fake, { sleep: async () => {}, callTimeoutMs: 100 });
+  const id = await d.create('req-y.json', '{}', { notation: 'req', rid: 'y' });
+  let stalled = false;
+  d.fetch = async (url, init = {}) => {
+    if (!stalled && (init.method || 'GET') === 'GET' && /\/drive\/v3\/files\?/.test(url)) {
+      stalled = true;
+      // fetch's own behaviour: aborting the signal after the answer came
+      // errors the body that is still being read.
+      const body = new ReadableStream({
+        start(ctl) {
+          ctl.enqueue(new TextEncoder().encode('{"files":['));
+          init.signal.addEventListener('abort', () => ctl.error(new DOMException('aborted', 'AbortError')));
+        },
+      });
+      return new Response(body, { status: 200 });
+    }
+    return fake.fetch(url, init);
+  };
+  // A real stalled socket keeps the process alive; the stub has none, and the
+  // call's own timer is unref'd once Google has answered.
+  const socket = setInterval(() => {}, 1000);
+  try {
+    const found = await d.find({ notation: 'req', rid: 'y' }, { fields: 'id' });
+    assert.deepEqual(found.map((f) => f.id), [id]);
+    assert.ok(stalled);
+  } finally {
+    clearInterval(socket);
+  }
+});
+
+test('a 408 is a passing error, waited out like a 5xx', async () => {
+  const fake = new FakeGoogle();
+  fake.fail('GET', /^\/drive\/v3\/files\?/, 408, 1);
+  const waits = [];
+  const found = await drive(fake, { sleep: async (ms) => waits.push(ms) }).find({ notation: 'root' });
+  assert.deepEqual(found, []);
+  assert.equal(waits.length, 1);
+});
+
+test('an upload that keeps dropping waits longer each time, but never more than half a minute', async () => {
+  const fake = new FakeGoogle();
+  const bytes = crypto.randomBytes(256 * 1024 * 2);
+  const file = tmpFile(bytes);
+  let drops = 9;
+  const dropping = async (url, init = {}) => {
+    if ((init.method || '') === 'PUT' && drops > 0) {
+      drops -= 1;
+      throw new TypeError('fetch failed', { cause: new Error('ECONNRESET') });
+    }
+    return fake.fetch(url, init);
+  };
+  const waits = [];
+  const id = await drive(fake, { fetch: dropping, chunk: 256 * 1024, sleep: async (ms) => waits.push(ms) })
+    .upload(file, 'b', { notation: 'blob', rid: 'cap' }, 'audio/wav');
+  assert.ok(fake.files.get(id).content.equals(bytes));
+  assert.deepEqual(waits, [1000, 2000, 4000, 8000, 16000, 30000, 30000, 30000, 30000]);
+});
+
+test('an upload session whose opening answer was lost is opened again', async () => {
+  const fake = new FakeGoogle();
+  const bytes = crypto.randomBytes(1000);
+  const file = tmpFile(bytes);
+  let dropped = false;
+  const dropStart = async (url, init = {}) => {
+    if (!dropped && (init.method || '') === 'POST' && /uploadType=resumable/.test(url)) {
+      dropped = true;
+      throw new TypeError('fetch failed', { cause: new Error('ECONNRESET') });
+    }
+    return fake.fetch(url, init);
+  };
+  const id = await drive(fake, { fetch: dropStart, sleep: async () => {} })
+    .upload(file, 'b', { notation: 'blob', rid: 'start' }, 'audio/wav');
+  assert.ok(dropped);
+  assert.ok(fake.files.get(id).content.equals(bytes));
+});
+
+test('a piece that hangs is given up on even when the caller passed no signal of its own', { timeout: 10000 }, async () => {
+  // The hang test above rejects at once when fetch is given no signal, which
+  // looks like a dropped connection: this one hangs whatever it is given, so
+  // only the piece's own time limit can end it.
+  const fake = new FakeGoogle();
+  const bytes = crypto.randomBytes(256 * 1024 * 2);
+  const file = tmpFile(bytes);
+  let hung = false;
+  const hangOnce = async (url, init = {}) => {
+    if (!hung && (init.method || '') === 'PUT') {
+      hung = true;
+      return new Promise((_, reject) => {
+        if (init.signal) init.signal.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
+      });
+    }
+    return fake.fetch(url, init);
+  };
+  const id = await drive(fake, { fetch: hangOnce, chunk: 256 * 1024, pieceTimeoutMs: 50, sleep: async () => {} })
+    .upload(file, 'b', { notation: 'blob', rid: 'h2' }, 'audio/wav');
+  assert.ok(fake.files.get(id).content.equals(bytes));
+});

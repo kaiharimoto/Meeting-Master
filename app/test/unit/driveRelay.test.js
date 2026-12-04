@@ -487,3 +487,64 @@ test('a request file whose POST went unanswered is looked for, not lost and not 
     assert.equal(fake.byKind('blob').length, 1, 'the recording stays');
   }
 });
+
+// ---- Guarantees a review found no test for ------------------------------------
+
+test('a lost sign-in while waiting ends the wait at once, saying so, instead of at the deadline', async () => {
+  const { fake, relay, now } = setup();
+  const start = now();
+  let looks = 0;
+  relay.sleep = async (ms) => {
+    looks += 1;
+    // Signed out from the Google account page half way through the wait.
+    if (looks === 2) {
+      fake.refreshTokens.clear();
+      relay.drive.access = '';
+    }
+  };
+  relay.now = () => start + looks * 5000;
+  await assert.rejects(
+    relay.send({ method: 'GET', path: '/jobs/j', auth: 'Bearer t' }, { timeoutMs: 10 * 60 * 1000 }),
+    (err) => err.name === 'DriveAuthError' && /Connect Google Drive again/.test(err.message)
+  );
+  assert.ok(looks < 10, `ended after ${looks} looks, not at the ten-minute deadline`);
+});
+
+test("an answer read at the deadline is still the relay's error when the relay failed", async () => {
+  // The same late look as above, but the answer is the relay's own 503: it
+  // must not reach the caller as the route's status.
+  const { fake, relay } = setup();
+  let t = 1_000_000;
+  relay.now = () => t;
+  relay.sleep = async (ms) => { t += ms; };
+  const look = relay.collect.bind(relay);
+  let lastLook = false;
+  relay.collect = async (rid) => {
+    const got = await look(rid);
+    if (!got && t >= 1_000_000 + 90_000 && !lastLook) {
+      lastLook = true;
+      fake.serve(() => ({ status: 503, relay: true, body: { detail: 'The home server restarted while handling this. Try again.' } }));
+    }
+    return got;
+  };
+  await assert.rejects(
+    relay.send({ method: 'POST', path: '/live/map', auth: 'Bearer x' }, { timeoutMs: 90_000 }),
+    (err) => err.name === 'RelayError' && /restarted while handling this/.test(err.message)
+  );
+  assert.ok(lastLook);
+});
+
+test('discarding an answer deletes every copy of it, not just the first', async () => {
+  // Two copies happen: an answer whose upload Google took but whose reply was
+  // lost is written again. One left behind would be read as the answer to
+  // nothing, and sit in the owner's Drive.
+  const { fake, relay } = setup();
+  const rid = await relay.submit({ method: 'POST', path: '/jobs', auth: 'Bearer t', deadline: 1 });
+  fake.serve(() => ({ status: 202, body: { id: 'job-1' } }));
+  const [first] = fake.byKind('res');
+  fake.add(`res-${rid}.json`, first.content, { notation: 'res', rid });
+  assert.equal(fake.byKind('res').length, 2);
+  const got = await relay.peek(rid);
+  await got.discard();
+  assert.deepEqual(fake.byKind('res'), []);
+});
