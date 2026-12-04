@@ -81,6 +81,14 @@ async function relayFailure(res) {
 // home PC "asleep or off", while it was Google that had been failing.
 const SUBMIT_PATIENCE_MS = 10 * 60 * 1000;
 const SUBMIT_LOOK_MS = 5000;
+// The look, once the deadline has passed, for a request file whose POST got
+// no answer: it may have landed, and its recording is not taken back if so.
+const LAST_LOOK_MS = 15000;
+// How long the home PC needs to find a request: it looks every 30 s when
+// idle (poller.py), and writing its answer takes a moment more. A request
+// that went in with less than this left had too little time to be collected;
+// one that went in with more and was not is a home PC not looking.
+const PICKUP_MS = 60000;
 
 class Relay {
   /**
@@ -148,7 +156,10 @@ class Relay {
     );
     for (;;) {
       try {
-        await this.drive.create(`req-${rid}.json`, JSON.stringify(doc), { [KIND]: 'req', rid });
+        // Never past the request's own deadline, the call in flight included.
+        await this.drive.create(`req-${rid}.json`, JSON.stringify(doc), { [KIND]: 'req', rid }, 'application/json', {
+          within: giveUpAt - this.now(),
+        });
         return rid;
       } catch (err) {
         // A POST that got no answer may still have landed, so it is not
@@ -165,11 +176,20 @@ class Relay {
           await this.sleep(Math.max(0, Math.min(SUBMIT_LOOK_MS, giveUpAt - this.now())));
           if (unanswered) {
             const found = await this.drive
-              .find({ [KIND]: 'req', rid }, { fields: 'id', limit: 2 })
+              .find({ [KIND]: 'req', rid }, { fields: 'id', limit: 2, within: giveUpAt - this.now() })
               .catch(() => null);
             if (found && found.length) return rid;
           }
           continue;
+        }
+        // Out of time on a POST with no answer: it may still have landed.
+        // One short look before the recording is taken back, or a request
+        // that IS in Drive would be left pointing at files deleted under it.
+        if (unanswered && !(signal && signal.aborted)) {
+          const found = await this.drive
+            .find({ [KIND]: 'req', rid }, { fields: 'id', limit: 2, within: LAST_LOOK_MS })
+            .catch(() => null);
+          if (found && found.length) return rid;
         }
         // Without its request the recording is an orphan nobody will
         // collect: take it back out of Drive (best effort) before saying so.
@@ -240,7 +260,9 @@ class Relay {
     const deadline = this.now() + timeoutMs;
     // What Google did while the request file went in: a request that went in
     // only after minutes of 503s and was then not collected in the time left
-    // is Google's doing, not a home PC asleep.
+    // is Google's doing, not a home PC asleep. A blip that cost seconds is
+    // not: found by review, one dropped upload piece blamed Google for a home
+    // PC that was simply asleep.
     let sendTrouble = null;
     const rid = await this.submit(
       { ...req, deadline },
@@ -252,6 +274,7 @@ class Relay {
         },
       }
     );
+    const starved = Boolean(sendTrouble) && deadline - this.now() < PICKUP_MS;
     let lastLookError = null;
     for (;;) {
       if (signal && signal.aborted) {
@@ -291,11 +314,11 @@ class Relay {
           if (late.headers.get('x-notation-relay') && late.status >= 500) throw await relayFailure(late);
           return late;
         }
-        const googleFailed = (lastLookError && !withdrawn) || (withdrawn && sendTrouble);
+        const googleFailed = (lastLookError && !withdrawn) || (withdrawn && starved);
         const err = new Error(
           lastLookError && !withdrawn
             ? `Google Drive kept failing while this laptop waited for the home server's answer (${lastLookError.message})`
-            : withdrawn && sendTrouble
+            : withdrawn && starved
               ? `Google Drive kept failing while this laptop sent the request (${sendTrouble}), ` +
                 'and the home PC did not pick it up in the time left.'
               : withdrawn
@@ -325,4 +348,4 @@ class Relay {
   }
 }
 
-module.exports = { Relay, PROTOCOL, ANSWER_POLL_MS, toResponse, newRid };
+module.exports = { Relay, PROTOCOL, ANSWER_POLL_MS, PICKUP_MS, toResponse, newRid };

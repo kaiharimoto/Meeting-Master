@@ -10,6 +10,7 @@ let popoverEl = null;
 const LABELS = {
   ok: 'Server online',
   drive: 'Online via Google Drive',
+  driveQuiet: 'Home PC not answering',
   unreachable: 'Server unreachable',
   unconfigured: 'Not connected',
   unknown: 'Server status',
@@ -18,6 +19,11 @@ const LABELS = {
 function pillState(s) {
   if (!s) return { key: 'unknown', label: LABELS.unknown };
   if (s.reachability === 'ok') {
+    // Drive answers, but the home PC has stopped collecting requests from it
+    // (generate.js sets homeQuiet): the strip says "not answering — it may be
+    // asleep", and a green pill beside it said the opposite for up to five
+    // minutes. Found by review.
+    if (s.via === 'drive' && ctx && ctx.homeQuiet) return { key: 'warn', label: LABELS.driveQuiet };
     return { key: 'ok', label: s.via === 'drive' ? LABELS.drive : LABELS.ok };
   }
   if (s.reachability === 'unreachable') return { key: 'down', label: LABELS.unreachable };
@@ -177,6 +183,8 @@ export function initServerStatus(context) {
   pill.setAttribute('aria-haspopup', 'dialog');
   pill.setAttribute('aria-expanded', 'false');
   pill.addEventListener('click', openPopover);
+  // homeQuiet changes come with an mm:stage event (generate.js).
+  document.addEventListener('mm:stage', render);
 
   const api = ctx.api;
   if (!api) return;

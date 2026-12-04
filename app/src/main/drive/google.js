@@ -294,6 +294,19 @@ class Drive {
             'Ask them to allow it, then Connect Google Drive again in Settings.'
         );
       }
+      if (body.error === 'deleted_client') {
+        // Google's OAuth error list documents this code: the OAuth client
+        // itself is gone (deleted in Google Cloud, or by Google after long
+        // disuse). Its wording on a refresh has not been observed, so it is
+        // matched by its code alone. Signing in again cannot help: the client
+        // file has to be made again.
+        this.authError = body.error;
+        throw new DriveAuthError(
+          "Google says the sign-in client this laptop uses no longer exists. Make a new OAuth client in Google Cloud " +
+            '(docs/SETUP_DRIVE.md, step 1.5), load its file in Settings, then Connect Google Drive again.',
+          res.status
+        );
+      }
       if (['invalid_grant', 'unauthorized_client', 'invalid_client'].includes(body.error)) {
         this.authError = body.error;
         // invalid_grant is OAuth's word for a refresh token that was revoked
@@ -323,19 +336,26 @@ class Drive {
    * would make a second file; it is tried again only when Google ANSWERED
    * with a passing error, unless the caller says repeating it is harmless
    * (`repeatable`: an upload session's start, which only opens a session).
+   *
+   * `within` (ms): the time the caller has left. No call or wait runs past
+   * it — a live ask's request file gave up at 300 s against its 185.
    */
-  async call(method, url, { headers = {}, body, retryAuth = true, repeatable = method !== 'POST' } = {}) {
+  async call(method, url, { headers = {}, body, retryAuth = true, repeatable = method !== 'POST', within, until } = {}) {
+    if (until === undefined) until = Number.isFinite(within) ? this.now() + within : Infinity;
     let failures = 0;
     const again = async () => {
       failures += 1;
       if (failures >= CALL_TRIES) return false;
-      await this.sleep(Math.min(BACKOFF_MAX_MS, 1000 * 2 ** (failures - 1)));
+      const pause = Math.min(BACKOFF_MAX_MS, 1000 * 2 ** (failures - 1));
+      if (this.now() + pause >= until) return false;
+      await this.sleep(pause);
       return true;
     };
     for (;;) {
       const auth = { ...headers, Authorization: `Bearer ${await this.bearer()}` };
       const stall = new AbortController();
-      const timer = setTimeout(() => stall.abort(), this.callTimeoutMs);
+      const limit = Math.max(1, Math.min(this.callTimeoutMs, until - this.now()));
+      const timer = setTimeout(() => stall.abort(), limit);
       let res;
       try {
         res = await this.fetch(url, { method, headers: auth, body, signal: stall.signal });
@@ -345,16 +365,18 @@ class Drive {
         if (timer && typeof timer.unref === 'function') timer.unref();
       } catch (err) {
         clearTimeout(timer);
-        const why = stall.signal.aborted
-          ? `no answer in ${Math.round(this.callTimeoutMs / 60000)} minutes`
-          : err.message;
+        const why = !stall.signal.aborted
+          ? err.message
+          : limit < this.callTimeoutMs
+            ? 'no answer in the time the request had left'
+            : `no answer in ${Math.round(this.callTimeoutMs / 60000)} minutes`;
         if (repeatable && (await again())) continue;
         throw new DriveError(`Google Drive did not answer (${why}).`);
       }
       if (res.status === 401 && retryAuth) {
         clearTimeout(timer);
         this.access = '';
-        return this.call(method, url, { headers, body, retryAuth: false, repeatable });
+        return this.call(method, url, { headers, body, retryAuth: false, repeatable, until });
       }
       if (res.status >= 400) {
         clearTimeout(timer);
@@ -380,7 +402,8 @@ class Drive {
     }
   }
 
-  async find(props, { fields = 'id,name,appProperties,createdTime', limit = 100 } = {}) {
+  async find(props, { fields = 'id,name,appProperties,createdTime', limit = 100, within } = {}) {
+    const until = Number.isFinite(within) ? this.now() + within : Infinity;
     // Google may answer with fewer files than asked for ("The service may
     // return fewer than this value"); the list ends only where nextPageToken
     // is absent. One page read as the whole list made a request still in
@@ -396,7 +419,7 @@ class Drive {
         spaces: 'drive',
       });
       if (token) params.set('pageToken', token);
-      const body = await this.listPage(params);
+      const body = await this.listPage(params, until);
       found.push(...body.files);
       token = body.nextPageToken || '';
       if (!token || found.length >= limit) return found.slice(0, limit);
@@ -409,9 +432,9 @@ class Drive {
    *  said a recording was taken back that was not, and a waiting upload
    *  failed as "answer went missing". It is a passing error, tried again
    *  like one. */
-  async listPage(params) {
+  async listPage(params, until = Infinity) {
     for (let failures = 1; ; failures += 1) {
-      const res = await this.call('GET', `${API}/files?${params}`);
+      const res = await this.call('GET', `${API}/files?${params}`, { until });
       let body;
       try {
         body = await res.json();
@@ -462,8 +485,8 @@ class Drive {
     }
   }
 
-  /** A small file from memory (a request, an answer). */
-  async create(name, data, props, mime = 'application/json') {
+  /** A small file from memory (a request, an answer), `within` a time if given. */
+  async create(name, data, props, mime = 'application/json', { within } = {}) {
     const bytes = Buffer.isBuffer(data) ? data : Buffer.from(String(data), 'utf8');
     if (bytes.length > MULTIPART_MAX) {
       throw new DriveError('A relay message this large must be sent as a file.');
@@ -481,6 +504,7 @@ class Drive {
       const res = await this.call('POST', `${UPLOAD_API}/files?uploadType=multipart&fields=id`, {
         headers: { 'Content-Type': `multipart/related; boundary=${boundary}` },
         body,
+        within,
       });
       return (await jsonOrEmpty(res)).id;
     });

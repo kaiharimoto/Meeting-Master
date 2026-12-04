@@ -616,6 +616,82 @@ test('a request that went in late, after Google kept failing, is not blamed on t
   assert.equal(fake.byKind('req').length, 0, 'withdrawn, unclaimed');
 });
 
+test('one blip while sending, with minutes still left, is not blamed on Google when the home PC never collects', async () => {
+  // Found by review (round 10): any retry while sending, even one dropped
+  // piece that cost a second, turned "asleep or off" into "Google kept
+  // failing", sending the owner to check Google instead of the home PC.
+  for (const blip of ['piece', 'request']) {
+    const { fake, relay } = quick();
+    const req = blip === 'piece'
+      ? { method: 'POST', path: '/jobs', files: { audio: { path: wavFile() } } }
+      : { method: 'POST', path: '/live/map', json: {} };
+    if (blip === 'piece') fake.fail('PUT', /upload_id=/, 0, 1);
+    else fake.fail('POST', /uploadType=multipart/, 0, 1);
+    let retried = false;
+    await assert.rejects(
+      relay.send(req, { timeoutMs: 185000, onProgress: (s, t, info) => { if (info && info.retrying) retried = true; } }),
+      (err) => {
+        assert.equal(err.name, 'TimeoutError');
+        assert.equal(err.relay, 'uncollected', blip);
+        assert.match(err.message, /asleep or off/);
+        assert.doesNotMatch(err.message, /Google Drive kept failing/);
+        return true;
+      }
+    );
+    assert.ok(retried, `the ${blip} was retried`);
+    assert.equal(fake.byKind('req').length, 0, 'withdrawn');
+    assert.equal(fake.byKind('blob').length, 0, 'with its recording');
+  }
+});
+
+test('a request file whose POST hangs gives up by the request deadline, not the call limit', async () => {
+  // Found by review (round 10): the call in flight ran to its own limit, so
+  // a live ask's request file gave up at 300 s against its 185.
+  const { fake, relay } = quick({ callTimeoutMs: 20000 });
+  fake.fail('POST', /uploadType=multipart/, 'hang', 100);
+  const started = Date.now();
+  await assert.rejects(
+    relay.submit({ method: 'POST', path: '/live/map', json: {}, deadline: relay.now() + 300 }),
+    /Google Drive did not answer \(no answer in the time the request had left\)/
+  );
+  assert.ok(Date.now() - started < 5000, `${Date.now() - started} ms, not the 20 s call limit`);
+  assert.equal(fake.byKind('req').length, 0);
+});
+
+test('a request file that landed as the time ran out is found by one last look, and its recording kept', async () => {
+  // Found by review (round 10): out of time on a POST with no answer, the
+  // recording was taken back at once, so a request that HAD landed pointed
+  // the home PC at files deleted under it.
+  for (const landed of [true, false]) {
+    const { fake, relay } = quick();
+    let clock = 1_000_000;
+    relay.now = () => clock;
+    relay.sleep = async (ms) => { clock += ms; };
+    const real = fake.fetch;
+    relay.drive.fetch = async (url, init = {}) => {
+      const isReq = (init.method || '') === 'POST' && /uploadType=multipart/.test(url) &&
+        /"notation":"req"/.test(String(init.body || ''));
+      if (isReq) {
+        if (landed) await real(url, init); // it got there; the answer did not come back
+        clock += 60_000; // and the time ran out while it went
+        throw new TypeError('fetch failed', { cause: new Error('ECONNRESET') });
+      }
+      return real(url, init);
+    };
+    const req = { method: 'POST', path: '/jobs', files: { audio: { path: wavFile() } }, deadline: clock + 30_000 };
+    if (landed) {
+      const rid = await relay.submit(req);
+      assert.equal(fake.byKind('req').length, 1);
+      assert.equal(fake.byKind('req')[0].appProperties.rid, rid);
+      assert.equal(fake.byKind('blob').length, 1, 'the recording stays for the request that points at it');
+    } else {
+      await assert.rejects(relay.submit(req), /fetch failed/);
+      assert.equal(fake.byKind('req').length, 0);
+      assert.equal(fake.byKind('blob').length, 0, 'an orphan recording is taken back');
+    }
+  }
+});
+
 test('cancelling while the request file waits out an outage takes the recording back', async () => {
   const { fake, drive } = quick();
   const ac = new AbortController();
@@ -636,4 +712,18 @@ test('a heartbeat that is there but cannot be read is an error, not "never check
   fake.fail('GET', /alt=media/, 503, google.CALL_TRIES);
   await assert.rejects(relay.heartbeat(), /Google Drive kept failing \(503/);
   assert.deepEqual(await relay.heartbeat(), { v: 1, at: 1 });
+});
+
+test('the wait before looking for an unanswered request file never runs past the deadline', async () => {
+  // Found by review (round 10): the five-second wait was not clipped, so a
+  // request with two seconds left waited five before giving up.
+  const { fake, relay } = quick();
+  let clock = 1_000_000;
+  relay.now = () => clock;
+  const slept = [];
+  relay.sleep = async (ms) => { slept.push(ms); clock += ms; };
+  fake.fail('POST', /uploadType=multipart/, 0, 100);
+  await assert.rejects(relay.submit({ method: 'POST', path: '/live/map', json: {}, deadline: clock + 2000 }), /fetch failed/);
+  assert.deepEqual(slept, [2000], 'one wait, of the two seconds left');
+  assert.equal(clock, 1_002_000);
 });

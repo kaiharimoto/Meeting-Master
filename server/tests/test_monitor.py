@@ -322,6 +322,41 @@ def test_summarize_retry_endpoint(client):
     assert local.post(f"/setup/jobs/{job_id}/summarize").status_code == 200
 
 
+def test_a_rerun_waiting_behind_another_meeting_already_reads_summarizing(client, monkeypatch):
+    """Found by review (round 10): the route only queued the re-run, so while
+    another meeting held the worker the job still read `ready` with its old
+    notes; the laptop announced those and stopped following, and the new
+    notes were never announced."""
+    import asyncio
+    import threading
+    import time
+
+    from app import worker
+
+    a = _upload(client)
+    _wait_ready(client, a)
+    gate = threading.Event()
+    real = worker.process
+
+    async def busy(store, job):  # another meeting transcribing for a while
+        await asyncio.to_thread(gate.wait, 20)
+        await real(store, job)
+
+    monkeypatch.setattr(worker, "process", busy)
+    b = _upload(client)
+    time.sleep(0.3)
+    try:
+        resp = client.post(f"/jobs/{a}/summarize", headers=AUTH)
+        assert resp.status_code == 200 and resp.json()["queued"] is True
+        seen = client.get(f"/jobs/{a}", headers=AUTH).json()
+        assert seen["state"] == "summarizing"
+        assert not seen.get("summaryError") and not seen.get("questionsError")
+    finally:
+        gate.set()
+    _wait_ready(client, b)
+    assert _wait_ready(client, a)["state"] == "ready"
+
+
 def test_asking_again_for_a_run_that_waits_or_runs_is_not_a_second_run():
     """Found by review: two presses of Retry summary through Google Drive
     queued two AI runs, holding the GPU twice. Once it has finished, asking

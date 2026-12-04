@@ -1106,6 +1106,12 @@ def test_a_dropped_connection_at_the_token_refresh_is_waited_out(relay, google, 
 
     setattr(relay.drive, during, due_then_drop)
     relay.run()
+    if during == "download":
+        # Inside a download the refresh is one more blip, waited out there:
+        # the download goes on and the request is answered this cycle (it
+        # used to leave the cycle and start again from byte 0).
+        assert answer(google, rid)[0] == 202
+        return
     assert not [f for f in google.by_kind("res") if f["appProperties"].get("rid") == rid], (
         "a passing failure before the route ran leaves the request for the next cycle")
     assert google.by_kind("blob"), "the recording is still in Drive"
@@ -1313,3 +1319,106 @@ def test_a_request_that_cannot_be_read_at_all_gets_an_answer_kept_like_an_upload
     res = next(f for f in google.by_kind("res") if f["appProperties"].get("rid") == rid)
     assert res["appProperties"].get("keep") == "job"
     assert not google.by_kind("req")
+
+
+# ---- Round 10 facts review ---------------------------------------------------------
+
+def _download_spy(relay):
+    got = {}
+    real = relay.drive.download
+
+    async def spy(fid, dest):
+        try:
+            n = await real(fid, dest)
+        except Exception as exc:
+            got["error"] = exc
+            raise
+        got["bytes"] = dest.read_bytes()
+        return n
+
+    relay.drive.download = spy
+    return got
+
+
+def test_a_416_without_its_content_range_is_checked_against_the_files_size(relay, google, no_waiting, small_reads):
+    """RFC 9110 only SHOULDs the Content-Range of a 416, and Google's download
+    page says nothing of either. Taken for "finished" unchecked, a recording
+    cut short would be transcribed as the whole meeting."""
+    audio = b"RIFF" + bytes(range(256)) * 64 + b"\0" * 1020  # 17 KiB exactly
+    rid = ask(google, "POST", "/jobs", form={"meeting": json.dumps(MEETING)},
+              files={"file": ("m.wav", audio, "audio/wav")})
+    google.bare_416 = True
+    google.break_download = (_blob_id(google, rid), len(audio))
+    got = _download_spy(relay)
+    relay.run()
+    assert answer(google, rid)[0] == 202
+    assert got["bytes"] == audio, "every byte had come: finished"
+
+    rid = ask(google, "POST", "/jobs", form={"meeting": json.dumps(MEETING)},
+              files={"file": ("m.wav", audio, "audio/wav")})
+    google.refuse_ranges = True  # and now a 416 to a Range INSIDE the file
+    google.break_download = (_blob_id(google, rid), 5000)
+    got = _download_spy(relay)
+    relay.run()
+    assert "bytes" not in got, "a recording cut short is not taken for the whole"
+    assert getattr(got.get("error"), "status", None) == 416
+
+
+def test_a_token_refresh_that_blips_mid_download_goes_on_from_the_byte_reached(relay, google, no_waiting, small_reads):
+    """The hourly token falling due beside a break, with one blip on the token
+    call: the download went back to byte 0 (found by review)."""
+    audio = b"RIFF" + bytes(range(256)) * 64
+    rid = ask(google, "POST", "/jobs", form={"meeting": json.dumps(MEETING)},
+              files={"file": ("m.wav", audio, "audio/wav")})
+    google.break_download = (_blob_id(google, rid), 5000)
+    google.range_asks.clear()
+    real_bearer = relay.drive._bearer
+    calls = {"n": 0, "downloading": False}
+    real_stream = relay.drive.http.stream
+
+    def stream(*a, **kw):
+        calls["downloading"] = True
+        return real_stream(*a, **kw)
+
+    async def bearer():
+        if calls["downloading"] and calls["n"] == 0:
+            calls["n"] += 1  # the token fell due after the break, and its refresh blipped
+            raise gdrive.DriveError("Could not reach Google to refresh the sign-in (ConnectError).")
+        return await real_bearer()
+
+    relay.drive.http.stream = stream
+    relay.drive._bearer = bearer
+    got = _download_spy(relay)
+    relay.run()
+    assert calls["n"] == 1, "the blip happened"
+    assert answer(google, rid)[0] == 202
+    assert got["bytes"] == audio
+    assert "bytes=4096-" in google.range_asks, google.range_asks
+
+
+def test_an_answer_whose_writing_blips_twice_still_goes_in_the_same_cycle(relay, google, no_waiting):
+    """A few tries within the cycle: one try left the laptop waiting a whole
+    cycle more for every blip (round-9 gap P5)."""
+    relay.run()  # the heartbeat exists already: the failures below are the answer's
+    rid = ask(google, "GET", "/health")
+    google.fail("POST", r"uploadType=multipart", 503, times=2)
+    relay.run()
+    assert answer(google, rid)[0] == 200
+    assert google.by_kind("req") == []
+
+
+def test_a_deleted_sign_in_client_is_a_lost_sign_in(google):
+    """Found by review: it read as a plain 401, not as signed out."""
+    import asyncio
+
+    async def go():
+        http = httpx.AsyncClient(transport=google.transport())
+        drive = Drive(Client("id.apps.googleusercontent.com", "s"), Token("deleted-client"), http)
+        try:
+            await drive.find({"notation": "req"})
+        finally:
+            await http.aclose()
+
+    with pytest.raises(DriveAuthError) as err:
+        asyncio.run(go())
+    assert "no longer exists" in str(err.value)

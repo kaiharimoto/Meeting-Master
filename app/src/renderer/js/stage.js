@@ -118,7 +118,7 @@ function wrapBody(panel, summary) {
 /** A summary with something in it. A failed AI step can leave an empty one
  *  (every section blank), and the strip then said "Summary ready — generate
  *  the PDF" beside the card saying the AI had failed. Found by review. */
-function summarized(sum) {
+export function summarized(sum) {
   if (!sum || typeof sum !== 'object') return Boolean(sum);
   return Object.values(sum).some((v) =>
     Array.isArray(v) ? v.length > 0 : v && typeof v === 'object' ? summarized(v) : Boolean(v));

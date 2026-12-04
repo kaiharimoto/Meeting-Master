@@ -422,6 +422,17 @@ test("a Workspace admin's block is a lost sign-in that names the admin, not a pa
   assert.equal(fake.calls.filter((c) => c.endsWith('/token')).length, 1, 'asked once: no retry helps');
 });
 
+test('a deleted sign-in client is a lost sign-in that says to make a new client, not a passing error', async () => {
+  // Found by review: it read as "Could not refresh the Google sign-in (401)",
+  // so Settings never said signed out.
+  const fake = new FakeGoogle();
+  const d = new google.Drive({ fetch: fake.fetch, client: CLIENT, refreshToken: 'deleted-client',
+    sleep: async () => assert.fail('no wait helps') });
+  await assert.rejects(d.find({ notation: 'req' }), (err) =>
+    err.name === 'DriveAuthError' && /no longer exists/.test(err.message) && /step 1\.5/.test(err.message));
+  assert.equal(d.authError, 'deleted_client');
+});
+
 test('a revoked sign-in says to connect again, and why it might recur weekly', async () => {
   const fake = new FakeGoogle();
   const d = new google.Drive({ fetch: fake.fetch, client: CLIENT, refreshToken: 'revoked' });
@@ -590,4 +601,68 @@ test('a listing gives only the fields it asked for, as Google does', async () =>
   assert.deepEqual(Object.keys(bare), ['id']);
   const [full] = await d.find({ notation: 'req', rid: '1' });
   assert.deepEqual(full.appProperties, { notation: 'req', rid: '1' });
+});
+
+// ---- Round 10 facts review: guarantees with no test ----------------------------
+
+test('a token refresh that never answers is given up on after a minute, not the five a call gets', async (t) => {
+  // Documented (ARCHITECTURE.md, the Drive relay's time limits): a token is a
+  // few hundred bytes, so its refresh is held to a minute.
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const fake = new FakeGoogle();
+  let hanging = 0;
+  const fetch = (url, init = {}) => {
+    if (/\/token$/.test(new URL(url).pathname) && hanging === 0) {
+      hanging += 1;
+      return new Promise((_, reject) => {
+        init.signal.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
+      });
+    }
+    return fake.fetch(url, init);
+  };
+  let done = false;
+  const waits = [];
+  const found = drive(fake, { fetch, sleep: async (ms) => { waits.push(ms); } })
+    .find({ notation: 'root' })
+    .then((v) => { done = true; return v; });
+  const turns = async () => { for (let i = 0; i < 20; i += 1) await new Promise((r) => setImmediate(r)); };
+  await turns();
+  assert.equal(hanging, 1, 'the refresh is out');
+  t.mock.timers.tick(59_000);
+  await turns();
+  assert.equal(done, false, 'still waiting at 59 s');
+  t.mock.timers.tick(1_000);
+  await turns();
+  assert.equal(done, true, 'given up on at a minute, and asked again');
+  assert.deepEqual(await found, []);
+  assert.equal(waits.length, 1);
+});
+
+test('a token answer of 200 whose body breaks off is asked for again, not taken for a sign-in', async () => {
+  const fake = new FakeGoogle();
+  let broken = 0;
+  const fetch = async (url, init = {}) => {
+    if (/\/token$/.test(new URL(url).pathname) && broken === 0) {
+      broken += 1;
+      return new Response('{"access_token": "ya29.half', { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    return fake.fetch(url, init);
+  };
+  const waits = [];
+  const found = await drive(fake, { fetch, sleep: async (ms) => { waits.push(ms); } }).find({ notation: 'root' });
+  assert.deepEqual(found, []);
+  assert.equal(broken, 1);
+  assert.equal(waits.length, 1, 'one wait, then a good token');
+});
+
+test('a 408 on an upload piece is waited out and the piece sent again, as for a 5xx', async () => {
+  // Documented: ARCHITECTURE.md lists 408 among the passing errors of an upload.
+  const fake = new FakeGoogle();
+  const bytes = crypto.randomBytes(256 * 1024 * 2);
+  fake.fail('PUT', /upload_id=/, 408, 1);
+  const waits = [];
+  const id = await drive(fake, { chunk: 256 * 1024, sleep: async (ms) => { waits.push(ms); } })
+    .upload(tmpFile(bytes), 'b', { notation: 'blob', rid: 'q' }, 'audio/wav');
+  assert.ok(fake.files.get(id).content.equals(bytes));
+  assert.equal(waits.length, 1);
 });

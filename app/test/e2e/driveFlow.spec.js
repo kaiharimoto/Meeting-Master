@@ -36,6 +36,11 @@ function apiStub() {
     showingJob: async (id) => { (window.__shown = window.__shown || []).push(id); return true; },
     onJobFollowed: (cb) => { window.__followed = cb; return () => {}; },
     onJobOpen: (cb) => { window.__openJob = cb; return () => {}; },
+    onServerEvent: (cb) => {
+      (window.__serverCbs = window.__serverCbs || []).push(cb);
+      window.__serverEvent = (e) => window.__serverCbs.forEach((f) => f(e));
+      return () => {};
+    },
     pickWavFile: async () => ({ filePath: '/tmp/meeting.wav' }),
     pickSavePath: async () => ({ filePath: null }),
     recListOrphans: async () => ({ orphans: [] }),
@@ -460,7 +465,9 @@ test('a home PC that stops answering mid-job is said plainly, on the strip as we
   await page.evaluate(() => { window.__job = { id: 'drive:abc', state: 'transcribing', progress: 0.4 }; });
   await page.locator('#pick-audio-btn').dispatchEvent('click'); // in a later step of the page
   await page.evaluate(() => window.__finishUpload());
+  await page.evaluate(() => window.__serverEvent({ type: 'status', status: { reachability: 'ok', via: 'drive' } }));
   await expect(page.locator('#next-step-text')).toContainText('working on it');
+  await expect(page.locator('#server-pill-label')).toHaveText('Online via Google Drive');
   await page.evaluate(() => {
     window.__jobError = 'The home PC did not pick up this request from Google Drive in time — it may be asleep or off. ' +
       '(while checking job status, through Google Drive)';
@@ -468,6 +475,154 @@ test('a home PC that stops answering mid-job is said plainly, on the strip as we
   await expect(page.locator('#next-step-text')).toContainText('not answering just now', { timeout: 10000 });
   await expect(page.locator('#status-text')).toContainText('the job carries on when it wakes');
   await expect(page.locator('#status-text')).not.toContainText('while checking job status');
+  // The pill agrees with the strip (found by review: green for five minutes).
+  await expect(page.locator('#server-pill-label')).toHaveText('Home PC not answering');
+  await expect(page.locator('#server-pill')).toHaveAttribute('data-status', 'warn');
   await page.evaluate(() => { window.__jobError = null; });
   await expect(page.locator('#next-step-text')).toContainText('working on it', { timeout: 10000 });
+  await expect(page.locator('#server-pill-label')).toHaveText('Online via Google Drive');
+});
+
+// ---- Round 10 use review ---------------------------------------------------------
+
+const AI_FAILED = {
+  id: 'drive:abc', state: 'ready', transcript: { text: 'We agreed Tom covers the Dec 25 night.', segments: [] },
+  summary: { keyTakeaways: [], keyInsights: [], decisions: [], actionItems: [], keyFigures: [], topics: [] },
+  questions: [], summaryError: 'The AI on the home server did not answer in time',
+};
+const OUTSIDE_AI_REPLY = JSON.stringify({ summary: {
+  keyTakeaways: ['Night cover agreed for the holiday week'], keyInsights: [], decisions: ['Tom covers the Dec 25 night'],
+  actionItems: [{ task: 'Send the rota to all wards', owner: 'Ana', due: 'Friday' }], keyFigures: [], topics: [],
+} });
+const savedSummary = (page) => page.evaluate(() => {
+  const m = JSON.parse(localStorage.getItem('meetingmaster.meeting.v1'));
+  return m.summary && m.summary.decisions ? m.summary.decisions[0] : null;
+});
+
+test('a summary put in after the AI failed survives a Retry that fails, opening it again, and a restart', async ({ page }) => {
+  // Found by review: opening the meeting again asked the home PC what had
+  // happened and took its EMPTY summary, wiping the one the owner had
+  // imported from an outside AI — the way the failure card itself offers.
+  await page.evaluate((job) => {
+    window.__job = job;
+    sessionStorage.setItem('__job', JSON.stringify(job));
+  }, AI_FAILED);
+  await page.locator('#meeting-title-input').fill('Holiday rota');
+  await page.locator('#pick-audio-btn').dispatchEvent('click'); // in a later step of the page
+  await page.evaluate(() => window.__finishUpload());
+  await expect(problem(page, 'pipeline')).toContainText('AI summary failed');
+  await page.locator('#edit-summary-btn').click();
+  await page.locator('#sum-import-text').fill(OUTSIDE_AI_REPLY);
+  await page.locator('#sum-import-btn').click();
+  await page.locator('#sum-save-btn').click();
+  await expect.poll(() => savedSummary(page)).toBe('Tom covers the Dec 25 night');
+  // Retry, and the AI fails again: its empty summary is not a result.
+  await problem(page, 'pipeline').getByRole('button', { name: 'Retry summary' }).click();
+  await expect(problem(page, 'pipeline')).toContainText('AI summary failed');
+  expect(await savedSummary(page)).toBe('Tom covers the Dec 25 night');
+  // Opened again from History.
+  await page.locator('#new-meeting-btn').click();
+  await page.getByRole('button', { name: 'History' }).click();
+  const row = page.locator('.history-row', { hasText: 'Holiday rota' });
+  await expect(row).toContainText('Notes ready'); // a summary is in: these are notes
+  await row.getByRole('button', { name: 'Open' }).click();
+  await expect(page.locator('#meeting-title-input')).toHaveValue('Holiday rota');
+  await page.waitForTimeout(1000); // time for any look at the home PC to land
+  expect(await savedSummary(page)).toBe('Tom covers the Dec 25 night');
+  // And after a restart.
+  await page.reload();
+  await expect(page.locator('#meeting-title-input')).toHaveValue('Holiday rota');
+  await page.waitForTimeout(1000);
+  expect(await savedSummary(page)).toBe('Tom covers the Dec 25 night');
+  await expect(page.locator('#next-step-text')).toContainText('Summary ready');
+});
+
+test('names fixed here when the home PC\'s rewrite failed are not undone by opening the meeting again', async ({ page }) => {
+  // Found by review: the look for why the AI failed also took the home PC's
+  // transcript, with the names the owner had fixed here put back.
+  await page.evaluate((job) => {
+    window.__job = { ...job, transcript: { text: 'Jon said the rota is done.', segments: [] } };
+    sessionStorage.setItem('__job', JSON.stringify(window.__job));
+  }, AI_FAILED);
+  await page.locator('#meeting-title-input').fill('Holiday rota');
+  await page.locator('#pick-audio-btn').dispatchEvent('click'); // in a later step of the page
+  await page.evaluate(() => window.__finishUpload());
+  await expect(problem(page, 'pipeline')).toContainText('AI summary failed');
+  await page.evaluate(() => {
+    const m = JSON.parse(localStorage.getItem('meetingmaster.meeting.v1'));
+    m.transcript = { ...m.transcript, text: 'John said the rota is done.' }; // fixed here; the server's rewrite failed
+    localStorage.setItem('meetingmaster.meeting.v1', JSON.stringify(m));
+  });
+  await page.reload();
+  await expect(problem(page, 'pipeline')).toContainText('did not answer in time');
+  await page.waitForTimeout(1000);
+  const text = await page.evaluate(() => JSON.parse(localStorage.getItem('meetingmaster.meeting.v1')).transcript.text);
+  expect(text).toBe('John said the rota is done.');
+});
+
+for (const [kind, job, title, button] of [
+  ['AI', { state: 'failed', transcript: { text: 'hello', segments: [] }, error: 'The model ran out of memory' }, 'AI processing failed', 'Retry AI'],
+  ['transcription', { state: 'failed', error: 'whisper-cli crashed on every path' }, 'could not transcribe', 'Upload again'],
+]) {
+  test(`a meeting whose ${kind} step failed, opened while the home PC does not answer, shows its card and says nothing untrue`, async ({ page }) => {
+    // Found by review: no card, the status said "Opened a saved meeting.",
+    // then "the job carries on when it wakes" for a job that had failed.
+    await page.evaluate((j) => {
+      window.__job = { id: 'drive:abc', ...j };
+    }, job);
+    await page.locator('#meeting-title-input').fill('Bed management');
+    await page.locator('#pick-audio-btn').dispatchEvent('click'); // in a later step of the page
+    await page.evaluate(() => window.__finishUpload());
+    await expect(problem(page, 'pipeline')).toContainText(title);
+    await page.locator('#new-meeting-btn').click();
+    await page.evaluate(() => {
+      window.__jobError = 'The home PC did not pick up this request from Google Drive in time — it may be asleep or off. ' +
+        '(while checking job status, through Google Drive)';
+    });
+    await page.getByRole('button', { name: 'History' }).click();
+    await page.locator('.history-row', { hasText: 'Bed management' }).getByRole('button', { name: 'Open' }).click();
+    const card = problem(page, 'pipeline');
+    await expect(card).toContainText(title);
+    await expect(card).toContainText(job.error);
+    await expect(card.getByRole('button', { name: button })).toBeVisible();
+    await expect(page.locator('#status-text')).toContainText(job.error);
+    await page.waitForTimeout(4000); // a look or two at a home PC that does not answer
+    await expect(page.locator('#status-text')).toContainText(job.error);
+    await expect(page.locator('#status-text')).not.toContainText('carries on when it wakes');
+    await expect(page.locator('#next-step-text')).not.toContainText('not answering');
+  });
+}
+
+test('History says the AI step failed for a meeting whose notes could not be written, as the notification does', async ({ page }) => {
+  await page.locator('#meeting-title-input').fill('Bed management');
+  await page.locator('#pick-audio-btn').dispatchEvent('click'); // in a later step of the page
+  await page.evaluate(() => window.__finishUpload());
+  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('meetingmaster.meeting.v1')).job.id)).toBe('drive:abc');
+  await page.locator('#new-meeting-btn').click();
+  // As ipc.js sends it: the state, and how it ended (jobOutcome).
+  await page.evaluate(() => window.__followed({
+    jobId: 'drive:abc', state: 'ready', summaryError: 'The AI on the home server did not answer in time',
+    questionsError: '', error: '', handover: false, lost: false,
+  }));
+  await page.getByRole('button', { name: 'History' }).click();
+  const row = page.locator('.history-row', { hasText: 'Bed management' });
+  await expect(row).toContainText('The AI step failed');
+  await expect(row).not.toContainText('Notes ready');
+  // Opened while the home PC does not answer, its card is there all the same.
+  await page.evaluate(() => { window.__jobError = 'The home PC did not pick up this request from Google Drive in time — it may be asleep or off.'; });
+  await row.getByRole('button', { name: 'Open' }).click();
+  await expect(problem(page, 'pipeline')).toContainText('did not answer in time');
+});
+
+test('an untitled meeting whose picked file never went up is kept on New meeting, and History says it was not sent', async ({ page }) => {
+  // Found by review: it vanished with no Undo; titled, its row said nothing
+  // about the recording never leaving.
+  await page.locator('#pick-audio-btn').dispatchEvent('click'); // in a later step of the page
+  await page.waitForFunction(() => typeof window.__failUpload === 'function');
+  await page.evaluate(() => window.__failUpload('Could not put the recording in Google Drive: no connection.'));
+  await expect(problem(page, 'upload')).toContainText('The recording was not sent');
+  await page.locator('#new-meeting-btn').click();
+  await expect(page.getByRole('button', { name: 'Undo' })).toBeVisible();
+  await page.getByRole('button', { name: 'History' }).click();
+  await expect(page.locator('.history-row', { hasText: 'Untitled meeting' })).toContainText('Recording not sent');
 });

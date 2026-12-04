@@ -115,4 +115,18 @@ function named(note, job) {
   return name ? { ...note, body: `${clip(name, 60)}: ${note.body}` } : note;
 }
 
-module.exports = { createJobNotifier, noteFor, named };
+/** How a job ended, for the window's History and for the card a meeting
+ *  shows when opened again: only what a job that ended badly carries, cut
+ *  short (a whole stack trace has no place in a History row). */
+function jobOutcome(job) {
+  const cut = (v) => (v ? String(v).slice(0, 2000) : '');
+  return {
+    summaryError: cut(job && job.summaryError),
+    questionsError: cut(job && job.questionsError),
+    error: job && job.state === 'failed' ? cut(job.error) : '',
+    handover: Boolean(job && job.state === 'failed' && job.handover),
+    lost: Boolean(job && job.state === 'failed' && job.lost),
+  };
+}
+
+module.exports = { createJobNotifier, noteFor, named, jobOutcome };

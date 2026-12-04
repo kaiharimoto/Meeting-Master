@@ -9,6 +9,7 @@ import { showToast } from './toast.js';
 import { showProblem, clearProblem, clearAllProblems } from './problems.js';
 import { openSettings } from './settings.js';
 import { FIRST_TRANSCRIPT_KEY } from './checklist.js';
+import { summarized } from './stage.js';
 import { copyText } from './clipboard.js';
 import { saveTextAs, fileStem } from './saveText.js';
 import { segmentsToTimestampedText } from './timecode.js';
@@ -145,8 +146,16 @@ export function uploadInFlight() {
   return uploading;
 }
 
+// The job whose poll is only the look, on opening a failed meeting again, for
+// why it failed: see maybeResumePolling.
+let reasonOnlyFor = null;
+// The job whose card was shown from what the meeting kept, not from an answer.
+let cardFromSavedFor = null;
+
 export function maybeResumePolling() {
   const job = ctx.state.job || {};
+  reasonOnlyFor = null;
+  cardFromSavedFor = null;
   if (ctx.api && job.id && job.state && job.state !== 'failed' &&
       !READY_STATES.includes(job.state)) {
     setStatus(friendlyState(job.state || 'queued'), { busy: true });
@@ -157,14 +166,43 @@ export function maybeResumePolling() {
     // finished with nothing of it here: fetch what it came to. The poll stops
     // itself at the answer, filling the meeting in, or showing the card for
     // a failure. Found by review: it opened empty, with nothing to load it.
-    setStatus('Fetching the notes from the home server…', { busy: true });
+    // One that ended badly shows its card at once from what History kept of
+    // how it ended (ipc.js jobOutcome) — unless the card depends on a
+    // transcript this meeting has not fetched yet.
+    const saved = job.stale && (job.handover || job.state !== 'failed' || ctx.state.transcript)
+      ? failureOutcome(job, Boolean(ctx.state.transcript))
+      : null;
+    if (saved) {
+      cardFromSavedFor = job.id;
+      showError(saved.line);
+      showProblem(saved.card);
+    } else {
+      setStatus('Fetching the notes from the home server…', { busy: true });
+    }
     startPolling();
+  } else if (ctx.api && job.id && job.state !== 'failed' && job.summaryError && summarized(ctx.state.summary)) {
+    // The AI failed, and the owner has put a summary in since (Import AI
+    // output, or typed it): nothing to fetch, and nothing to say again.
+    // Found by review: the look below took the home PC's empty summary and
+    // wiped theirs.
+    stopPolling();
   } else if (ctx.api && job.id && (job.state === 'failed' || job.summaryError)) {
     // A failure opened again (from History, or after a restart): its card
-    // and its reason are not kept with the meeting, so ask once more. Found
-    // by review: the strip said "what to do is under Generate" and nothing
-    // was there; History's row promised "open it to see why".
-    setStatus('Fetching what happened from the home server…', { busy: true });
+    // comes from what the meeting kept of how it ended, at once, whether or
+    // not the home PC answers; then ask once more, for the reason in full
+    // (a meeting saved before it was kept) or anything since. That look is
+    // for the reason only: it never replaces the meeting's own transcript
+    // or summary. Found by review: the strip said "what to do is under
+    // Generate" and nothing was there.
+    reasonOnlyFor = job.id;
+    const saved = failureOutcome(job, Boolean(ctx.state.transcript));
+    if (saved) {
+      cardFromSavedFor = job.id;
+      showError(saved.line);
+      showProblem(saved.card);
+    } else {
+      setStatus('Fetching what happened from the home server…', { busy: true });
+    }
     startPolling();
   } else {
     stopPolling();
@@ -506,6 +544,22 @@ async function pollOnce() {
       ctx.homeQuiet = quiet;
       document.dispatchEvent(new CustomEvent('mm:stage'));
     }
+    const kept = ctx.state.job || {};
+    const ended = kept.state === 'failed' ||
+      (READY_STATES.includes(kept.state) && Boolean(kept.summaryError || kept.questionsError));
+    if (quiet && ended) {
+      // A meeting that ended badly, opened again: "the job carries on when it
+      // wakes" would be untrue (found by review). Its card and reason are on
+      // screen if it kept them; if not, say what is known.
+      if (cardFromSavedFor !== jobId) {
+        setStatus(
+          'This meeting did not finish. The home PC is not answering through Google Drive just now, ' +
+            'so why is not here yet — Notation keeps checking.',
+          { busy: true }
+        );
+      }
+      return;
+    }
     if (quiet) {
       setStatus(
         'The home PC is not answering through Google Drive just now — it may be asleep or off. ' +
@@ -535,6 +589,16 @@ async function pollOnce() {
   ctx.state.job.progress = typeof job.progress === 'number' ? job.progress : null;
   // Kept for the strip (stage.js): "the AI failed", not "summary ready".
   ctx.state.job.summaryError = job.summaryError ? String(job.summaryError) : '';
+  // Kept so the card can be shown again when the meeting is opened again,
+  // with or without an answer from the home PC (failureOutcome).
+  ctx.state.job.questionsError = job.questionsError ? String(job.questionsError) : '';
+  ctx.state.job.error = job.state === 'failed' && job.error ? String(job.error) : '';
+  // The look on opening a failed meeting again is for the reason only, while
+  // the job still stands where it ended; once it has moved on (a re-run from
+  // elsewhere), what it comes to is news like any other answer.
+  const reasonOnly = reasonOnlyFor === jobId &&
+    (job.state === 'failed' || (READY_STATES.includes(job.state) && Boolean(job.summaryError || job.questionsError)));
+  if (!reasonOnly) reasonOnlyFor = null;
   // Kept for the strip too: a recording that never reached the home PC is
   // not one the home PC "could not finish".
   ctx.state.job.handover = Boolean(job.state === 'failed' && job.handover);
@@ -544,7 +608,9 @@ async function pollOnce() {
     transcribeStartedAt = job.state === 'transcribing' ? Date.now() : null;
   }
   if (job.transcript) {
-    ctx.state.transcript = job.transcript;
+    // Not over the meeting's own copy on the look for a reason: its names
+    // may have been fixed here when the home PC's rewrite failed.
+    if (!(reasonOnly && ctx.state.transcript)) ctx.state.transcript = job.transcript;
     // First-run checklist: the pipeline has produced a transcript once.
     try {
       localStorage.setItem(FIRST_TRANSCRIPT_KEY, '1');
@@ -589,7 +655,11 @@ async function pollOnce() {
       clearProblem('transcript-slow-path');
     }
   }
-  if (job.summary !== null && job.summary !== undefined) {
+  // A failed AI step stores an EMPTY summary (worker.py), which is not a
+  // result: it never replaces a summary the owner put in by hand or from an
+  // outside AI. Found by review: opening the meeting again wiped theirs.
+  const keepOwn = (reasonOnly || job.summaryError) && summarized(ctx.state.summary);
+  if (job.summary !== null && job.summary !== undefined && !keepOwn) {
     ctx.state.summary = job.summary;
   }
   // Capture AI-detected Q&A candidates once (they are approved, not auto-added),
@@ -604,52 +674,13 @@ async function pollOnce() {
   // Let passive views (the Activity pipeline) re-render on each poll result.
   document.dispatchEvent(new CustomEvent('mm:job'));
 
-  if (job.state === 'failed' && job.handover) {
-    // Sent through Google Drive and refused before it became a job: there is
-    // no AI run to retry, only the upload to send again.
+  const failure = failureOutcome(job, Boolean(job.transcript));
+  if (failure) {
     stopPolling();
-    showError(job.error || 'The home PC did not take the recording. Upload it again.');
-    showProblem({
-      id: 'pipeline',
-      title: job.lost
-        ? 'The home PC took the recording, but its answer went missing'
-        : 'The recording did not reach the home PC',
-      detail: job.error || 'The home PC did not take the recording. Upload it again.',
-      actions: [
-        // The attached recording if it is still there, else the file picker.
-        { label: 'Upload again', primary: true, onClick: () => guarded(onPickAudio) },
-      ],
-    });
-  } else if (job.state === 'failed' && !job.transcript) {
-    // Failed before there was a transcript: Retry AI has nothing to work on
-    // (the server answers 404), so the way on is the recording again.
-    stopPolling();
-    showError(job.error || 'The home PC could not transcribe the recording. Upload it again.');
-    showProblem({
-      id: 'pipeline',
-      title: 'The home PC could not transcribe the recording',
-      detail: job.error || 'The home server reported a failure. Upload the recording again.',
-      actions: [
-        { label: 'Upload again', primary: true, onClick: () => guarded(onPickAudio) },
-      ],
-    });
-  } else if (job.state === 'failed') {
-    stopPolling();
-    showError(`AI processing failed on the home server${job.error ? `: ${job.error}` : '.'}`);
+    showError(failure.line);
     // Persistent card with the remedies attached — a failed pipeline stage is
     // not transient, and its fix shouldn't depend on a toast you missed.
-    showProblem({
-      id: 'pipeline',
-      title: 'AI processing failed on the home server',
-      detail: job.error || 'The home server reported a failure.',
-      actions: [
-        { label: 'Retry AI', primary: true, onClick: () => startAi() },
-        {
-          label: 'Copy AI prompt',
-          onClick: () => els.copyPrompt && els.copyPrompt.click(),
-        },
-      ],
-    });
+    showProblem(failure.card);
   } else if (READY_STATES.includes(job.state)) {
     stopPolling();
     // Two-step checkpoint: transcript done, AI deliberately not run yet
@@ -658,7 +689,6 @@ async function pollOnce() {
     // null summary + no questions is unambiguous.
     if (
       job.state === 'ready' && job.summary == null &&
-      !job.summaryError && !job.questionsError &&
       !(Array.isArray(job.questions) && job.questions.length) &&
       job.transcript
     ) {
@@ -676,39 +706,13 @@ async function pollOnce() {
       }
       return;
     }
-    // A ready job can still carry per-AI-stage failures (transcript done,
-    // summary and/or Q&A extraction failed) — say so LOUDLY with remedies,
-    // never silently ship an empty summary (v0.4.x field report).
-    if (job.summaryError || job.questionsError) {
-      const failedBits = [
-        job.summaryError ? 'summary' : null,
-        job.questionsError ? 'Q&A detection' : null,
-      ].filter(Boolean).join(' and ');
-      const reason = job.summaryError || job.questionsError;
-      showError(`Transcript is ready, but the AI ${failedBits} failed: ${reason}`);
-      showProblem({
-        id: 'pipeline',
-        title: `AI ${failedBits} failed — the transcript is safe`,
-        detail:
-          `${reason}. Retry (e.g. after lowering the context window in the ` +
-          'server Settings), or hand the transcript to an external AI.',
-        actions: [
-          { label: 'Retry summary', primary: true, onClick: () => startAi() },
-          {
-            label: 'Copy AI prompt',
-            onClick: () => els.copyPrompt && els.copyPrompt.click(),
-          },
-        ],
-      });
-    } else {
-      clearProblem('pipeline'); // a clean result retires the failure card
-      setStatus(friendlyState(job.state));
-      showToast({
-        kind: 'success',
-        title: 'Summary & Q&A are ready',
-        message: 'Review the detected questions, then generate the PDF.',
-      });
-    }
+    clearProblem('pipeline'); // a clean result retires the failure card
+    setStatus(friendlyState(job.state));
+    showToast({
+      kind: 'success',
+      title: 'Summary & Q&A are ready',
+      message: 'Review the detected questions, then generate the PDF.',
+    });
   } else {
     // Append a live percentage when the server reports one (transcription),
     // plus a projected time remaining — waiting with an ETA feels completely
@@ -727,6 +731,96 @@ async function pollOnce() {
       progress: typeof job.progress === 'number' ? job.progress : null,
     });
   }
+}
+
+/**
+ * What to show for a job that ended badly — `{line, card}` for the status
+ * line and the Generate card — or null. `job` is the home server's record,
+ * or the meeting's own saved copy of how it ended (state, error,
+ * summaryError, questionsError, handover, lost), so a failure opened again
+ * shows its card at once. Found by review: opened while the home PC slept,
+ * the strip said "what to do is under Generate" over an empty Generate.
+ */
+function failureOutcome(job, hasTranscript) {
+  if (job.state === 'failed' && job.handover) {
+    // Sent through Google Drive and refused before it became a job: there is
+    // no AI run to retry, only the upload to send again.
+    const detail = job.error || 'The home PC did not take the recording. Upload it again.';
+    return {
+      line: detail,
+      card: {
+        id: 'pipeline',
+        title: job.lost
+          ? 'The home PC took the recording, but its answer went missing'
+          : 'The recording did not reach the home PC',
+        detail,
+        actions: [
+          // The attached recording if it is still there, else the file picker.
+          { label: 'Upload again', primary: true, onClick: () => guarded(onPickAudio) },
+        ],
+      },
+    };
+  }
+  if (job.state === 'failed' && !hasTranscript) {
+    // Failed before there was a transcript: Retry AI has nothing to work on
+    // (the server answers 404), so the way on is the recording again.
+    return {
+      line: job.error || 'The home PC could not transcribe the recording. Upload it again.',
+      card: {
+        id: 'pipeline',
+        title: 'The home PC could not transcribe the recording',
+        detail: job.error || 'The home server reported a failure. Upload the recording again.',
+        actions: [
+          { label: 'Upload again', primary: true, onClick: () => guarded(onPickAudio) },
+        ],
+      },
+    };
+  }
+  if (job.state === 'failed') {
+    return {
+      line: `AI processing failed on the home server${job.error ? `: ${job.error}` : '.'}`,
+      card: {
+        id: 'pipeline',
+        title: 'AI processing failed on the home server',
+        detail: job.error || 'The home server reported a failure.',
+        actions: [
+          { label: 'Retry AI', primary: true, onClick: () => startAi() },
+          {
+            label: 'Copy AI prompt',
+            onClick: () => els.copyPrompt && els.copyPrompt.click(),
+          },
+        ],
+      },
+    };
+  }
+  // A ready job can still carry per-AI-stage failures (transcript done,
+  // summary and/or Q&A extraction failed) — say so LOUDLY with remedies,
+  // never silently ship an empty summary (v0.4.x field report).
+  if (READY_STATES.includes(job.state) && (job.summaryError || job.questionsError)) {
+    const failedBits = [
+      job.summaryError ? 'summary' : null,
+      job.questionsError ? 'Q&A detection' : null,
+    ].filter(Boolean).join(' and ');
+    const reason = job.summaryError || job.questionsError;
+    return {
+      line: `Transcript is ready, but the AI ${failedBits} failed: ${reason}`,
+      card: {
+        id: 'pipeline',
+        title: `AI ${failedBits} failed — the transcript is safe`,
+        detail:
+          `${reason}. Retry (e.g. after lowering the context window in the ` +
+          'server Settings), or hand the transcript to an external AI.',
+        actions: [
+          { label: 'Retry summary', primary: true, onClick: () => startAi() },
+          {
+            label: 'Copy AI prompt',
+            onClick: () => els.copyPrompt && els.copyPrompt.click(),
+          },
+        ],
+      },
+    };
+  }
+  return null;
 }
 
 function fmtEta(ms) {
@@ -980,6 +1074,8 @@ export async function startAi() {
     if (!ctx.state.job || ctx.state.job.id !== jobId) return;
     ctx.state.job.state = 'summarizing';
     ctx.state.job.summaryError = ''; // the strip: running again, not "the AI step failed"
+    ctx.state.job.questionsError = '';
+    ctx.state.job.error = '';
     ctx.persist();
     clearProblem('pipeline'); // the failure it retries is not the news any more
     setStatus('Running the AI summary + question detection…', { busy: true });

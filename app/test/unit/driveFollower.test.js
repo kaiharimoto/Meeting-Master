@@ -248,7 +248,19 @@ test('a notification names its meeting, kept with the upload for a Drive job', (
 test('the main process tells the window where followed jobs stand, and opens the one clicked', () => {
   const ipc = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'main', 'ipc.js'), 'utf8');
   assert.match(ipc, /webContents\.send\(CHANNELS\.JOB_OPEN, jobId\)/);
-  assert.match(ipc, /const observeJob = \(jobId, job, opts\) => \{[\s\S]*?webContents\.send\(CHANNELS\.JOB_FOLLOWED, \{ jobId, state: job\.state \}\)/);
+  // How it ended rides along with the state: History said "Notes ready" for
+  // a job whose AI step had failed (found by review).
+  assert.match(ipc, /const observeJob = \(jobId, job, opts\) => \{[\s\S]*?webContents\.send\(CHANNELS\.JOB_FOLLOWED, \{ jobId, state: job\.state, \.\.\.jobOutcome\(job\) \}\)/);
+  const { jobOutcome } = require('../../src/main/jobNotifier');
+  assert.deepEqual(jobOutcome({ state: 'ready', summaryError: 'model gone', summary: {} }),
+    { summaryError: 'model gone', questionsError: '', error: '', handover: false, lost: false });
+  assert.deepEqual(jobOutcome({ state: 'failed', error: 'x'.repeat(5000), handover: true }),
+    { summaryError: '', questionsError: '', error: 'x'.repeat(2000), handover: true, lost: false });
+  assert.equal(jobOutcome({ state: 'transcribing', error: 'stale' }).error, '', 'only a failed job carries its error');
+  // The window's own look settles a finished Drive job too, or notes watched
+  // arriving and the app closed within the follower's minute were announced
+  // again on the next launch (found by review).
+  assert.match(ipc, /handle\(CHANNELS\.JOB_STATUS[\s\S]*?isDriveId\(jobId\) && job && FOLLOW_SETTLED\.has\(job\.state\)[\s\S]*?\.settled\(ridOf\(jobId\), job\.state\)/);
   const home = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'main', 'homeClient.js'), 'utf8');
   assert.match(home, /link\.getJobs\(\)\.sent\(rid, title\)/);
 });
@@ -342,6 +354,11 @@ test('a record the disk will not take is still followed and dated, and written w
   assert.equal(jobs.title('ra'), 'Ops');
   fs.unlinkSync(blocker); // the disk takes it again
   jobs.resolved('ra', 'job-1');
+  // Read back through the SAME map, as the running app does: the copy held
+  // in memory is dropped once a save works, or it shadows every later save.
+  assert.equal(jobs.jobId('ra'), 'job-1', 'the running app sees the save');
+  jobs.sent('rb', 'Board');
+  assert.equal(jobs.title('rb'), 'Board', 'and every save after it');
   const reread = createJobMap(path.join(blocker, 'jobs.json'));
   assert.equal(reread.jobId('ra'), 'job-1');
   assert.equal(reread.title('ra'), 'Ops', 'the unsaved record went out with the next save');
@@ -384,7 +401,15 @@ test('a re-run on a settled meeting is followed again, and its notes announced',
   jobs.rerun('ra');
   notify(a, { state: 'summarizing' }, { focused: true });
   assert.deepEqual(jobs.following(), [a]);
-  await follower.tick(); // still ready a minute later, for all the follower can tell
+  // The home PC reads `summarizing` from the moment it queues the re-run
+  // (routes/monitor.py), however long another meeting holds its worker...
+  state = 'summarizing';
+  await follower.tick();
+  assert.equal(shown.length, 0, 'the run under way is not news');
+  assert.deepEqual(jobs.following(), [a], 'and is still followed');
+  // ...so `ready` after a re-run is the re-run's own notes.
+  state = 'ready';
+  await follower.tick();
   assert.equal(shown.length, 1, 'ready after a re-run is news');
   assert.deepEqual(jobs.following(), [], 'and settled again');
   jobs.sent('rx');
@@ -427,13 +452,18 @@ test('the follower waits a moment before its first look, for the window to say w
     observe: () => {},
     ready: () => true,
     everyMs: 60000,
-    firstMs: 30,
+    firstMs: 300,
   });
   follower.start();
   assert.deepEqual(asked, [], 'not at once');
-  await new Promise((r) => setTimeout(r, 80));
+  // Not on the next turn either: the window says what it shows within a
+  // moment of opening, and the first look must come after that.
+  await new Promise((r) => setTimeout(r, 60));
+  assert.deepEqual(asked, [], 'still waiting for the window');
+  await new Promise((r) => setTimeout(r, 400));
   assert.deepEqual(asked, ['drive:ra']);
   follower.stop();
+  assert.equal(require('../../src/main/drive/follower').FIRST_MS, 15000, 'fifteen seconds in the app');
 });
 
 test('an upload through Drive says it is waiting in Drive, and says when it is riding out trouble', () => {
@@ -446,4 +476,31 @@ test('an upload through Drive says it is waiting in Drive, and says when it is r
   assert.match(ipc, /state: jobId\.startsWith\('drive:'\) \? 'drive_waiting' : 'queued',/);
   assert.match(ipc, /if \(info && info\.retrying\) \{[\s\S]{0,400}Google Drive is having trouble ` \+\s*`\(\$\{info\.retrying\}\); trying again — keep Notation open\.`/);
   assert.doesNotMatch(ipc, /Google Drive did not answer ` \+/);
+});
+
+test('a re-run on a meeting sent more than a week ago is followed: the re-run is dated from now', () => {
+  // A meeting reopened from History weeks later and retried: following()
+  // keeps only the last eight days, so an undated re-run was never followed.
+  let now = 1_000_000_000;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'follow-'));
+  const jobs = createJobMap(path.join(dir, 'jobs.json'), () => now);
+  jobs.sent('ra', 'Board');
+  jobs.resolved('ra', 'job-1');
+  jobs.settled('ra', 'ready');
+  now += 30 * 24 * 60 * 60 * 1000;
+  jobs.rerun('ra');
+  assert.deepEqual(jobs.following(), ['drive:ra']);
+});
+
+test('a copy that cannot be written does not fail the save it copies', (t) => {
+  // The file itself is saved by then: a copy that fails is only a copy.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'follow-'));
+  const file = path.join(dir, 'jobs.json');
+  fs.mkdirSync(`${file}.bak`); // a folder where the copy should go: it cannot be renamed over
+  fs.writeFileSync(path.join(`${file}.bak`, 'keep'), 'x');
+  t.mock.method(console, 'warn', () => {});
+  const jobs = createJobMap(file);
+  assert.doesNotThrow(() => jobs.sent('ra', 'Board'));
+  assert.equal(createJobMap(file).title('ra'), 'Board', 'saved');
+  assert.deepEqual(fs.readdirSync(dir).filter((n) => n.endsWith('.tmp')), [], 'nothing left lying beside it');
 });

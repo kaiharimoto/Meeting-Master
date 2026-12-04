@@ -112,6 +112,12 @@ class FakeGoogle {
         if (this.refreshTokens.has(form.get('refresh_token')) && !this.adminBlocked) {
           return json(200, { access_token: ACCESS, expires_in: 3599 });
         }
+        if (form.get('refresh_token') === 'deleted-client') {
+          // Google's documented code for an OAuth client that no longer
+          // exists; the status and wording on a refresh have not been
+          // observed (placeholders), and the client matches the code alone.
+          return json(401, { error: 'deleted_client', error_description: 'The OAuth client was deleted.' });
+        }
         if (form.get('refresh_token') === 'admin-blocked' || this.adminBlocked) {
           // Google's documented code for a Workspace admin's restriction; its
           // wording on a refresh has not been observed (placeholder reason).

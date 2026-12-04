@@ -192,9 +192,12 @@ function boot() {
     onStartFrom: (seed) => startNewMeeting(seed),
     onOpened: () => {
       ctx.renderAll();
+      // Said first, so what the resumed poll says next (a failure's reason,
+      // "fetching…") is what stays on the line. Found by review: this line
+      // overwrote it, and a failed meeting read "Opened a saved meeting."
+      setStatus('Opened a saved meeting.');
       // A restored snapshot might still be mid-pipeline — pick polling back up.
       maybeResumePolling();
-      setStatus('Opened a saved meeting.');
     },
   });
   // After a successful save, refresh the header connection info (but don't

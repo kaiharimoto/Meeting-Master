@@ -24,7 +24,7 @@ from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
 from .. import updates
 from ..auth import verify_token
 from ..config import APP_VERSION, get_settings
-from ..models import JobRecord
+from ..models import JobRecord, JobState
 from .jobs import require_configured
 
 log = logging.getLogger(__name__)
@@ -159,6 +159,16 @@ def summarize_retry_response(request: Request, job_id: str) -> dict:
     # False when a run for this job is already waiting or under way: that one
     # is the answer, and the laptop follows it as it would a new one.
     queued = worker.enqueue(f"summarize:{record.id}")
+    if queued:
+        # Flipped NOW, not when the worker reaches it: behind another
+        # meeting's transcription that can be an hour, and meanwhile the job
+        # still read `ready` with the old notes, so the laptop announced
+        # those and stopped following before the new ones existed. (A
+        # restart meanwhile fails it as "press Retry AI", as any run.)
+        request.app.state.store.update(
+            record, state=JobState.summarizing, progress=None, error=None,
+            summaryError=None, questionsError=None,
+        )
     return {"ok": True, "id": record.id, "queued": queued}
 
 

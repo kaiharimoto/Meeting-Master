@@ -90,6 +90,11 @@ function createJobMap(file, now = () => Date.now()) {
       fs.writeFileSync(tmp, text);
       fs.renameSync(tmp, backup);
     } catch (err) {
+      try {
+        fs.rmSync(tmp, { force: true });
+      } catch {
+        // nothing to tidy
+      }
       console.warn(`[drive] could not copy ${file}: ${err.message}`);
     }
   }

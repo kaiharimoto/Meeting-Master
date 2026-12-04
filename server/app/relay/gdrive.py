@@ -338,6 +338,17 @@ class Drive:
                     "Ask them to allow it, then Connect Google Drive again on this dashboard.",
                     res.status_code,
                 )
+            if body.get("error") == "deleted_client":
+                # Google's OAuth error list documents this code: the client is
+                # gone (deleted in Google Cloud, or by Google after long
+                # disuse). Its wording on a refresh has not been observed, so
+                # it is matched by its code alone; signing in cannot help.
+                raise DriveAuthError(
+                    "Google says the sign-in client this server uses no longer exists. Make a new "
+                    "OAuth client in Google Cloud (docs/SETUP_DRIVE.md, step 1.5), load its file on this "
+                    "dashboard, then Connect Google Drive again.",
+                    res.status_code,
+                )
             if body.get("error") in ("invalid_grant", "unauthorized_client", "invalid_client"):
                 # invalid_grant is OAuth's word for a refresh token that was
                 # revoked or has expired. Google expires them after SEVEN DAYS
@@ -528,19 +539,30 @@ class Drive:
         held in memory whole.
 
         A broken connection or a passing error (``transient``) is waited out
-        and the download goes on from the byte it reached (Range, 206), as
-        Google's download guide describes, so one blip on the home network does
-        not cost the owner a 600 MB upload. _DOWNLOAD_TRIES in a row that get
-        no further end it; a try that gets further starts the count again."""
+        and the download goes on from the byte it reached, with a Range header
+        (Google's download guide documents the header; the 206 it answers and
+        the 416 for a Range past the end are plain HTTP, RFC 9110), so one blip
+        on the home network does not cost the owner a 600 MB upload. The token
+        refresh is inside that too: the hourly token falling due beside a blip
+        started the download again from byte 0 (found by review).
+        _DOWNLOAD_TRIES in a row that get no further end it; a try that gets
+        further starts the count again."""
         url = f"{API}/files/{_path_id(file_id)}"
         written = 0
         failures = 0
         while True:
-            headers = {"Authorization": f"Bearer {await self._bearer()}"}
-            if written:
-                headers["Range"] = f"bytes={written}-"
             before = written
             try:
+                try:
+                    headers = {"Authorization": f"Bearer {await self._bearer()}"}
+                except DriveAuthError:
+                    raise
+                except DriveError as exc:
+                    if not transient(exc):
+                        raise
+                    raise _Again(exc) from exc
+                if written:
+                    headers["Range"] = f"bytes={written}-"
                 async with self.http.stream("GET", url, params={"alt": "media"}, headers=headers) as res:
                     if res.status_code == 200 and written:
                         written = 0  # the Range was ignored: the whole file again
@@ -550,7 +572,13 @@ class Drive:
                         # the end is "nothing left", as plain HTTP answers it.
                         await res.aread()
                         size = _range_size(res.headers.get("content-range", ""))
-                        if size is None or size == written:
+                        if size is None:
+                            # No Content-Range: neither Google nor RFC 9110's
+                            # SHOULD guarantees one. Ask the file's size rather
+                            # than guess: taken for "finished", a recording cut
+                            # short would be transcribed as the whole meeting.
+                            size = await self._size(file_id)
+                        if size == written:
                             return written
                     if res.status_code not in (200, 206):
                         text = (await res.aread()).decode("utf-8", "replace")
@@ -581,6 +609,22 @@ class Drive:
                         f"A download from Google Drive kept breaking off ({exc.__class__.__name__})."
                     ) from exc
                 await asyncio.sleep(min(_BACKOFF_MAX_SEC, 2 ** (failures - 1)))
+
+    async def _size(self, file_id: str) -> int | None:
+        """A file's size in bytes (Drive v3 gives it as an int64 string), or
+        None. A passing failure here is the download's to wait out."""
+        try:
+            res = await self._call("GET", f"{API}/files/{_path_id(file_id)}", params={"fields": "size"})
+        except DriveAuthError:
+            raise
+        except DriveError as exc:
+            if not transient(exc):
+                raise
+            raise _Again(exc) from exc
+        try:
+            return int(_json_or_empty(res).get("size"))
+        except (TypeError, ValueError):
+            return None
 
     async def rewrite(self, file_id: str, data: bytes, mime: str = "application/json") -> None:
         """Replace a small file's content in place (the heartbeat)."""

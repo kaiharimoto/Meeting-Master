@@ -970,15 +970,24 @@ again only if it is not there; the home PC runs one request per id, and
 deletes a second copy a lagging listing let through. A passing error there
 (the six tries above used up) is waited out the same way. The request file
 keeps trying for up to ten minutes — longer than the recording's own pieces
-ride out a dropped link — but never past the request's own deadline: a live
-ask (a map rebuild, about three minutes) gives up when its caller does,
-saying Google kept failing. One that went in late, after Google had been
-failing, and was then not collected in the time left is put down to Google
-too, not to a home PC "asleep or off" (`relay: 'unreadable'`). One dropped
+ride out a dropped link — but never past the request's own deadline, the
+call in flight included (`within` on `call`, `find` and `create`: a hung
+POST ran to its own five-minute limit): a live ask (a map rebuild, about
+three minutes) gives up when its caller does, saying Google kept failing,
+and the wait before each look is cut to the time left. Out of time on a POST
+that got no answer, it looks once more (`LAST_LOOK_MS`, 15 s) before taking
+the recording back: the request may have landed, and would point the home PC
+at files deleted under it. One that went in late, after Google had been
+failing, with under a minute left (`PICKUP_MS`: the home PC looks every half
+minute) and was then not collected is put down to Google too, not to a home
+PC "asleep or off" (`relay: 'unreadable'`); one that went in with time to
+spare after a blip and was not collected is the home PC not looking
+(`'uncollected'`) — any retry used to blame Google. One dropped
 connection there, after an hour's recording had gone up, used to throw the
 recording away; three tries, about 35 seconds, did the same on a link that
 blinked out for a minute. Each call gets five minutes, and the token refresh inside it
-one minute, tried again like the call. A request whose file cannot be made
+one minute, tried again like the call; a token answer of 200 whose body broke
+on the way is asked for again too. A request whose file cannot be made
 has its uploaded recording deleted again, so nothing is left in Drive for no
 one. A listing whose body breaks off is a passing error too, never an empty
 folder. And while the laptop waits for an
@@ -991,10 +1000,12 @@ ask again; only a lost sign-in ends the wait early, and a wait that ends
 with Drive still failing says so (`relay: 'unreadable'`), not that the home
 PC was slow. `jobs.json`, the only record of which job each recording
 became, is written beside and renamed over, with a copy kept and read when
-the file cannot be.
+the file cannot be; a copy that cannot be written is only a copy, and never
+fails the save it copies.
 
 The home PC's download of a recording resumes the same way, from the byte it
-reached (`Range`, `206`), and six tries that get no further hand it on: a
+reached (Google documents the `Range` header; its `206` and `416` are plain
+HTTP, RFC 9110), and six tries that get no further hand it on: a
 passing failure before the route has run (reading the request, fetching the
 recording) leaves the request where it is for the next cycle rather than
 answering it, because answering deleted the recording with it, and one blip
@@ -1004,9 +1015,16 @@ claimed request puts the poller on its 5-second cycle, and six of those alone
 gave a Google outage about 25 seconds. The token refresh inside any of these
 calls is held to the same rules: a dropped connection there is passing too,
 on both computers, and the laptop's is tried again and time-limited like the
-call it serves. A resume that asks for a `Range` past the end (every byte had
-arrived when the connection broke) is answered `416` by plain HTTP, and read
-as a finished download.
+call it serves; in a download it is one more blip, and the download goes on
+from the byte it reached (it went back to byte 0 when the hourly token fell
+due beside a break). A resume that asks for a `Range` past the end (every
+byte had arrived when the connection broke) is answered `416` by plain HTTP,
+and read as a finished download when its `Content-Range` total, or failing
+that the file's own `size`, says every byte is here — never unchecked: a
+recording cut short would be transcribed as the whole meeting. A sign-in
+client that no longer exists (`deleted_client`, documented by Google; Google
+deletes clients long unused) is a lost sign-in on both computers, saying to
+make a new client, not a passing error.
 
 **An upload through Drive does not wait for its job.** The home PC may be
 asleep. The upload returns as soon as the recording is in Drive, with a
@@ -1030,12 +1048,28 @@ never came back left the meeting saying "waiting" for good.
 meeting opened from History) gives its job to that meeting's History entry,
 which is saved even untitled while an upload is on its way; dropping it left
 the notes on the home PC for a meeting no one could open. For the same reason
-a meeting holding a job, a recording or a transcript is kept in History (and
-offered Undo) on New meeting whether or not it has a title. A job that failed
-before its transcript offers *Upload again*, after it *Retry AI*, and a home
-server that restarted mid-job says which (`store.py`). A failed meeting
-opened again — from History, or after a restart — asks for its job once
-more, so its card and its reason come back with it. An upload is kept with
+a meeting holding a job, a recording, a transcript or a picked file that
+failed to go up is kept in History (and offered Undo) on New meeting whether
+or not it has a title; History says of the last "Recording not sent". A job
+that failed before its transcript offers *Upload again*, after it *Retry AI*,
+and a home server that restarted mid-job says which (`store.py`).
+
+**How a job ended is kept with its meeting** (`state.job`: `error`,
+`summaryError`, `questionsError`, `handover`, `lost`), from the window's own
+look and from the follower's (`job:followed` carries them, `jobOutcome`). So
+a failed meeting opened again — from History, or after a restart — shows its
+card and its reason at once, whether or not the home PC answers (opened
+while it slept, the strip said "what to do is under Generate" over an empty
+Generate, and the status "the job carries on when it wakes" for a job that
+had failed), and History says "The AI step failed", not "Notes ready", for
+notes the AI could not write. It then asks the home PC once more, for the
+reason only: that look never replaces the meeting's own transcript or
+summary while the job still stands where it ended (`reasonOnlyFor`). Nor
+does any answer whose AI step failed replace a summary with something in it
+— the home PC stores an EMPTY summary for a failed AI step, and taking it
+wiped the summary the owner had imported from an outside AI, the way the
+failure card itself offers; a meeting whose AI failed and that has a summary
+in it since is not asked about at all. An upload is kept with
 the meeting until it is sent (`state.upload`): one the app closed, or
 crashed, in the middle of reopens with the *Upload again* card, not as a
 fresh meeting.
@@ -1046,9 +1080,15 @@ through Drive is followed from the main process** (`drive/follower.js`, once a
 minute) until it settles, whichever meeting the window has open: the window
 polls only its own meeting, so starting a new one used to leave the last
 one's answer unread and its notification unsent. *Retry summary* and *Start
-AI* on a Drive meeting that had settled follow it again (`jobs.rerun`), and
-tell the notifier the AI is running again, so the new notes are announced
-too. A record `jobs.json` cannot save (a full disk, a folder it may not
+AI* on a Drive meeting that had settled follow it again (`jobs.rerun`, dated
+from the re-run, so a meeting weeks old is followed too), and tell the
+notifier the AI is running again, so the new notes are announced too. The
+home PC reads `summarizing` from the moment it queues a re-run
+(`routes/monitor.py`), however long another meeting holds its worker: until
+then it still read `ready`, and the follower announced the OLD notes as the
+new ones. The window's own look settles a finished Drive job as well, not
+only the follower's next minute: notes watched arriving, then the app closed
+within that minute, were announced again on the next launch. A record `jobs.json` cannot save (a full disk, a folder it may not
 write) is kept in memory and written with the next save that works, so the
 recording is still followed and, after a week, taken back; one with no
 record at all is dated by its id (`ridTime`). `jobNotifier.js` raises a

@@ -26,8 +26,8 @@ const adminWindow = require('./adminWindow');
 const transport = require('./transport');
 const driveLink = require('./drive/link');
 const { isDriveId, ridOf } = require('./drive/jobs');
-const { createJobNotifier } = require('./jobNotifier');
-const { createFollower } = require('./drive/follower');
+const { createJobNotifier, jobOutcome } = require('./jobNotifier');
+const { createFollower, SETTLED: FOLLOW_SETTLED } = require('./drive/follower');
 
 /**
  * @param {() => import('electron').BrowserWindow|null} getMainWindow
@@ -177,8 +177,11 @@ function registerIpcHandlers(getMainWindow, hooks = {}) {
   const observeJob = (jobId, job, opts) => {
     // History shows where each one stands, not where it stood when saved.
     const win = getMainWindow();
+    // How it ended rides along: History said "Notes ready" for a job whose
+    // AI step had failed (found by review), and the meeting opened again
+    // shows its card from what it kept, whether or not the home PC answers.
     if (win && !win.isDestroyed() && job && job.state) {
-      win.webContents.send(CHANNELS.JOB_FOLLOWED, { jobId, state: job.state });
+      win.webContents.send(CHANNELS.JOB_FOLLOWED, { jobId, state: job.state, ...jobOutcome(job) });
     }
     let meetingTitle = job && job.meeting && job.meeting.details && job.meeting.details.title;
     if (!meetingTitle && isDriveId(jobId)) {
@@ -215,6 +218,16 @@ function registerIpcHandlers(getMainWindow, hooks = {}) {
   handle(CHANNELS.JOB_STATUS, async (jobId) => {
     const job = await homeClient.getJob(jobId);
     observeJob(jobId, job, { focused: watched(jobId) });
+    // Settled here too, not only on the follower's next minute: notes watched
+    // arriving on screen, then the app closed within that minute, were
+    // announced again on the next launch. Found by review.
+    if (isDriveId(jobId) && job && FOLLOW_SETTLED.has(job.state)) {
+      try {
+        driveLink.getJobs().settled(ridOf(jobId), job.state);
+      } catch {
+        // the record could not be written: the follower settles it later
+      }
+    }
     return job;
   });
 

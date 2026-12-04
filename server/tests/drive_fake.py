@@ -69,6 +69,10 @@ class FakeGoogle:
         # Answer a ranged download with the whole file and 200, as an HTTP
         # server that ignores Range may; and the Range each download asked for.
         self.ignore_range = False
+        # A 416 without its Content-Range; and a 416 to every Range, as a
+        # server that cannot resume might answer.
+        self.bare_416 = False
+        self.refuse_ranges = False
         # The token endpoint drops the connection this many times (a home
         # network blip when the hour's access token falls due).
         self.drop_token = 0
@@ -182,16 +186,17 @@ class FakeGoogle:
         if request.method == "GET" and q.get("alt") == ["media"]:
             content = f["content"]
             status = 200
-            # Documented: a Range header on a media download gets 206 and
-            # just those bytes.
+            # Google's download guide documents the Range header; the 206 and
+            # just those bytes are plain HTTP (RFC 9110), as is the 416 below.
             self.range_asks.append(request.headers.get("range"))
             m = re.fullmatch(r"bytes=(\d+)-", request.headers.get("range") or "")
             if m and not self.ignore_range:
-                if int(m.group(1)) >= len(content):
+                if int(m.group(1)) >= len(content) or self.refuse_ranges:
                     # Plain HTTP (RFC 9110) for a Range that starts past the
-                    # end; Google's download page does not say otherwise.
+                    # end; Google's download page does not say otherwise. Its
+                    # Content-Range is a SHOULD, so a 416 may come without.
                     return httpx.Response(
-                        416, headers={"content-range": f"bytes */{len(content)}"},
+                        416, headers={} if self.bare_416 else {"content-range": f"bytes */{len(content)}"},
                         json={"error": {"code": 416, "message": "Request range not satisfiable"}},
                     )
                 content, status = content[int(m.group(1)):], 206
@@ -203,6 +208,14 @@ class FakeGoogle:
                 cut = self.break_downloads.pop(0)[1]
                 return httpx.Response(status, stream=_Breaking(content[:cut]))
             return httpx.Response(status, content=content)
+        if request.method == "GET":
+            # Documented (files.get): the metadata, filtered by the field mask;
+            # size is an int64, which Drive v3 writes as a string.
+            meta = {"id": fid, "name": f["name"], "mimeType": f.get("mimeType", ""),
+                    "size": str(len(f["content"])), "appProperties": f["appProperties"]}
+            meta["kind"] = "drive#file"
+            wanted = [k.strip() for k in (q.get("fields") or [""])[0].split(",") if k.strip()]
+            return httpx.Response(200, json={k: meta[k] for k in (wanted or _DEFAULT_FILE_FIELDS) if k in meta})
         if request.method == "PATCH" and upload:
             f["content"] = request.content
             return httpx.Response(200, json={"id": fid})
@@ -224,6 +237,12 @@ class FakeGoogle:
         if form.get("grant_type") == ["refresh_token"]:
             if form.get("refresh_token", [""])[0] in self.refresh_tokens:
                 return httpx.Response(200, json={"access_token": ACCESS, "expires_in": 3599})
+            if form.get("refresh_token", [""])[0] == "deleted-client":
+                # Google's documented code for an OAuth client that no longer
+                # exists; the status and wording on a refresh have not been
+                # observed (placeholders), and the client matches the code alone.
+                return httpx.Response(401, json={"error": "deleted_client",
+                                                 "error_description": "The OAuth client was deleted."})
             if form.get("refresh_token", [""])[0] == "admin-blocked":
                 # admin_policy_enforced is Google's documented error code for a
                 # Workspace admin's restriction (OAuth guide, error codes). Its

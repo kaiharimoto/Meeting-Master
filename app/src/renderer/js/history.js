@@ -6,6 +6,7 @@ import { showError } from './status.js';
 import { buildEmptyState } from './emptyState.js';
 import { openModal, closeModal } from './modalKit.js';
 import { showScreen } from './nav.js';
+import { summarized } from './stage.js';
 
 const HISTORY_KEY = 'meetingmaster.history.v1';
 const MAX_SNAPSHOTS = 60;
@@ -48,7 +49,7 @@ export function initHistory(context, opts) {
   // notification opens the meeting it is about (found by review: it named no
   // meeting, opened none, and History showed none of it).
   if (ctx.api && typeof ctx.api.onJobFollowed === 'function') {
-    ctx.api.onJobFollowed(({ jobId, state } = {}) => updateHistoryJobState(jobId, state));
+    ctx.api.onJobFollowed(({ jobId, state, ...outcome } = {}) => updateHistoryJobState(jobId, state, outcome));
   }
   if (ctx.api && typeof ctx.api.onJobOpen === 'function') {
     ctx.api.onJobOpen((jobId) => openMeetingForJob(jobId));
@@ -61,13 +62,25 @@ export function initHistory(context, opts) {
  *  maybeResumePolling). Found by review: opened from the notification or
  *  from History, a meeting whose notes were ready showed its title and
  *  nothing else. */
-export function updateHistoryJobState(jobId, state) {
+export function updateHistoryJobState(jobId, state, outcome = {}) {
   if (!jobId || !state) return false;
+  // How it ended (ipc.js, jobOutcome): kept with the meeting, so its row
+  // says the AI failed and its card shows when it is opened again.
+  const ended = {};
+  for (const key of ['summaryError', 'questionsError', 'error']) {
+    if (key in outcome) ended[key] = String(outcome[key] || '');
+  }
+  for (const key of ['handover', 'lost']) {
+    if (key in outcome) ended[key] = Boolean(outcome[key]);
+  }
   const list = load();
   let changed = false;
   for (const snap of list) {
-    if (snap.job && snap.job.id === jobId && snap.job.state !== state) {
-      snap.job = { ...snap.job, state, stale: true };
+    if (!snap.job || snap.job.id !== jobId) continue;
+    const moved = snap.job.state !== state ||
+      Object.entries(ended).some(([k, v]) => (snap.job[k] || (typeof v === 'boolean' ? false : '')) !== v);
+    if (moved) {
+      snap.job = { ...snap.job, ...ended, state, stale: true };
       changed = true;
     }
   }
@@ -104,6 +117,17 @@ const JOB_WORDS = {
   failed: 'Could not finish — open it to see why',
 };
 
+/** A History row's few words. A ready job whose AI step failed is not
+ *  "Notes ready" — unless a summary has been put in since. */
+function jobWords(snap) {
+  const job = snap.job;
+  const ready = ['ready', 'pdf_received'].includes(job.state);
+  if (ready && (job.summaryError || job.questionsError) && !summarized(snap.summary)) {
+    return job.summaryError ? 'The AI step failed — open it to see why' : 'Q&A detection failed — open it to see why';
+  }
+  return JOB_WORDS[job.state] || '';
+}
+
 function load() {
   try {
     const raw = JSON.parse(localStorage.getItem(HISTORY_KEY) || '[]');
@@ -121,9 +145,10 @@ function store(list) {
   }
 }
 
-// Does the current meeting hold anything worth keeping? A job, a recording
-// or a transcript is, title or no title: an untitled meeting sent through
-// Drive used to vanish on New meeting, and its notes with it.
+// Does the current meeting hold anything worth keeping? A job, a recording,
+// a transcript or a picked file that did not go up is, title or no title: an
+// untitled meeting sent through Drive used to vanish on New meeting, and its
+// notes with it; one whose upload failed vanished with no Undo (review).
 export function hasContent() {
   const s = ctx.state;
   const hasSummary =
@@ -136,7 +161,9 @@ export function hasContent() {
     hasSummary ||
     (s.job && s.job.id) ||
     s.recording ||
-    s.transcript
+    s.transcript ||
+    // One that failed: one still going is kept by uploadInFlight, unasked.
+    (s.upload && s.upload.message)
   );
 }
 
@@ -217,7 +244,11 @@ function renderList() {
     meta.className = 'history-meta';
     const date = (snap.details && snap.details.date) || '';
     const n = (snap.cards && snap.cards.length) || 0;
-    const where = snap.job && snap.job.id ? JOB_WORDS[snap.job.state] || '' : '';
+    // A picked file that never went up says so: the row said nothing, and
+    // the meeting read as one whose recording had been sent (review).
+    const where = snap.job && snap.job.id
+      ? jobWords(snap)
+      : snap.upload && snap.upload.message ? 'Recording not sent — open it to upload again' : '';
     meta.textContent =
       `${where ? where + ' · ' : ''}${date ? date + ' · ' : ''}${n} question${n === 1 ? '' : 's'} · saved ${fmtSaved(snap.savedAt)}`;
     info.append(title, meta);

@@ -492,8 +492,10 @@ test('Retry summary makes the next check ask the home PC, not repeat "ready"', a
   const { homeClient } = load({
     server: (req) => {
       if (req.method === 'POST' && req.path === '/jobs/job-7/summarize') {
+        // The route's real answer (routes/monitor.py): 200, and the job
+        // reads `summarizing` from the moment the run is queued.
         state = 'summarizing';
-        return { status: 202, body: { id: 'job-7', state } };
+        return { status: 200, body: { ok: true, id: 'job-7', queued: true } };
       }
       if (req.path === '/jobs/job-7') return { status: 200, body: { id: 'job-7', state } };
       return null;
@@ -517,8 +519,10 @@ test('Retry summary on a Drive meeting follows it again in the background', asyn
   const { fake, homeClient, jobs, dir } = load({
     server: (req) => {
       if (req.method === 'POST' && req.path === '/jobs/job-7/summarize') {
+        // The route's real answer (routes/monitor.py): 200, and the job
+        // reads `summarizing` from the moment the run is queued.
         state = 'summarizing';
-        return { status: 202, body: { id: 'job-7', state } };
+        return { status: 200, body: { ok: true, id: 'job-7', queued: true } };
       }
       if (req.path === '/jobs/job-7') return { status: 200, body: { id: 'job-7', state } };
       return null;
