@@ -157,7 +157,11 @@ pre-suggested for merging into your attendee names, and Apply rewrites the
 STORED transcript — so the AI summary and Q&A extraction only ever see the
 corrected names. **Apply & start AI** does both in one click; **Fix names…**
 reopens the review any time (it also fixes names in cards, detected
-questions, and action-item owners).
+questions, and action-item owners). If the home PC cannot be reached when
+you apply them ("Saved locally, but the server rewrite failed"), the fixes
+are kept with the meeting and sent first the next time you press **Start
+AI** or **Retry summary**; until the home PC takes them, the AI is not run,
+because it would read the old names.
 
 ## The laptop's server pill is red / "Server unreachable"
 

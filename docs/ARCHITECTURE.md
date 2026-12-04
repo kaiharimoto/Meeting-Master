@@ -1115,10 +1115,23 @@ does any answer whose AI step failed replace a summary with something in it
 — the home PC stores an EMPTY summary for a failed AI step, and taking it
 wiped the summary the owner had imported from an outside AI, the way the
 failure card itself offers; a meeting whose AI failed and that has a summary
-in it since is not asked about at all. An upload is kept with
-the meeting until it is sent (`state.upload`): one the app closed, or
-crashed, in the middle of reopens with the *Upload again* card, not as a
-fresh meeting.
+in it since is not asked about at all; saving one clears the failure card,
+whose main button re-ran the AI over it, and a re-run then asks first. A
+failure opened before anything of it was fetched — the home PC asleep —
+shows the card for the reason it kept (a `failed` job almost always failed
+before its transcript: an AI failure ends `ready`; the answer, when it
+comes, puts the right card in its place), and the strip says
+the AI failed, never "generate the PDF" over nothing. Names fixed here that
+the home PC could not take are kept with the job (`job.namesPending`) and
+sent first by *Start AI* and *Retry*, which do not run the AI on the old
+names; until then no answer replaces the meeting's transcript. An upload is
+kept with the meeting until it is sent (`state.upload`): one the app closed,
+or crashed, in the middle of reopens with the *Upload again* card, not as a
+fresh meeting, and is kept on New meeting like any other. *Open* in History
+on the meeting already on screen keeps the meeting on screen and brings its
+History copy up to date: the copy is older (in the relay's flow always —
+opened from the notification, then added to), and opening it put it over
+the owner's questions and summary edits, unasked (review, round 11).
 
 Uploads through Drive run the AI without stopping at the names checkpoint —
 nobody may be at the laptop to click *Start AI*. **Every recording sent
@@ -1134,7 +1147,14 @@ home PC reads `summarizing` from the moment it queues a re-run
 then it still read `ready`, and the follower announced the OLD notes as the
 new ones. The window's own look settles a finished Drive job as well, not
 only the follower's next minute: notes watched arriving, then the app closed
-within that minute, were announced again on the next launch. A record `jobs.json` cannot save (a full disk, a folder it may not
+within that minute, were announced again on the next launch. Neither
+settles one with an answer asked before a re-run (`jobs.stamp` taken before
+each look, `rerunAt` kept by `jobs.rerun`): the window's look at a failed
+meeting just reopened was still out through Drive when Retry went in, and
+its old "ready" marked the re-run settled while the home PC was still
+summarizing, so the new notes were neither followed nor announced (review,
+round 11). While Retry is being asked, the window drops its own looks'
+answers as well, which put the old failure back on the status line. A record `jobs.json` cannot save (a full disk, a folder it may not
 write) is kept in memory and written with the next save that works, so the
 recording is still followed and, after a week, taken back; one with no
 record at all is dated by its id (`ridTime`). `jobNotifier.js` raises a

@@ -2,7 +2,7 @@
 // (to review, regenerate the PDF, or re-send). Stored in localStorage,
 // separate from the single "current meeting" state.
 
-import { showError } from './status.js';
+import { showError, setStatus } from './status.js';
 import { buildEmptyState } from './emptyState.js';
 import { openModal, closeModal } from './modalKit.js';
 import { showScreen } from './nav.js';
@@ -162,8 +162,12 @@ export function hasContent() {
     (s.job && s.job.id) ||
     s.recording ||
     s.transcript ||
-    // One that failed: one still going is kept by uploadInFlight, unasked.
-    (s.upload && s.upload.message)
+    // One that failed, or one the app closed or crashed in the middle of
+    // (no message: it never finished to say so). One still going is kept by
+    // uploadInFlight, unasked. Found by review (round 11): the crashed one
+    // vanished on New meeting, though its card had said "upload it again".
+    (s.upload && (s.upload.message ||
+      (s.upload.filePath && !(typeof ctx.uploadInFlight === 'function' && ctx.uploadInFlight()))))
   );
 }
 
@@ -327,6 +331,18 @@ function openSnapshot(snap) {
     return false;
   }
   const cur = ctx.state;
+  // The meeting on screen IS this one, and newer than its History copy:
+  // History holds what it was when it was last put away (in the relay's flow
+  // always: it is opened from the notification, then added to). Opening the
+  // copy put it over the owner's questions and summary edits, unasked
+  // (review, round 11). Its copy is brought up to date instead.
+  if (cur.meetingId && cur.meetingId === snap.meetingId) {
+    saveCurrentToHistory();
+    close();
+    showScreen('meeting');
+    setStatus('This meeting is already open — History now has its latest version.');
+    return true;
+  }
   const dirty = hasContent() && (!cur.meetingId || cur.meetingId !== snap.meetingId);
   if (dirty && !confirm(
     'Open this saved meeting? The one on screen is kept in History, and you ' +

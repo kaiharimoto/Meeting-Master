@@ -216,6 +216,12 @@ function registerIpcHandlers(getMainWindow, hooks = {}) {
   });
 
   handle(CHANNELS.JOB_STATUS, async (jobId) => {
+    let askedAt;
+    try {
+      if (isDriveId(jobId)) askedAt = driveLink.getJobs().stamp();
+    } catch {
+      // no record to read the time from: nothing to settle either
+    }
     const job = await homeClient.getJob(jobId);
     observeJob(jobId, job, { focused: watched(jobId) });
     // Settled here too, not only on the follower's next minute: notes watched
@@ -223,7 +229,8 @@ function registerIpcHandlers(getMainWindow, hooks = {}) {
     // announced again on the next launch. Found by review.
     if (isDriveId(jobId) && job && FOLLOW_SETTLED.has(job.state)) {
       try {
-        driveLink.getJobs().settled(ridOf(jobId), job.state);
+        // Not by an answer asked before a Retry: see jobs.settled.
+        driveLink.getJobs().settled(ridOf(jobId), job.state, { askedAt });
       } catch {
         // the record could not be written: the follower settles it later
       }

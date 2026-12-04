@@ -47,7 +47,12 @@ function apiStub() {
     recStat: async () => ({ exists: false, bytes: 0 }),
     liveSupportGet: async () => ({ supported: false, models: {} }),
     listJobs: async () => [],
-    retrySummary: async () => ({ ok: true }),
+    retrySummary: async () => { window.__retried = (window.__retried || 0) + 1; return { ok: true }; },
+    applyJobNames: async (_id, mapping) => {
+      if (window.__namesFail) throw new Error(window.__namesFail);
+      (window.__names = window.__names || []).push(mapping);
+      return { ok: true };
+    },
     getMode: async () => ({ mode: window.__mode || 'operator' }),
     driveState: async () => ({ clientSaved: true, signedIn: true, email: 'a@b.c', relayMode: 'auto', mode: window.__mode || 'operator' }),
   };
@@ -516,8 +521,16 @@ test('a summary put in after the AI failed survives a Retry that fails, opening 
   await page.locator('#sum-import-btn').click();
   await page.locator('#sum-save-btn').click();
   await expect.poll(() => savedSummary(page)).toBe('Tom covers the Dec 25 night');
-  // Retry, and the AI fails again: its empty summary is not a result.
-  await problem(page, 'pipeline').getByRole('button', { name: 'Retry summary' }).click();
+  // The summary answers the failure: its card goes, and the strip moves on
+  // (found by review, round 11: the card's main button re-ran the AI over it).
+  await expect(problem(page, 'pipeline')).toHaveCount(0);
+  await expect(page.locator('#next-step-text')).toContainText('Summary ready');
+  // Retry from Generate, which asks first, and the AI fails again: its
+  // empty summary is not a result.
+  let asked = '';
+  page.once('dialog', (d) => { asked = d.message(); d.accept(); });
+  await page.locator('#start-ai-btn').dispatchEvent('click');
+  await expect.poll(() => asked).toContain('replaces the one on screen');
   await expect(problem(page, 'pipeline')).toContainText('AI summary failed');
   expect(await savedSummary(page)).toBe('Tom covers the Dec 25 night');
   // Opened again from History.
@@ -625,4 +638,98 @@ test('an untitled meeting whose picked file never went up is kept on New meeting
   await expect(page.getByRole('button', { name: 'Undo' })).toBeVisible();
   await page.getByRole('button', { name: 'History' }).click();
   await expect(page.locator('.history-row', { hasText: 'Untitled meeting' })).toContainText('Recording not sent');
+});
+
+// ---- Round 11 use review ---------------------------------------------------------
+
+const ASLEEP = 'The home PC did not pick up this request from Google Drive in time — it may be asleep or off. ' +
+  '(while checking job status, through Google Drive)';
+
+async function sendThenMoveOn(page, title) {
+  await page.locator('#meeting-title-input').fill(title);
+  await page.locator('#pick-audio-btn').dispatchEvent('click'); // in a later step of the page
+  await page.evaluate(() => window.__finishUpload());
+  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('meetingmaster.meeting.v1')).job.id)).toBe('drive:abc');
+  await page.locator('#new-meeting-btn').click();
+}
+
+test('an AI failure opened before its transcript came over says the AI failed, and promotes no PDF', async ({ page }) => {
+  // Found by review (round 11): with the home PC asleep, the strip said
+  // "Review the results, then generate the PDF." beside a card saying the
+  // AI had failed, Generate PDF promoted and nothing to put in it.
+  await sendThenMoveOn(page, 'Bed management');
+  await page.evaluate((asleep) => {
+    window.__followed({ jobId: 'drive:abc', state: 'ready', summaryError: 'The AI on the home server did not answer in time' });
+    window.__jobError = asleep;
+  }, ASLEEP);
+  await page.getByRole('button', { name: 'History' }).click();
+  await page.locator('.history-row', { hasText: 'Bed management' }).getByRole('button', { name: 'Open' }).click();
+  await expect(page.locator('#next-step-text')).toContainText('The AI step failed');
+  await expect(page.locator('#next-step-text')).not.toContainText('generate the PDF');
+  await expect(page.locator('.btn-promoted')).toHaveCount(0);
+});
+
+test('a failure opened while the home PC sleeps shows the reason it kept, not "why is not here yet"', async ({ page }) => {
+  // Found by review (round 11): no card, the strip saying "what to do is
+  // under Generate", and a status saying why was not here yet — though the
+  // meeting had kept it.
+  const why = 'whisper-cli crashed (exit 3221225477) on every path it tried';
+  await sendThenMoveOn(page, 'Theatre lists');
+  await page.evaluate(({ asleep, why }) => {
+    window.__followed({ jobId: 'drive:abc', state: 'failed', error: why });
+    window.__jobError = asleep;
+  }, { asleep: ASLEEP, why });
+  await page.getByRole('button', { name: 'History' }).click();
+  await page.locator('.history-row', { hasText: 'Theatre lists' }).getByRole('button', { name: 'Open' }).click();
+  await expect(problem(page, 'pipeline')).toContainText(why);
+  await expect(problem(page, 'pipeline').getByRole('button', { name: 'Upload again' })).toBeVisible();
+  await page.waitForTimeout(6000); // a look or two at the sleeping home PC
+  await expect(page.locator('#status-text')).not.toContainText('why is not here yet');
+  await expect(problem(page, 'pipeline')).toContainText(why);
+});
+
+test('names fixed here while the home PC could not take them are sent before the AI runs again', async ({ page }) => {
+  // Found by review (round 11): Start AI later ran on the home PC's
+  // transcript, with the old names, and its answer put "Jon" back.
+  await page.evaluate((job) => {
+    window.__job = { ...job, transcript: { text: 'Jon said the rota is done.', segments: [] } };
+    sessionStorage.setItem('__job', JSON.stringify(window.__job));
+  }, AI_FAILED);
+  await page.locator('#meeting-title-input').fill('Holiday rota');
+  await page.locator('#pick-audio-btn').dispatchEvent('click'); // in a later step of the page
+  await page.evaluate(() => window.__finishUpload());
+  await expect(problem(page, 'pipeline')).toContainText('AI summary failed');
+  await page.evaluate(() => {
+    const m = JSON.parse(localStorage.getItem('meetingmaster.meeting.v1'));
+    m.transcript = { ...m.transcript, text: 'John said the rota is done.' };
+    m.job.namesPending = [{ Jon: 'John' }]; // Fix names: "Saved locally, but the server rewrite failed"
+    localStorage.setItem('meetingmaster.meeting.v1', JSON.stringify(m));
+  });
+  await page.reload();
+  await expect(problem(page, 'pipeline')).toContainText('did not answer in time');
+  // Still asleep: the AI is not asked to run on the old names.
+  await page.evaluate(() => { window.__namesFail = 'The home PC did not pick up this request from Google Drive in time'; });
+  await problem(page, 'pipeline').getByRole('button', { name: 'Retry summary' }).click();
+  await expect(page.locator('#status-text')).toContainText('have not reached the home PC yet');
+  expect(await page.evaluate(() => window.__retried || 0)).toBe(0);
+  // Awake: the fixes go first, then the AI.
+  await page.evaluate(() => { window.__namesFail = null; });
+  await problem(page, 'pipeline').getByRole('button', { name: 'Retry summary' }).click();
+  await expect.poll(() => page.evaluate(() => window.__retried || 0)).toBe(1);
+  expect(await page.evaluate(() => window.__names)).toEqual([{ Jon: 'John' }]);
+  const kept = await page.evaluate(() => JSON.parse(localStorage.getItem('meetingmaster.meeting.v1')).job);
+  expect(kept.namesPending).toBeUndefined();
+});
+
+test('an untitled meeting the app closed in the middle of uploading is kept on New meeting', async ({ page }) => {
+  // Found by review (round 11): after a crash its upload had no message, so
+  // it held "nothing", and New meeting dropped it with no Undo or History.
+  await page.locator('#pick-audio-btn').dispatchEvent('click'); // in a later step of the page
+  await page.waitForFunction(() => typeof window.__finishUpload === 'function');
+  await page.reload(); // the app closed, or crashed, mid-upload
+  await expect(problem(page, 'upload')).toContainText('The recording was not sent');
+  page.on('dialog', (d) => d.accept());
+  await page.locator('#new-meeting-btn').click();
+  await page.getByRole('button', { name: 'History' }).click();
+  await expect(page.locator('.history-row', { hasText: 'Untitled meeting' })).toHaveCount(1);
 });

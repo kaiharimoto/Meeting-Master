@@ -17,10 +17,10 @@ import { initRecorder, renderNote, updateWindowTitle, updateRecordGuard } from '
 import { initLiveTranscript, hideLivePane } from './liveTranscript.js';
 import { initImmersive } from './immersive.js';
 import { initLiveFlags, renderLiveFlags } from './liveFlags.js';
-import { initStage, refreshStage } from './stage.js';
+import { initStage, refreshStage, summarized } from './stage.js';
 import { initPreflight, refreshPreflight } from './preflight.js';
 import { initChecklist, refreshChecklist } from './checklist.js';
-import { initProblems } from './problems.js';
+import { initProblems, clearProblem } from './problems.js';
 import { showToast } from './toast.js';
 import { initNav } from './nav.js';
 import { initTheme } from './theme.js';
@@ -175,7 +175,16 @@ function boot() {
   initPreflight(ctx);
   initChecklist(ctx);
   initProblems();
-  initSummaryEdit(ctx, { onSaved: () => setStatus('Summary updated — it will appear in the next PDF.') });
+  initSummaryEdit(ctx, {
+    onSaved: () => {
+      // A summary put in after the AI failed answers the failure: its card,
+      // whose main button re-ran the AI over the summary just saved, goes,
+      // and the strip moves on (review, round 11: both stayed as they were).
+      if (ctx.state.job && ctx.state.job.summaryError && summarized(ctx.state.summary)) clearProblem('pipeline');
+      document.dispatchEvent(new CustomEvent('mm:stage'));
+      setStatus('Summary updated — it will appear in the next PDF.');
+    },
+  });
   initEmailPreview(ctx);
   initNameFix(ctx, {
     onApplied: (count) => {

@@ -17,6 +17,7 @@ import { isTypingTarget, anyModalOpen, matchChord } from './keys.js';
 import { refreshFillButton } from './answerFill.js';
 import { buildExternalPrompt } from './aiPrompt.js';
 import { parseTranscriptFile } from './localTranscript.js';
+import { sendPendingNames } from './nameFix.js';
 
 // Renderer modules can't require() the CommonJS shared/schema.js; keep this
 // list in sync with READY_STATES there.
@@ -169,7 +170,13 @@ export function maybeResumePolling() {
     // One that ended badly shows its card at once from what History kept of
     // how it ended (ipc.js jobOutcome) — unless the card depends on a
     // transcript this meeting has not fetched yet.
-    const saved = job.stale && (job.handover || job.state !== 'failed' || ctx.state.transcript)
+    // A failure whose reason was kept shows it too. Failed almost always
+    // means before the transcript (an AI failure ends "ready", worker.py),
+    // so the card without one is the likely card, and the answer, when it
+    // comes, puts the right one in its place (same card id). It showed
+    // nothing, and the status said why was "not here yet" though the
+    // meeting kept it (review, round 11).
+    const saved = job.stale && (job.handover || job.state !== 'failed' || ctx.state.transcript || job.error)
       ? failureOutcome(job, Boolean(ctx.state.transcript))
       : null;
     if (saved) {
@@ -500,6 +507,7 @@ async function pollOnce() {
     job = await ctx.api.getJobStatus(jobId);
   } catch (err) {
     if (gen !== pollGeneration) return; // polling stopped/superseded meanwhile
+    if (aiAsking) return; // Retry is being asked: the next look says how it went
     // 401/404 cannot heal on their own — stop instead of spinning forever.
     if (/returned 401 /.test(err.message)) {
       stopPolling();
@@ -580,6 +588,10 @@ async function pollOnce() {
   }
   if (gen !== pollGeneration) return; // stale response — a newer one already won
   if (ctx.state.job !== jobRef) return; // meeting was replaced mid-flight
+  // Asked before Retry went in, it is the old failure: it put the old reason
+  // back on the status line for seconds while Retry was being asked (review,
+  // round 11). The look after it says how the re-run goes.
+  if (aiAsking) return;
   clearProblem('drive-signed-out');
   ctx.driveSignedOut = false;
   if (ctx.homeQuiet) {
@@ -613,7 +625,9 @@ async function pollOnce() {
   if (job.transcript) {
     // Not over the meeting's own copy on the look for a reason: its names
     // may have been fixed here when the home PC's rewrite failed.
-    if (!(reasonOnly && ctx.state.transcript)) ctx.state.transcript = job.transcript;
+    // Nor while fixes made here wait to be sent (nameFix.sendPendingNames).
+    const namesWaiting = Array.isArray(ctx.state.job.namesPending) && ctx.state.job.namesPending.length > 0;
+    if (!((reasonOnly || namesWaiting) && ctx.state.transcript)) ctx.state.transcript = job.transcript;
     // First-run checklist: the pipeline has produced a transcript once.
     try {
       localStorage.setItem(FIRST_TRANSCRIPT_KEY, '1');
@@ -1068,10 +1082,29 @@ export async function startAi() {
   const jobId = ctx.state.job && ctx.state.job.id;
   if (!jobId || !ctx.api || typeof ctx.api.retrySummary !== 'function') return;
   if (aiAsking) return;
+  // One put in by the owner after the AI failed (Import AI output, or
+  // typed) is theirs: a re-run that works replaces it, so it asks (review,
+  // round 11: Retry replaced an imported summary unasked).
+  if (ctx.state.job.summaryError && summarized(ctx.state.summary) &&
+      !confirm('Run the AI again? If it works, its summary replaces the one on screen.')) {
+    return;
+  }
   aiAsking = true;
   updateButtons(ctx);
   setStatus('Asking the home PC to run the AI…', { busy: true });
   try {
+    if (Array.isArray(ctx.state.job.namesPending) && ctx.state.job.namesPending.length) {
+      try {
+        await sendPendingNames(ctx);
+      } catch (err) {
+        setStatus('');
+        showError(
+          'The names fixed on this laptop have not reached the home PC yet, so the AI would run on the old ' +
+            `names. Try again when the home PC answers. (${err && err.message ? err.message : err})`
+        );
+        return;
+      }
+    }
     await ctx.api.retrySummary(jobId);
     // The meeting on screen may have changed while it asked.
     if (!ctx.state.job || ctx.state.job.id !== jobId) return;

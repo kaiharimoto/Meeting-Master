@@ -11,6 +11,25 @@ let onApplied = null;
 let onStartAi = null;
 let backdrop, rowsHost, noteEl, applyBtn, applyAiBtn;
 
+/**
+ * Name fixes saved here that the home PC has not taken (Fix names: "Saved
+ * locally, but the server rewrite failed"), sent again in the order they were
+ * made. Start AI and Retry call it first: the AI reads the home PC's
+ * transcript, so it ran on the old names, and its answer put "Jon" back over
+ * "John" (review, round 11). Throws while the home PC still cannot take them.
+ */
+export async function sendPendingNames(c) {
+  const job = c.state.job;
+  if (!job || !Array.isArray(job.namesPending) || typeof c.api.applyJobNames !== 'function') return;
+  while (job.namesPending.length) {
+    await c.api.applyJobNames(job.id, job.namesPending[0]);
+    job.namesPending.shift();
+    c.persist();
+  }
+  delete job.namesPending;
+  c.persist();
+}
+
 export function initNameFix(context, opts) {
   ctx = context;
   onApplied = (opts && opts.onApplied) || function () {};
@@ -180,10 +199,15 @@ async function apply(startAiAfter) {
   }
   const jobId = state.job && state.job.id;
   if (jobId && ctx.api && typeof ctx.api.applyJobNames === 'function') {
+    // Behind any fixes the home PC has not taken yet, in the order made.
+    if (Object.keys(rawMapping).length) {
+      state.job.namesPending = [...(Array.isArray(state.job.namesPending) ? state.job.namesPending : []), rawMapping];
+    }
     try {
-      await ctx.api.applyJobNames(jobId, rawMapping);
+      await sendPendingNames(ctx);
     } catch (err) {
-      noteEl.textContent = `Saved locally, but the server rewrite failed: ${err.message}`;
+      noteEl.textContent = `Saved locally, but the server rewrite failed: ${err.message} — ` +
+        'the fixes are sent again before the AI next runs.';
       ctx.persist();
       onApplied(mapping.size);
       return; // keep the modal open so the operator sees the warning

@@ -24,7 +24,7 @@ const FIRST_MS = 15 * 1000;
 
 /**
  * @param {object} deps
- * @param {() => {following(): string[], settled(rid, state): void}} deps.jobs
+ * @param {() => {following(): string[], settled(rid, state, opts): void, stamp?(): number}} deps.jobs
  * @param {(jobId: string) => Promise<object>} deps.getJob
  * @param {(jobId: string, job: object) => void} deps.observe  the notifier
  * @param {() => boolean} deps.ready  is this laptop connected to Drive?
@@ -41,6 +41,7 @@ function createFollower({ jobs, getJob, observe, ready, everyMs = EVERY_MS, firs
       const map = jobs();
       for (const jobId of map.following()) {
         let job;
+        const askedAt = typeof map.stamp === 'function' ? map.stamp() : undefined;
         try {
           job = await getJob(jobId);
         } catch {
@@ -48,7 +49,7 @@ function createFollower({ jobs, getJob, observe, ready, everyMs = EVERY_MS, firs
         }
         if (!job || !job.state) continue;
         observe(jobId, job);
-        if (SETTLED.has(job.state)) map.settled(jobId.slice('drive:'.length), job.state);
+        if (SETTLED.has(job.state)) map.settled(jobId.slice('drive:'.length), job.state, { askedAt });
       }
     } finally {
       running = false;

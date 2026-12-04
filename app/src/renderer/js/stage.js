@@ -178,11 +178,21 @@ function nextStep(stage) {
       }
       return ['The home server is working on it — progress shows below.', null];
     case 'review':
+      if (!summarized(s.summary) && s.job && s.job.summaryError) {
+        // Opened before its transcript was fetched (the home PC asleep), it
+        // read "Review the results, then generate the PDF", Generate PDF
+        // promoted, beside a card saying the AI failed (review, round 11).
+        return s.transcript
+          ? ['The AI step failed — the transcript is safe. What to do is under Generate.', null]
+          : ['The AI step failed — the transcript is safe on the home PC and comes over when it answers. ' +
+              'What to do is under Generate.', null];
+      }
       if (s.transcript && !summarized(s.summary)) {
-        if (s.job && s.job.summaryError) {
-          return ['The AI step failed — the transcript is safe. What to do is under Generate.', null];
-        }
         return ['Transcript ready — check the names, then Start AI.', 'start-ai-btn'];
+      }
+      if (!s.transcript && !summarized(s.summary) && !s.pdfPath && s.job && s.job.id) {
+        // Finished, and nothing of it here yet: there is nothing to review.
+        return ['The notes are ready on the home PC — they come over when it answers.', null];
       }
       if (summarized(s.summary) && !s.pdfPath) {
         return ['Summary ready — review it, then generate the PDF.', 'generate-pdf-btn'];

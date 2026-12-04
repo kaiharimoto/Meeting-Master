@@ -260,7 +260,7 @@ test('the main process tells the window where followed jobs stand, and opens the
   // The window's own look settles a finished Drive job too, or notes watched
   // arriving and the app closed within the follower's minute were announced
   // again on the next launch (found by review).
-  assert.match(ipc, /handle\(CHANNELS\.JOB_STATUS[\s\S]*?isDriveId\(jobId\) && job && FOLLOW_SETTLED\.has\(job\.state\)[\s\S]*?\.settled\(ridOf\(jobId\), job\.state\)/);
+  assert.match(ipc, /handle\(CHANNELS\.JOB_STATUS[\s\S]*?isDriveId\(jobId\) && job && FOLLOW_SETTLED\.has\(job\.state\)[\s\S]*?\.settled\(ridOf\(jobId\), job\.state, \{ askedAt \}\)/);
   const home = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'main', 'homeClient.js'), 'utf8');
   assert.match(home, /link\.getJobs\(\)\.sent\(rid, title\)/);
 });
@@ -490,6 +490,57 @@ test('a re-run on a meeting sent more than a week ago is followed: the re-run is
   now += 30 * 24 * 60 * 60 * 1000;
   jobs.rerun('ra');
   assert.deepEqual(jobs.following(), ['drive:ra']);
+});
+
+test('an old "ready" asked for before a Retry and answered after it settles nothing', async () => {
+  // Found by review (round 11): the window's look at a just-reopened failed
+  // meeting was still out when the owner pressed Retry; its old answer landed
+  // after, marked the re-run settled while the home PC was summarizing, and
+  // the re-run was never followed or announced.
+  let now = 1_000_000;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'follow-'));
+  const jobs = createJobMap(path.join(dir, 'jobs.json'), () => now);
+  jobs.sent('ra', 'Bed management');
+  jobs.resolved('ra', 'job-1');
+  jobs.settled('ra', 'ready');
+  // The window's look is asked…
+  now += 1000;
+  const asked = jobs.stamp();
+  // …Retry goes in before it answers…
+  now += 1000;
+  jobs.rerun('ra');
+  // …and the old answer lands.
+  now += 1000;
+  jobs.settled('ra', 'ready', { askedAt: asked });
+  assert.deepEqual(jobs.following(), ['drive:ra'], 'the re-run is still followed');
+  // The follower's own look, asked after the Retry, settles it as usual.
+  let state = 'ready';
+  let lateAnswer = null;
+  const follower = createFollower({
+    jobs: () => jobs,
+    getJob: async (id) => {
+      if (lateAnswer) { const a = lateAnswer; lateAnswer = null; await a(); }
+      return { id, state, summary: { a: 1 } };
+    },
+    observe: () => {},
+    ready: () => true,
+  });
+  // A follower look asked before a second Retry is no different.
+  lateAnswer = async () => { now += 1000; jobs.rerun('ra'); now += 1000; };
+  await follower.tick();
+  assert.deepEqual(jobs.following(), ['drive:ra'], 'the follower\'s stale answer settles nothing either');
+  now += 1000;
+  state = 'ready';
+  await follower.tick();
+  assert.deepEqual(jobs.following(), [], 'a look asked after the re-run settles it');
+});
+
+test('the window\'s own look passes the time it was asked to the record (ipc.js)', () => {
+  const ipc = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'main', 'ipc.js'), 'utf8');
+  const handler = ipc.slice(ipc.indexOf('handle(CHANNELS.JOB_STATUS'), ipc.indexOf('const follower = createFollower'));
+  assert.ok(handler.indexOf('.stamp()') >= 0 && handler.indexOf('.stamp()') < handler.indexOf('homeClient.getJob(jobId)'),
+    'the time is taken before the look is asked');
+  assert.match(handler, /\.settled\(ridOf\(jobId\), job\.state, \{ askedAt \}\)/);
 });
 
 test('a copy that cannot be written does not fail the save it copies', (t) => {

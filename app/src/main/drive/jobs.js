@@ -147,9 +147,20 @@ function createJobMap(file, now = () => Date.now()) {
     },
     /** The job reached a state it will not leave by itself (ready, failed…):
      *  nothing more to follow in the background. */
-    settled(rid, state) {
+    /** The time on this record's clock, taken before a look at a job: what
+     *  `settled` is given, so it can tell an answer asked before a re-run. */
+    stamp() {
+      return now();
+    },
+    /** `askedAt`: when the look that found it settled was asked (`stamp`).
+     *  One asked before a re-run is that run's old "ready" landing late, and
+     *  settles nothing: it marked the new run settled while the home PC was
+     *  still summarizing, so it was never followed or announced (review,
+     *  round 11). The next look settles it. */
+    settled(rid, state, { askedAt } = {}) {
       const data = load();
       if (!data[rid] || data[rid].settled) return;
+      if (askedAt !== undefined && data[rid].rerunAt !== undefined && askedAt < data[rid].rerunAt) return;
       data[rid].settled = String(state);
       save(data);
     },
@@ -162,6 +173,7 @@ function createJobMap(file, now = () => Date.now()) {
       if (!data[rid] || data[rid].error) return;
       delete data[rid].settled;
       data[rid].at = now();
+      data[rid].rerunAt = data[rid].at;
       save(data);
     },
     /** Every recording sent through Drive in the last `withinMs` that has not

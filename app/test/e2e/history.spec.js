@@ -63,3 +63,31 @@ test('save the current meeting to history and reopen it', async ({ page }) => {
   await expect(page.locator('#meeting-title-input')).toHaveValue('Alpha Review');
   await expect(page.locator('#card-list .qa-card')).toHaveCount(1);
 });
+
+test('Open on the meeting already on screen keeps what was added since, and updates its copy', async ({ page }) => {
+  // Found by review (round 11): History's copy is older than the meeting on
+  // screen (in the Drive flow it always is: opened from the notification,
+  // then added to), and Open put it over the owner's changes, unasked.
+  await page.getByRole('button', { name: 'History' }).click();
+  await page.getByRole('button', { name: 'Save current' }).click();
+  await page.locator('#history-close-btn').click();
+
+  await page.locator('#meeting-title-input').fill('Alpha Review — with the ward leads');
+  await page.locator('#meeting-title-input').blur();
+  await page.evaluate(() => {
+    const s = JSON.parse(localStorage.getItem('meetingmaster.meeting.v1'));
+    if (s.details.title !== 'Alpha Review — with the ward leads') throw new Error('the edit was not kept');
+  });
+
+  page.on('dialog', (d) => { throw new Error(`no confirm expected: ${d.message()}`); });
+  await page.getByRole('button', { name: 'History' }).click();
+  await expect(page.locator('.history-row').first()).toContainText('Alpha Review');
+  await page.locator('.history-row').first().getByRole('button', { name: 'Open' }).click();
+  await expect(page.locator('#history-modal')).toBeHidden();
+  await expect(page.locator('#meeting-title-input')).toHaveValue('Alpha Review — with the ward leads');
+  await expect(page.locator('#card-list .qa-card')).toHaveCount(1);
+
+  await page.getByRole('button', { name: 'History' }).click();
+  await expect(page.locator('.history-row')).toHaveCount(1);
+  await expect(page.locator('.history-row').first()).toContainText('with the ward leads');
+});
