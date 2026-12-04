@@ -1289,6 +1289,28 @@ test('a point that already names its owner does not name them twice', async ({ p
   expect(texts).toContain('Sister Okafor: Sister Mary runs the ward round');
 });
 
+test('each spelled-out title before a name is a title, not the name', async ({ page }) => {
+  // Found by review (round 11): only "Sister" was held by a test, so
+  // dropping any other title from HONORIFICS failed nothing. Each one read
+  // as the owner's name hides the owner of a point that names someone else.
+  const P = (kind, text, at, who) => ({ kind, text, at, short: '', who, link: '' });
+  await boot(page, state({
+    map: { upTo: 20, subjects: [{ id: 's1', title: 'Ward walk', visits: [0], points: [
+      P('action', 'Doctor Mary signs the night orders', 2, 'Doctor Okafor'),
+      P('action', 'Professor Lee chairs the audit', 3, 'Professor Okafor'),
+      P('action', 'Matron Ruth walks the ward', 4, 'Matron Okafor'),
+    ] }, { id: 's2', title: 'Drug fridge', visits: [6], points: [
+      P('action', 'Nurse Ruth checks the drug fridge', 7, 'Nurse Okafor'),
+    ] }] },
+    now: null,
+  }));
+  const texts = await page.locator('.ch .pt').evaluateAll((els) => els.map((e) => e.textContent.trim()));
+  expect(texts).toContain('Doctor Okafor: Doctor Mary signs the night orders');
+  expect(texts).toContain('Professor Okafor: Professor Lee chairs the audit');
+  expect(texts).toContain('Matron Okafor: Matron Ruth walks the ward');
+  expect(texts).toContain('Nurse Okafor: Nurse Ruth checks the drug fridge');
+});
+
 test("only the owner's name, before a comma and capitalised, names them", async ({ page }) => {
   // Found by review (round 10): neither rule was held by a test. "Ward"
   // after the comma, or a lowercase "pharmacy", is no name, and reading

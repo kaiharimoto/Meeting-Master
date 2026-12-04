@@ -2905,7 +2905,7 @@ def test_rule3_a_rename_with_nothing_new_in_it_needs_only_one_copied_point():
     "Float pool: not more than 6 nurses per shift",
 ])
 @pytest.mark.parametrize("slip", [0, 1])
-def test_rule6_a_cap_copied_as_no_more_than_is_one_decision(copy, slip):
+def test_rule5_a_cap_copied_as_no_more_than_is_one_decision(copy, slip):
     """Found by review (round 10): "no more than" was read as a "not", so the
     model's reworded copy of a cap was kept beside it, taking one of the
     subject's three places."""
@@ -2935,6 +2935,16 @@ def test_rule5_a_bound_is_not_an_overturn_but_a_not_still_is():
     ("Book agency nurses for ICU nights", "", "Do not book agency porters for ICU nights"),
     ("Hire two pharmacy technicians", "", "Do not hire two radiology technicians"),
     ("Open the discharge lounge at 9am", "", "Do not open the staff lounge at 9am"),
+    # Found by review (round 11, Q1): a capital mid-sentence was read as a
+    # new owner named for it, so these were still retired. Departments,
+    # staff banks, suppliers and named rooms are written with capitals.
+    ("Approve the pharmacy budget for Q1", "", "Do not approve the Radiology budget for Q1"),
+    ("Book agency nurses for ICU nights", "", "Do not book Bank nurses for ICU nights"),
+    ("Renew the catering contract for one year", "", "Do not renew the Sodexo contract for one year"),
+    ("Hire two pharmacy technicians", "", "Do not hire two Radiology technicians"),
+    ("Open the discharge lounge at 9am", "", "Do not open the Maple lounge at 9am"),
+    ("Approve overtime for night nurses", "", "Do not approve overtime for Theatres nurses"),
+    ("Approve overtime for night nurses", "", "Do not approve overtime for night Porters"),
 ])
 @pytest.mark.parametrize("copied", [True, False], ids=["model-kept-it", "model-dropped-it"])
 def test_rule5_a_no_for_another_thing_in_its_place_leaves_the_decision(old, ow, new, copied):
@@ -2949,29 +2959,58 @@ def test_rule5_a_no_for_another_thing_in_its_place_leaves_the_decision(old, ow, 
     assert [p.text for p in out.subjects[0].points] == [old, new]
 
 
-@pytest.mark.parametrize("old,who,copy", [
-    ("Tom no longer covers Dec 25", "Tom", "Tom will not cover Dec 25"),
-    ("Tom will not cover Dec 25", "Tom", "Tom no longer covers Dec 25"),
-    ("Add a triage nurse in the ED", "", "Triage nurse for the ED approved"),
-    ("Add a triage nurse in the ED", "", "ED gets a triage nurse"),
-    ("Add two night nurses to Ward 4B", "", "Two night nurses for Ward 4B"),
-    ("Hire two more night porters", "", "Two night porters to be hired"),
-    ("Visitor restrictions lifted on Ward 4B", "", "Ward 4B visitor restrictions end"),
-    ("Night porter hiring paused", "", "Night porter hiring on hold"),
+@pytest.mark.parametrize("old,who,copy,shown", [
+    ("Tom no longer covers Dec 25", "Tom", "Tom will not cover Dec 25", "copy"),
+    ("Tom will not cover Dec 25", "Tom", "Tom no longer covers Dec 25", "copy"),
+    ("Add a triage nurse in the ED", "", "Triage nurse for the ED approved", "old"),
+    ("Add a triage nurse in the ED", "", "ED gets a triage nurse", "old"),
+    ("Add two night nurses to Ward 4B", "", "Two night nurses for Ward 4B", "old"),
+    ("Hire two more night porters", "", "Two night porters to be hired", "old"),
+    ("Hire 2 night porters", "", "Two night porters to be hired", "copy"),
+    ("Visitor restrictions lifted on Ward 4B", "", "Ward 4B visitor restrictions end", "copy"),
+    ("Night porter hiring paused", "", "Night porter hiring on hold", "copy"),
 ])
-def test_rule5_the_models_copy_at_its_own_minute_shows_once(old, who, copy):
+def test_rule5_the_models_copy_at_its_own_minute_shows_once(old, who, copy, shown):
     """Found by review (round 10): a copy at the decision's own minute had to
     match its quantity words ("add", "more") and its "no longer", so ordinary
     rewordings showed twice and, in a full subject, pushed a real decision
     off the TV. A copy that names an earlier one ("another") or adds an "on
-    hold" is still not a copy."""
+    hold" is still not a copy.
+
+    Changed by review (round 11): a copy that drops "more" or "add" shows
+    once in the OLD words, not its own. In its own, the meeting's "Hire
+    three more night porters" later was "another one" beside it (_adds_to)
+    and never revised it (see the next test)."""
     kw = {"who": who} if who else {}
     prev = _map(_subj("s1", "Staffing", [0], _pt("decided", "Maria covers Dec 26", 1, who="Maria"),
                       _pt("decided", old, 3, **kw), _pt("decided", "Staff parking moves to Lot C", 5)), up_to=20)
     out = _reconcile(prev, [_subj("s1", "Staffing", [0], _pt("decided", "Maria covers Dec 26", 1, who="Maria"),
                                   _pt("decided", copy, 3, **kw), _pt("decided", "Staff parking moves to Lot C", 5))],
                      up_to=30)
-    assert [p.text for p in out.subjects[0].points] == ["Maria covers Dec 26", copy, "Staff parking moves to Lot C"]
+    middle = old if shown == "old" else copy
+    assert [p.text for p in out.subjects[0].points] == ["Maria covers Dec 26", middle, "Staff parking moves to Lot C"]
+
+
+@pytest.mark.parametrize("orig,copy,revised", [
+    ("Hire two more night porters", "Two night porters to be hired", "Hire three more night porters"),
+    ("Add two night nurses to Ward 4B", "Two night nurses for Ward 4B", "Add three night nurses to Ward 4B"),
+    ("Hire 2 night porters", "Two night porters to be hired", "Hire 3 night porters"),
+])
+@pytest.mark.parametrize("kept", [True, False], ids=["model-kept-it", "model-dropped-it"])
+def test_rule5_a_copy_that_dropped_more_can_still_be_revised(orig, copy, revised, kept):
+    """Found by review (round 11, Q5): "Hire two more night porters" copied
+    forward as "Two night porters to be hired" was shown in the copy's words,
+    and the meeting's "Hire three more night porters" later no longer
+    revised it: one said "more", the other not. The stale count stayed beside
+    its revision, and in a full subject pushed a real decision off."""
+    prev = _map(_subj("s1", "Night porters", [22], _pt("decided", orig, 24)), up_to=30)
+    first = _reconcile(prev, [_subj("s1", "Night porters", [22], _pt("decided", copy, 24))], up_to=40)
+    held = first.subjects[0].points[0].text
+    again = _map(_subj("s1", "Night porters", [22], _pt("decided", held, 24)), up_to=40)
+    # Kept, it is kept as the model copies: in the copy's words again.
+    pts = ([_pt("decided", copy, 24)] if kept else []) + [_pt("decided", revised, 76)]
+    out = _reconcile(again, [_subj("s1", "Night porters", [22, 75], *pts)], up_to=85)
+    assert [p.text for p in out.subjects[0].points] == [revised]
 
 
 @pytest.mark.parametrize("old,new", [
@@ -2994,6 +3033,13 @@ def test_rule5_another_or_an_on_hold_a_minute_early_is_no_copy(old, new):
     ("Badge go-live set for Jan 12", "point", "Feb badge go-live on hold"),
     ("Theatre lists cut on Friday", "point", "Monday theatre list cuts cancelled"),
     ("Weekend discharges start in January", "open", "Do weekend discharges still start in March?"),
+    # Found by review (round 11, Q2): "for" and "by" were read as how long a
+    # postponement runs, so the month they name was not counted.
+    ("Annual leave frozen for December", "point", "Leave freeze lifted for January"),
+    ("Annual leave frozen for December", "point", "Leave freeze for January lifted"),
+    ("Annual leave frozen for December", "decided", "Annual leave freeze for January lifted"),
+    ("Theatre lists cut on Friday", "point", "Theatre list cuts cancelled for Monday"),
+    ("Weekend discharges start in January", "open", "Do weekend discharges still start by March?"),
 ])
 @pytest.mark.parametrize("copied", [True, False], ids=["model-kept-it", "model-dropped-it"])
 def test_rule5_a_call_off_for_another_month_or_day_leaves_the_decision(old, kind, new, copied):
@@ -3072,3 +3118,110 @@ def test_rule5_a_call_off_shares_two_words_and_takes_back_decisions_only():
     prev = _map(_subj("s1", "Falls", [0], _pt("action", "Dev audits the bed alarms", 3, who="Dev")), up_to=20)
     out = _reconcile(prev, [_subj("s1", "Falls", [0, 22], _pt("point", "Bed alarm audit on hold", 23))], up_to=30)
     assert "Dev audits the bed alarms" in [p.text for p in out.subjects[0].points]
+
+
+# ---- Round 11 (facts): overturns said with a when; copies that drop "on hold";
+# a rename reworded at its minute; "no longer than"
+
+@pytest.mark.parametrize("old,new", [
+    ("Approve weekend overtime for ICU nurses", "No weekend overtime for ICU nurses this month"),
+    ("Approve weekend overtime for ICU nurses", "No weekend overtime for ICU nurses until March"),
+    ("Approve weekend overtime for ICU nurses", "No weekend overtime for ICU nurses this quarter"),
+    ("Approve agency cover for theatre nights", "No agency cover for theatre nights yet"),
+    ("Approve agency cover for theatre nights", "No agency cover for theatre nights again"),
+    ("Open the discharge lounge on weekends", "Discharge lounge not opening on weekends yet"),
+    ("Renew the catering contract for one year", "No catering contract renewal for one year for now"),
+])
+@pytest.mark.parametrize("copied", [True, False], ids=["model-kept-it", "model-dropped-it"])
+def test_rule5_an_overturn_that_says_when_retires_the_decision(old, new, copied):
+    """Found by review (round 11, Q7): any word an overturn added counted as
+    another thing put in place of the verb it left out, so a reversal that
+    said when ("this month", "until March", "yet") stood beside the decision
+    it reversed and, in a full subject, pushed a real decision off."""
+    prev = _map(_subj("s1", "Planning", [0], _pt("decided", old, 3)), up_to=20)
+    pts = ([_pt("decided", old, 3)] if copied else []) + [_pt("decided", new, 23)]
+    out = _reconcile(prev, [_subj("s1", "Planning", [0, 22], *pts)], up_to=30)
+    assert [p.text for p in out.subjects[0].points] == [new]
+
+
+@pytest.mark.parametrize("tail", ["after all", "anymore", "either", "yet"])
+def test_rule5_a_word_that_names_nothing_in_place_of_the_missing_one_is_still_an_overturn(tail):
+    """Lined up word by word, "after" (all), "anymore", "either" and "yet"
+    can stand where "nights" stood; they name no other thing."""
+    prev = _map(_subj("s1", "Holiday cover", [0], _pt("decided", "Tom covers Dec 25 nights", 3, who="Tom")),
+                up_to=20)
+    new = f"Tom will not cover Dec 25 {tail}"
+    out = _reconcile(prev, [_subj("s1", "Holiday cover", [0, 22], _pt("decided", new, 23, who="Tom"))], up_to=30)
+    assert [p.text for p in out.subjects[0].points] == [new]
+
+
+def test_rule5_an_overturn_may_leave_out_one_word_never_two():
+    """ARCH rule 5: all of the decision's words, or all but one when it has
+    four or more. Two left out may be a wider rule or another one."""
+    from app.pipeline.livemap import _overturned
+
+    assert _overturned("Approve overtime for ICU night nurses", "No overtime for ICU night nurses")
+    assert not _overturned("Approve overtime for ICU night nurses", "No overtime for nurses")
+    assert not _overturned("Approve overtime for ICU night nurses", "No overtime for night nurses")
+
+
+@pytest.mark.parametrize("old,copy", [
+    ("Night porter hiring on hold", "Hire night porters"),
+    ("Weekend elective lists cancelled", "Weekend elective lists go ahead"),
+    ("Badge go-live postponed", "Badge go-live set"),
+    ("Visitor restrictions lifted on Ward 4B", "Visitor restrictions on Ward 4B"),
+    ("Agency booking suspended for ICU", "Agency booking for ICU"),
+])
+def test_rule5_a_copy_never_drops_an_on_hold(old, copy):
+    """Found by review (round 11, Q3): a copy could not ADD an "on hold", but
+    could drop one, so the model's copy at the decision's minute replaced it
+    with its opposite. Rule 6 never folds a point that says it is off with
+    one that does not; rule 5 holds the same line."""
+    prev = _map(_subj("s1", "Staffing", [0], _pt("decided", "Maria covers Dec 26", 1, who="Maria"),
+                      _pt("decided", old, 3)), up_to=20)
+    out = _reconcile(prev, [_subj("s1", "Staffing", [0], _pt("decided", "Maria covers Dec 26", 1, who="Maria"),
+                                  _pt("decided", copy, 3))], up_to=30)
+    assert old in [p.text for p in out.subjects[0].points]
+
+
+@pytest.mark.parametrize("old_title,old_point,new_title,new_point", [
+    ("Vacation requests", "14 PTO requests pending approval", "PTO approval backlog", "Backlog of 14 leave requests"),
+    ("Vacation requests", "14 PTO requests pending approval", "PTO approval backlog", "14 requests awaiting approval"),
+    ("Sepsis audit", "Sepsis bundle compliance at 71%", "Sepsis compliance", "Only 71% of patients got the bundle"),
+])
+def test_rule3_a_rename_that_rewords_its_point_at_its_minute_is_one_subject(old_title, old_point, new_title,
+                                                                             new_point):
+    """Found by review (round 11, Q6): under the same id at the same minute,
+    a rename whose one point the model reworded as it copied it was read as
+    a new subject: the old one came back beside it, the new one was put at
+    the mark, which nobody spoke at, and the point showed twice."""
+    prev = _map(_subj("s1", old_title, [11], _pt("point", old_point, 12)), _subj("s2", "Parking", [15]), up_to=20)
+    out = _reconcile(prev, [_subj("s1", new_title, [11], _pt("point", new_point, 12)),
+                            _subj("s2", "Parking", [15])], up_to=30)
+    assert [(s.id, s.title, s.visits, [p.text for p in s.points]) for s in out.subjects] == [
+        ("s1", new_title, [11], [new_point]), ("s2", "Parking", [15], [])]
+
+
+def test_rule3_a_figure_alone_in_common_at_the_minute_is_not_a_rename():
+    """The looser test of a reworded copy needs a word as well as the figure:
+    "Budget approved for Dec 25" at "Holiday cover"'s minute shares only a
+    date with Tom's night, and is another subject."""
+    prev = _map(_subj("s1", "Holiday cover", [0], _pt("decided", "Tom covers Dec 25", 2, who="Tom")), up_to=20)
+    out = _reconcile(prev, [_subj("s1", "Pharmacy budget", [0], _pt("point", "Budget approved for Dec 25", 2))],
+                     up_to=30)
+    titles = {s.title: [p.text for p in s.points] for s in out.subjects}
+    assert titles["Holiday cover"] == ["Tom covers Dec 25"]
+    assert titles["Pharmacy budget"] == ["Budget approved for Dec 25"]
+
+
+@pytest.mark.parametrize("bound", ["ED waits no longer than 4 hours", "ED waits kept under 4 hours"])
+def test_rule5_no_longer_than_is_a_bound_not_a_call_off(bound):
+    """Found by review (round 11, Q8): "no longer than" was a bound to
+    _negated but a call-off to _WITHDRAWN_RE, so the point "ED waits no
+    longer than 4 hours" called off the decision it restates, and the TV
+    lost its "decided" mark."""
+    old = "ED waits capped at 4 hours"
+    prev = _map(_subj("s1", "ED waits", [0], _pt("decided", old, 3)), up_to=20)
+    out = _reconcile(prev, [_subj("s1", "ED waits", [0, 22], _pt("decided", old, 3), _pt("point", bound, 23))],
+                     up_to=30)
+    assert ("decided", old) in [(p.kind, p.text) for p in out.subjects[0].points]

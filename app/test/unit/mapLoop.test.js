@@ -1350,6 +1350,45 @@ test('settings that cannot be read go to the log, and the map still runs with it
   assert.equal(h.calls.map.length, 1, 'with the defaults');
 });
 
+test('the closing rebuild waits for the LAST abandoned ask to be back, not the first', async (t) => {
+  // Found by review (round 11, G14): whenSettled() with no limit waits as
+  // long as the longest abandoned ask can still take (longestLeft), or the
+  // closing rebuild goes out beside the one still out.
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  gpuLock.resetForTests();
+  gpuLock.abandon(gpuLock.tryAcquire('questions'), 1000);
+  gpuLock.abandon(gpuLock.tryAcquire('map'), 3000);
+  let settled = false;
+  gpuLock.whenSettled().then(() => { settled = true; });
+  t.mock.timers.tick(2000);
+  await Promise.resolve();
+  assert.equal(settled, false, 'the 3 s ask could still be out');
+  t.mock.timers.tick(1100);
+  await Promise.resolve();
+  assert.equal(settled, true);
+});
+
+test('a limit that is not a positive number falls back to the defaults', async (t) => {
+  // Found by review (round 11, G15): abandon() with a bad limit remembers
+  // the ask for ABANDONED_MAX_MS, and whenSettled() with one waits for the
+  // longest left, instead of forgetting the ask or waiting for nothing.
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  for (const bad of [0, -5, NaN, 'soon', undefined]) {
+    gpuLock.resetForTests();
+    gpuLock.abandon(gpuLock.tryAcquire('map'), bad);
+    let settled = false;
+    gpuLock.whenSettled(bad).then(() => { settled = true; });
+    t.mock.timers.tick(gpuLock.ABANDONED_MAX_MS - 1000);
+    await Promise.resolve();
+    assert.equal(gpuLock.isSettled(), false, `abandon(${String(bad)}) remembers it`);
+    assert.equal(settled, false, `whenSettled(${String(bad)}) waits for it`);
+    t.mock.timers.tick(2000);
+    await Promise.resolve();
+    assert.equal(settled, true, `whenSettled(${String(bad)}) stops waiting once it could be back`);
+    assert.equal(gpuLock.isSettled(), true);
+  }
+});
+
 test('an abandoned ask is waited for as long as its own limit, not a fixed figure', async (t) => {
   // Found by review: the wait was a fixed 210 s, while an ask's limit follows
   // the home server's LIVE_TIMEOUT_SEC and gets Drive's slack on top.

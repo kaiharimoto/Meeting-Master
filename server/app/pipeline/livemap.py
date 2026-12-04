@@ -31,6 +31,7 @@ it back each time. Ollama always, with the live model (see
 extract.warm_live_model for why).
 """
 
+import difflib
 import json
 import logging
 import re
@@ -998,7 +999,9 @@ def reconcile_map(
             # Nor can a subject nobody came back to have answered anything:
             # copied with only some of its points, it keeps the rest, unless
             # the model kept one in other words ("Are we short of beds or
-            # porters?" written down as "Beds or porters unclear").
+            # porters?" written down as "Beds or porters unclear", "14 PTO
+            # requests pending approval" at its minute as "Backlog of 14
+            # leave requests").
             entry["pinned"].extend(
                 pt for pt in old.points
                 if pt.kind not in _STICKY
@@ -1006,17 +1009,19 @@ def reconcile_map(
                 and not any(
                     _same_point(pt.text, g.text, exacting=pt.kind in _EXACTING or g.kind in _EXACTING)
                     or _about_same(pt.text, g.text)
+                    or (g.kind == pt.kind and _echoes(g, [pt]))
                     for g in entry["points"]
                 )
             )
         # Rule 5: the sticky points of what the model saw, after its own,
         # less any the model reworded or overturned.
-        sticky = _superseded_out(
+        sticky, recopied = _superseded_out(
             [pt for pt in (old.points if seen else []) if pt.kind in _STICKY and not _moved(pt, others, since)],
             entry["points"],
             old.points if seen else [],
         )
-        pool = entry["points"] + entry["pinned"] + sticky
+        own = [pt for pt in entry["points"] if not any(pt is r for r in recopied)]
+        pool = own + entry["pinned"] + sticky
         # Rule 5 again, for a model that KEPT the old decision beside the one
         # that replaced it (the prompt asks it to keep earlier decisions):
         # revised, called off or asked again later, it goes.
@@ -1102,8 +1107,13 @@ def _same_subject(p: dict, old: MapSubject, floor: int, news: bool) -> bool:
         # ``old`` never did: "Pharmacy budget review" at "Holiday cover"'s
         # minute 0, with a budget decision at 0, is another subject, under
         # the old id or not (rule 3's exception).
+        # A point the model reworded as it copied the subject forward, at
+        # the point's own minute, is still the old subject's (_echoes):
+        # "Vacation requests" renamed "PTO approval backlog", its "14 PTO
+        # requests pending approval" now "Backlog of 14 leave requests".
         or (set(old.visits) & set(p["visits"])
-            and all(_shares_point([pt], old.points) for pt in p["points"] if pt.at < floor))
+            and all(_shares_point([pt], old.points) or _echoes(pt, old.points)
+                    for pt in p["points"] if pt.at < floor))
         or _shares_point(p["points"], old.points)
         or _claims_its_past(p, old, floor)
     )
@@ -1178,6 +1188,33 @@ def _shares_point(points: list[MapPoint], old_points: list[MapPoint]) -> bool:
             exacting = pt.kind in _EXACTING or op.kind in _EXACTING
             if _same_point(pt.text, op.text, exacting=exacting) or _about_same(pt.text, op.text):
                 return True
+    return False
+
+
+def _echoes(pt: MapPoint, old_points: list[MapPoint]) -> bool:
+    """Is ``pt`` one of ``old_points`` copied at its own minute (give or take
+    the slip of a copy) in other words: the same figures, at least one, the
+    same ward or unit, and another word in common ("14 PTO requests pending
+    approval" → "Backlog of 14 leave requests", "Sepsis bundle compliance at
+    71%" → "Only 71% of patients got the bundle")? Looser than
+    _shares_point, so it only ever vouches for a subject the model kept
+    under its own id at its own minute, never for a new one dated there
+    ("Budget approved for Dec 25" at "Holiday cover"'s minute shares a date
+    with "Tom covers Dec 25", and no other word)."""
+    for op in old_points:
+        if abs(pt.at - op.at) > _SINCE_SLACK_MIN:
+            continue
+        a, b = _spell_dates(op.text), _spell_dates(pt.text)
+        if _labels(a) != _labels(b) or _codes(a) != _codes(b):
+            continue
+        wa, wb = _words(a), _words(b)
+        figures = _numbers(wa)
+        if not figures or figures != _numbers(wb):
+            continue
+        rest_a = {w for w in wa - figures if w not in _CALENDAR}
+        rest_b = {w for w in wb - figures if w not in _CALENDAR}
+        if rest_a - _unmatched(rest_a, rest_b):
+            return True
     return False
 
 
@@ -1534,7 +1571,8 @@ _REOPENED_RE = re.compile(
 )
 _WITHDRAWN_RE = re.compile(
     r"\b(?:on hold|paused|postponed|deferred|withdrawn|cancell?ed|scrapped|shelved|"
-    r"suspended|reversed|overturned|rescinded|called off|lifted|no longer)\b",
+    # "No longer than 4 hours" is a bound (_BOUND_RE), not a call-off.
+    r"suspended|reversed|overturned|rescinded|called off|lifted|no longer(?!\s+than))\b",
     re.IGNORECASE,
 )
 # What a decision asked again is asked with ("Do we still NEED night
@@ -1550,8 +1588,11 @@ _WITHDRAWN_WORDS = frozenset(
 )
 
 
+# How long a postponement runs: "on hold UNTIL April", "deferred TO next
+# month". Not "for" or "by": "Leave freeze lifted FOR January" is January's
+# freeze, not December's put off, and "start BY March" names the month.
 _HORIZON_RE = re.compile(
-    rf"\b(?:until|till|to|before|after|by|for)\s+(?:next\s+)?(?:{_CAL_ALT})\b\.?(?:\s+\d{{1,2}})?",
+    rf"\b(?:until|till|to|before|after)\s+(?:next\s+)?(?:{_CAL_ALT})\b\.?(?:\s+\d{{1,2}})?",
     re.IGNORECASE,
 )
 
@@ -1681,13 +1722,22 @@ def _copied(old: MapPoint, new: MapPoint) -> bool:
         and bool(_ANOTHER_RE.search(old.text)) == bool(_ANOTHER_RE.search(new.text))
         # A copy keeps its "not" (_about_same does not count it, because it
         # is also how an overturn is recognised; "no longer" is a "not"),
-        # and it does not call off what it copies: "on hold" is never
-        # added in a copy. It may word one already off in other words
-        # ("Visitor restrictions lifted" → "... restrictions end").
+        # and it neither calls off what it copies nor brings back what was
+        # off: "on hold" is never added in a copy, nor dropped ("Night porter
+        # hiring on hold" → "Hire night porters" is its opposite). One
+        # already off may say so in other words ("Visitor restrictions
+        # lifted" → "... restrictions end").
         and _negated(old.text) == _negated(new.text)
         and not (_withdrawn(new.text) and not _withdrawn(old.text))
+        and not (_withdrawn(old.text) and not (_withdrawn(new.text) or _ENDED_RE.search(new.text)))
         and _about_same(old.text, new.text)
     )
+
+
+# How a copy may say a thing is off in other words than _WITHDRAWN_RE's.
+_ENDED_RE = re.compile(
+    r"\b(?:end(?:s|ed)?|over|off|stopped|removed|dropped|halted|gone)\b", re.IGNORECASE
+)
 
 
 def _withdrawn(text: str) -> bool:
@@ -1715,34 +1765,55 @@ def _overturned(a: str, b: str) -> bool:
     if not wa or not wb or _numbers(wa) != _numbers(wb):
         return False
     missing = _unmatched(wa, wb)
-    return not missing or (len(wa) >= 4 and len(missing) <= 1 and not _put_in_place(a, b, missing))
+    return not missing or (len(wa) >= 4 and len(missing) <= 1 and not _put_in_place(a, b))
 
 
 # Words an overturn adds that name nothing: "Tom NO LONGER covers Dec 25",
-# "No agency nurses in ICU DURING holidays".
-_OVERTURN_FILLER = frozenset("longer anymore after during instead rather either".split())
+# "No agency nurses in ICU DURING holidays", "... YET", "... AGAIN".
+_OVERTURN_FILLER = frozenset("longer anymore after during instead rather either yet again".split())
+# Who has it now, said after the overturn: "Tom will not cover Dec 25; ANA
+# WILL", "..., Ana covers it", "... - Ana instead". The name stands for no
+# word of the decision's: it is a hand-on, not another thing in its place.
+_HAND_ON_TAIL_RE = re.compile(
+    r"\s*(?:[;,\u2013\u2014]|\s-)\s*(?:and\s+|but\s+|so\s+)?(?:[A-Z][a-z]+\s+)?[A-Z][a-z]+"
+    r"(?:\s+(?:will|does|can|takes|covers|steps|picks|has|gets|instead)\b[^;]*)?\s*[.!]?\s*$"
+)
 
 
-def _put_in_place(a: str, b: str, missing: set[str]) -> bool:
-    """Does ``b`` put another thing where ``a``'s one missing word was? Then
-    it is not ``a`` taken back but another decision: "Radiology budget not
-    approved for Q1" leaves "Pharmacy budget approved for Q1" standing, and
-    "Do not approve overtime for night porters" leaves the night nurses'.
-    A word left out with nothing in its place ("Tom will not cover Dec 25"
-    for "the Dec 25 night") is the same decision said shorter, and a new
-    owner named for it ("...; Ana will") is a hand-on, not another thing —
-    unless the word left out was a name too ("Maria will not cover the Dec
-    25 night" is Maria's, not Tom's)."""
-    extra = _unmatched(_words(b), _words(a)) - _OVERTURN_FILLER
-    if not extra:
-        return False
-    capital = re.compile(r"\b[A-Z][a-z]+\b")
-    named = set()
-    for m in capital.finditer(b):
-        if m.start() > 0:  # the first word of a sentence is capitalised anyway
-            named |= _words(m.group(0))
-    caps_a = set().union(*(_words(w) for w in capital.findall(a))) if capital.search(a) else set()
-    return not (extra <= named and not (missing & caps_a))
+def _in_order(text: str) -> list[str]:
+    """``text``'s significant words in the order said, its "not" left out."""
+    out = []
+    for token in _WORD_RE.findall(_NEGATION_RE.sub(" ", text)):
+        out.extend(_words(token))
+    return out
+
+
+def _put_in_place(a: str, b: str) -> bool:
+    """Does ``b`` put another thing where a word of ``a`` stood? Then it is
+    not ``a`` taken back but another decision: "Radiology budget not approved
+    for Q1" leaves "Pharmacy budget approved for Q1" standing, "Do not
+    approve overtime for night porters" (or "... for Theatres nurses") leaves
+    the night nurses', and "Maria will not cover the Dec 25 night" leaves
+    Tom's. The two are lined up word by word, so only a word that stands
+    where the missing one stood counts: one added beside it says when or how
+    long ("No weekend overtime for ICU nurses THIS MONTH", "... UNTIL
+    MARCH"), and a word left out with nothing in its place ("Tom will not
+    cover Dec 25" for "the Dec 25 night") is the same decision said shorter.
+    Capitals decide nothing: departments, staff banks and suppliers are
+    written with them. Who has it now, said after it ("...; Ana will"), is a
+    hand-on, not another thing."""
+    sa, sb = _in_order(a), _in_order(_HAND_ON_TAIL_RE.sub("", b))
+    for op, i1, i2, j1, j2 in difflib.SequenceMatcher(a=sa, b=sb, autojunk=False).get_opcodes():
+        if op != "replace":
+            continue
+        gone = [w for w in sa[i1:i2] if not any(_same_stem(w, o) for o in sb)]
+        came = [
+            w for w in sb[j1:j2]
+            if w not in _OVERTURN_FILLER and not any(_same_stem(w, o) for o in sa)
+        ]
+        if gone and came:
+            return True
+    return False
 
 
 # Words that say a point changes an earlier one rather than adding to it.
@@ -1817,15 +1888,26 @@ def _taken_over(old: MapPoint, new: MapPoint) -> bool:
     return _called_off(old, new)
 
 
-def _superseded_out(sticky: list[MapPoint], given: list[MapPoint], old_points: list[MapPoint]) -> list[MapPoint]:
-    """Rule 5's exception: the sticky points that still come back.
+def _superseded_out(
+    sticky: list[MapPoint], given: list[MapPoint], old_points: list[MapPoint]
+) -> tuple[list[MapPoint], list[MapPoint]]:
+    """Rule 5's exception: the sticky points that still come back, and the
+    model's copies that give way to them.
 
     A sticky point the model left out is dropped when the model put, in the
     same subject, a NEW point (one that is none of the old points reworded)
     that stands in for it (_replaces). Otherwise a decision restated in other
     words showed twice, an overturned or revised one stood beside the
     decision that replaced it, and either pushed a third decision off the
-    map. Each new point stands in for one old point at most."""
+    map. Each new point stands in for one old point at most.
+
+    One exception keeps the old words: the model's copy that dropped (or
+    added) "more" or "add". "Hire two more night porters" copied as "Two
+    night porters to be hired" is one decision, but the copy has lost what
+    the count was of, and the meeting's "Hire three more night porters"
+    later could no longer revise it (_adds_to): the stale count stayed
+    beside its revision. The decision keeps the words it was said in, and
+    the copy goes."""
     def restated(pt: MapPoint, others: list[MapPoint]) -> bool:
         return any(
             _same_point(pt.text, o.text, exacting=pt.kind in _EXACTING or o.kind in _EXACTING)
@@ -1833,7 +1915,7 @@ def _superseded_out(sticky: list[MapPoint], given: list[MapPoint], old_points: l
         )
 
     new = [g for g in given if not restated(g, old_points)]
-    keep = []
+    keep, recopied = [], []
     for pt in sticky:
         if restated(pt, given):
             keep.append(pt)  # the model kept it; rule 6 folds the two
@@ -1841,9 +1923,12 @@ def _superseded_out(sticky: list[MapPoint], given: list[MapPoint], old_points: l
         match = next((g for g in new if _replaces(pt, g)), None)
         if match is None:
             keep.append(pt)
-        else:
-            new.remove(match)
-    return keep
+            continue
+        new.remove(match)
+        if _copied(pt, match) and bool(_EXTRA_RE.search(pt.text)) != bool(_EXTRA_RE.search(match.text)):
+            keep.append(pt)
+            recopied.append(match)
+    return keep, recopied
 
 
 def _resolve_link(raw: str, own: str, alias: dict, final_ids: set, by_title: dict) -> str:

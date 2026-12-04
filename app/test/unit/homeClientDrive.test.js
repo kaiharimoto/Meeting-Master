@@ -561,4 +561,10 @@ test('an ask\'s longest wait counts Drive\'s slack, for the GPU lock to remember
   const { DRIVE_SLACK_MS } = homeClient.__test;
   assert.ok(homeClient.askLimitMs(250000) >= 250000 + DRIVE_SLACK_MS);
   assert.ok(homeClient.askLimitMs(110000) > 110000 + DRIVE_SLACK_MS - 1);
+  // Found by review (round 11, H3): a margin over the ask's own limit, for
+  // its abort to land and its `finally` to run before the lock forgets it.
+  const { driveTimeout } = homeClient.__test;
+  for (const ms of [110000, 250000, 5000]) {
+    assert.ok(homeClient.askLimitMs(ms) >= Math.max(ms, driveTimeout(ms)) + 5000, `margin at ${ms}`);
+  }
 });

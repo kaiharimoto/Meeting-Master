@@ -497,7 +497,10 @@ every answer against the previous map before it leaves, deterministically:
    its decision under Pharmacy. The same holds under the old subject's own
    id, and for a visit at exactly the old minute: a shared visit is a shared
    past only if every point the proposal dates in that past is one the old
-   subject said. One that lists the old minute AND a new one ("PTO approval backlog" at
+   subject said — reworded, or, under the old id at the point's own minute,
+   with its figures and another of its words ("14 PTO requests pending
+   approval" → "Backlog of 14 leave requests"; a date alone in common is
+   not enough). One that lists the old minute AND a new one ("PTO approval backlog" at
    11 and 20 for "Vacation requests" at 11) is the old subject renamed and
    come back; the words alone cannot tell that from a new subject that
    copied the old minute, and it is read as the rename. A subject the last rebuild caught as it began, with nothing said
@@ -538,10 +541,15 @@ every answer against the previous map before it leaves, deterministically:
    or more ("Tom will not cover Dec 25; Ana will" for "Tom covers the Dec 25
    night") — left out, never replaced by another: "Radiology budget not
    approved for Q1" is another budget than "Pharmacy budget approved for
-   Q1", "… for night porters" other staff than "… for night nurses", and
-   "Maria will not cover the Dec 25 night" Maria's, not Tom's. (A new owner
-   named for it, "…; Ana will", is a hand-on, not another thing.) Then the
-   new one stands, one for one. Rule 5 holds the same line
+   Q1", "… for night porters" (or "… for Theatres nurses") other staff than
+   "… for night nurses", and "Maria will not cover the Dec 25 night"
+   Maria's, not Tom's. The two are lined up word by word, so only a word
+   standing where the missing one stood replaces it; one added beside it
+   says when ("No weekend overtime for ICU nurses this month", "… until
+   March", "… yet"), and capitals decide nothing — departments, staff banks
+   and suppliers are written with them. (A new owner named after it, "…;
+   Ana will", is a hand-on, not another thing.) Then the new one stands, one
+   for one. Rule 5 holds the same line
    as rule 6, so a decision does not survive or vanish by whether the model
    copied it: "Approve overtime for weekdays" and "… for weekends", Tom's and
    Maria's night shifts, ICU's and ED's agency nurses, "night porters" and
@@ -551,9 +559,12 @@ every answer against the previous map before it leaves, deterministically:
    old one's minute (give or take the overlap, either way: copies are often
    dated a minute or two early), in the same ward or unit, with the same
    figures, the same "not" ("no longer" is one), no "on hold" it did not
-   have, no "another" or "second", and more than half the words — a
-   quantity word is how either may be put ("Add a triage nurse in the ED" →
-   "ED gets a triage nurse"), and one already off may say so in other words
+   have and none dropped ("Night porter hiring on hold" back as "Hire night
+   porters" is its opposite), no "another" or "second", and more than half
+   the words — a quantity word is how either may be put ("Add a triage nurse
+   in the ED" → "ED gets a triage nurse"), though the decision then keeps the
+   words it was said in, so a later "Hire three more night porters" still
+   revises "Hire two more", and one already off may say so in other words
    ("Visitor restrictions lifted" → "… restrictions end"): "Tom
    covers the Dec 25 night" back as "Tom takes the Dec 25 night shift", both
    at minute 3, is one decision; said twenty minutes later, it is new speech,
@@ -612,11 +623,15 @@ every answer against the previous map before it leaves, deterministically:
    nor its month or day ("January leave freeze lifted" is another freeze
    than December's, "Sunday … opening on hold" only Sunday's; a month added
    to a decision that named none is when it is looked at again, "Revisit
-   night porter hiring in January", and "on hold until April" says how
-   long) —
+   night porter hiring in January", and "on hold until April" or "deferred
+   to March" says how long; "for" and "by" do not, so "Leave freeze lifted
+   for January" is January's and "Do weekend discharges still start by
+   March?" asks about March) —
    the call-off may say less than the decision but nothing it does not ("Day
    porter hiring on hold" is another hire), and at least two words are
-   shared ("hire"/"hiring" and "frozen"/"freeze" are one word). Not caught:
+   shared ("hire"/"hiring" and "frozen"/"freeze" are one word). A bound is
+   not a call-off: "ED waits no longer than 4 hours" restates "ED waits
+   capped at 4 hours", as "no more than" and "no later than" do. Not caught:
    a change worded with none of the old one's words ("No more than 6 float
    nurses per shift" → "Float pool cap raised to 8 nurses"), which stays
    beside it. A subject with more
@@ -818,7 +833,11 @@ list. The key lists only the marks on screen, and the column is fitted again
 in the room a shorter key frees. A Text size or contrast change in the main
 window reaches an open map at once. `map.spec.js` pins the 15, 45 and 90-minute
 meetings, the two-hour one, and the regressions reviewers found, and runs the
-fit over forty seeded random maps against the rules above. The AHMC faces are
+fit over forty seeded random maps, checking on each that the column fits,
+that nothing lesser shows while a decision is out, that the current chapter
+shows a point, and the count line and the key. The finer order rules above
+(decisions and open questions ranking together, points before actions, bare
+chapters folding first) are not checked there, and no test holds them yet. The AHMC faces are
 bundled (`src/renderer/fonts/`, OFL 1.1), because the fit measures text and a
 wider fallback face would leave less room for what was decided. The column is
 light in every app theme, like the TV it is for, and still follows the
