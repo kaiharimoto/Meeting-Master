@@ -328,10 +328,12 @@ test('a meeting that ends with no map says why, and never "turn on Live transcri
   h = load();
   await startLoops(h);
   h.say(900);
-  h.replies.map.push(httpError(409), httpError(409));
+  h.replies.map.push(httpError(409), httpError(409), httpError(409), httpError(409));
   await advance(t, 5 * MIN);
   h.liveMap.stop();
   await settle();
+  // Busy is waited out a little after Stop (three tries in all), then said.
+  await advance(t, 2 * 30000);
   assert.equal(h.last().status.message, 'The meeting ended before a map could be built: the home server was busy with other work.');
 
   h = load();
@@ -463,7 +465,23 @@ test('a closing rebuild that fails keeps the map and says its last minutes are m
   assert.deepEqual(h.last().map, MAP_A);
   assert.equal(h.last().status.message,
     'The meeting has ended. Its last minutes could not be added to the map (home server not reachable).');
-  assert.equal(h.last().status.early, true, 'said over the map, not a plain "Ended"');
+  assert.equal(h.last().status.short, true, 'said over the map, not a plain "Ended"');
+  // The meeting did end: not the flag for a map that stopped during it.
+  assert.notEqual(h.last().status.early, true);
+});
+
+test('a closing rebuild whose AI answered without a map promises no next update', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const h = load();
+  await startLoops(h);
+  h.say(900);
+  await advance(t, 5 * MIN);
+  h.say(700);
+  h.replies.map.push(httpError(502, 'asking for the live map'));
+  h.liveMap.stop();
+  await settle();
+  assert.match(h.last().status.message, /could not be added to the map \(the AI/);
+  assert.doesNotMatch(h.last().status.message, /next update/);
 });
 
 test('a rebuild in flight at Stop lands, and the closing one goes on from where it stopped', async (t) => {
@@ -531,7 +549,7 @@ test('a closing answer after the next meeting started, or after idle(), does not
   }
 });
 
-test('a closing rebuild that finds the GPU taken does not queue, and says so', async (t) => {
+test('a closing rebuild that finds the GPU taken tries a few times, spaced out, then says so', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
   const h = load();
   await startLoops(h);
@@ -541,9 +559,52 @@ test('a closing rebuild that finds the GPU taken does not queue, and says so', a
   const held = gpuLock.tryAcquire('questions');
   h.liveMap.stop();
   await settle();
+  assert.equal(h.calls.map.length, 1, 'no ask while the lock is held, and no wait in line for it');
+  assert.equal(h.last().status.closing, true, 'still on its way');
+  await advance(t, 2 * 30000);
   assert.equal(h.calls.map.length, 1);
   assert.match(h.last().status.message, /last minutes could not be added to the map \(the home server was busy with other work\)/);
   gpuLock.release(held);
+});
+
+test('a closing rebuild that finds the GPU busy lands once it is free', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const h = load();
+  await startLoops(h);
+  h.say(900);
+  await advance(t, 5 * MIN);
+  h.say(700);
+  // The home server says busy once (a pipeline job finishing), then answers.
+  h.replies.map.push(httpError(409, 'asking for the live map'), MAP_B);
+  h.liveMap.stop();
+  await settle();
+  assert.equal(h.calls.map.length, 2);
+  assert.equal(h.last().status.closing, true);
+  await advance(t, 30000);
+  assert.equal(h.calls.map.length, 3, 'asked again after a wait');
+  assert.deepEqual(h.last().map, MAP_B);
+  assert.equal(h.last().status.message, 'The meeting has ended.');
+  assert.equal(gpuLock.heldBy(), null);
+});
+
+test('a closing rebuild waiting out a busy GPU gives way to the next meeting', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const h = load();
+  await startLoops(h);
+  h.say(900);
+  await advance(t, 5 * MIN);
+  h.say(700);
+  h.replies.map.push(httpError(409, 'asking for the live map'));
+  h.liveMap.stop();
+  await settle();
+  const asked = h.calls.map.length;
+  h.liveMap.start();
+  await settle();
+  await advance(t, 30000);
+  assert.ok(h.calls.map.every((c, i) => i < asked || c.payload.previous === null),
+    'nothing more of the last meeting was asked about');
+  assert.equal(h.liveMap.getState().map, null);
+  h.liveMap.stop();
 });
 
 test('no closing rebuild for a map that is off, a meeting with nothing new, or transcription lost', async (t) => {

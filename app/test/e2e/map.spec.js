@@ -1196,11 +1196,13 @@ test('after Stop the header says the last minutes are being added, then how far 
   await expect(page.locator('#map-rebuilt')).toHaveText('Map up to 10:30 · adding the last minutes');
   await push(page, { map: { ...NINETY, upTo: 94 }, status: { state: 'stopped', message: 'The meeting has ended.' } });
   await expect(page.locator('#map-rebuilt')).toHaveText('Map up to 10:34');
-  // It could not be added: said over the map, and the header no longer says "Ended".
-  await push(page, { status: { state: 'stopped', early: true,
+  // It could not be added: said over the map. The meeting did end, so the
+  // header still says so; only the map stopped short ("Map stopped" is for
+  // live transcription giving up DURING the meeting).
+  await push(page, { status: { state: 'stopped', short: true,
     message: 'The meeting has ended. Its last minutes could not be added to the map (home server not reachable).' } });
   await expect(page.locator('#map-status')).toContainText('Its last minutes could not be added');
-  await expect(page.locator('#map-elapsed')).toHaveText('Map stopped');
+  await expect(page.locator('#map-elapsed')).toHaveText('Ended');
 });
 
 test('a meeting that ended with no map says why, not to turn on Live transcript', async ({ page }) => {

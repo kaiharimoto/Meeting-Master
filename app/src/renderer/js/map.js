@@ -680,10 +680,11 @@ function renderStatus() {
   // Quiet by default: this hangs in a meeting room. Only the states that mean
   // "this is not working" get a line — and only once there is a map to keep
   // showing; before that, the body says it.
-  // So is a meeting that ended after the map had stopped: "Ended" alone would
-  // read as a map of the whole meeting.
+  // So is a meeting that ended after the map had stopped, or whose last
+  // minutes could not be added (`short`): "Ended" alone would read as a map
+  // of the whole meeting.
   const loud = ['error', 'off', 'waiting', 'lost'].includes(status.state) ||
-    (status.state === 'stopped' && Boolean(status.early));
+    (status.state === 'stopped' && Boolean(status.early || status.short));
   // The element is a permanent live region (map.html) and only its text
   // changes: unhiding a region and filling it in the same task is not
   // reliably announced. Empty, CSS takes it out of the layout.

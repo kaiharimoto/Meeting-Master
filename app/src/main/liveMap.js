@@ -127,6 +127,10 @@ const MIN_CLOSING_CHARS = 200;
 // A long outage leaves more than one rebuild's worth: caught up in order, to
 // a point. Past it the oldest of the backlog is what the map gets.
 const MAX_CLOSING_ASKS = 3;
+// A closing ask that finds the GPU busy tries again, this many times in all,
+// BUSY_RETRY_MS apart. After Stop nothing of this meeting's holds it, so it
+// is the home server finishing other work: worth a minute, not a queue.
+const CLOSING_BUSY_TRIES = 3;
 
 function setEmitter(fn) {
   emit = typeof fn === 'function' ? fn : () => {};
@@ -324,26 +328,37 @@ async function runClosing(c) {
   if (closing !== c) return;
   let failed = null;
   for (const chunk of excerpts) {
-    // A try, as every ask: what holds the lock now is a meeting started since.
-    const token = takeLock('map');
-    if (!token) {
-      failed = Object.assign(new Error('the GPU lock is held'), { status: 409 });
-      break;
-    }
-    try {
-      const result = await homeClient.postLiveMap(
-        { transcriptWindow: chunk.text, attendees: c.attendees, previous: map, elapsedMin: chunk.endMin },
-        cfg.clientTimeoutSec * 1000
-      );
+    let result = null;
+    for (let tries = 1; ; tries += 1) {
+      // A try, as every ask, never a wait in line: a few spaced tries, and a
+      // meeting started meanwhile takes the TV (`closing` is no longer this).
+      let err = null;
+      const token = takeLock('map');
+      if (!token) {
+        err = Object.assign(new Error('the GPU lock is held'), { status: 409 });
+      } else {
+        try {
+          result = await homeClient.postLiveMap(
+            { transcriptWindow: chunk.text, attendees: c.attendees, previous: map, elapsedMin: chunk.endMin },
+            cfg.clientTimeoutSec * 1000
+          );
+        } catch (e) {
+          err = e;
+        } finally {
+          dropLock(token);
+        }
+      }
       if (closing !== c) return;
-      keepMap(result);
-    } catch (err) {
+      if (!err) break;
+      if (err.status !== 409 || tries >= CLOSING_BUSY_TRIES) {
+        failed = err;
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, BUSY_RETRY_MS));
       if (closing !== c) return;
-      failed = err;
-      break;
-    } finally {
-      dropLock(token);
     }
+    if (failed) break;
+    keepMap(result);
   }
   closing = null;
   const had = Boolean(map && map.subjects && map.subjects.length);
@@ -352,11 +367,14 @@ async function runClosing(c) {
     return;
   }
   console.warn('[liveMap] closing rebuild failed:', short(failed));
-  const why = failed.status === 409 ? 'the home server was busy with other work' : failureKind(failed);
+  // `final`: there is no next update to promise after Stop.
+  const why = failed.status === 409 ? 'the home server was busy with other work' : failureKind(failed, { final: true });
   if (had) {
-    // `early`: the window says so over the map, rather than a plain "Ended"
-    // over a map that stops short of the end.
-    status('stopped', `The meeting has ended. Its last minutes could not be added to the map (${why}).`, { early: true });
+    // `short`: the window says so over the map, rather than a plain "Ended"
+    // over a map that stops short of the end. Not `early`: the meeting did
+    // end, and the header and the last line say so ("Ended", "Last
+    // discussed"); only its last minutes are missing.
+    status('stopped', `The meeting has ended. Its last minutes could not be added to the map (${why}).`, { short: true });
   } else if (failed.status === 409) {
     status('stopped', 'The meeting ended before a map could be built: the home server was busy with other work.');
   } else {
@@ -435,8 +453,9 @@ function short(err) {
 
 const VERSIONS_DIFFER = 'this laptop and the home PC run different versions of Notation — update both';
 
-/** What went wrong, in a few words with a next step where there is one. */
-function failureKind(err) {
+/** What went wrong, in a few words with a next step where there is one.
+ *  `final`: the meeting has ended, so nothing will try again. */
+function failureKind(err, { final = false } = {}) {
   const text = String((err && err.message) || '');
   const code = err && err.status;
   if (code === 401) return "the home server did not accept this laptop's connection code — paste it again in Settings";
@@ -446,6 +465,7 @@ function failureKind(err) {
   }
   if (code === 502 && /held no map/i.test(text)) {
     // The speech is kept: the mark moves on only when a rebuild lands.
+    if (final) return 'the AI answered without a map';
     return 'the AI answered without a map — the next update reads the same speech again';
   }
   if (code === 502) return 'the AI on the home server failed — see its log';
