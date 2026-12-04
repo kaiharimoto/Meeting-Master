@@ -377,12 +377,40 @@ a point can name another subject it links to. Under the map, the **Now line**:
 which subject the room is on, and what is being said about it, as of when. The
 Now line is a setting on the window (on by default), remembered per laptop.
 
-**Two asks, on two cadences.**
+**Two asks, on two cadences, and one at the end.**
 
 | Ask | Cadence | Window | Returns |
 | --- | --- | --- | --- |
 | Rebuild, `POST /live/map` | every `LIVE_MAP_REBUILD_SEC` (600 s); the first at min(5 min, interval) | everything said since the last rebuild, up to `LIVE_MAP_EXCERPT_CHARS`, with `[mm]` minute markers | the whole map |
+| Closing rebuild, the same route | once, at Stop | what was said since the last rebuild (up to three excerpts) | the whole map |
 | Now, `POST /live/now` | every `LIVE_NOW_INTERVAL_SEC` (120 s); the first at 60 s | the last ~2,500 characters | one line |
+
+**The closing rebuild.** Without it the map stopped at the last ten-minute
+mark, and whatever the meeting decided in its last minutes — often the minutes
+that matter — was never on it, under a header that said *Ended*. At Stop,
+`liveMap.stop()` reads the speech since the last rebuild while the transcript
+still exists (`ipc.js` stops the map before the transcriber), and sends it as
+one more rebuild; the header reads *Map up to … · adding the last minutes*
+meanwhile. A rebuild in flight at Stop lands after all — it is this meeting's
+map — and the closing one goes on from where it stopped, or from the mark if
+it failed. It takes the GPU lock like any ask and never queues for it. Its
+answer is kept only while it is still the closing under way: a meeting started
+since, or `idle()`, has the TV now. If it fails, the map stays and the window
+says, over it, that its last minutes could not be added, and why. None when
+the map is off, when less than a couple of hundred characters were said since
+the last rebuild, or when live transcription had already stopped (its text
+went with it).
+
+**An answer with no map in it is a failure, not an empty map.** A small model
+sometimes answers with the right content under another key, an empty list, or
+`{}`. Read as a map, that came back as the previous map with its mark moved
+on, so the laptop took the speech as read and that stretch of the meeting was
+never mapped. `run_map` now reads `subjects` in any capitalisation, one object
+down (`{"map": {"subjects": [...]}}`) or as the whole answer, and answers 502
+*the AI's answer held no map* when there is none, or when it lists none while
+a map exists. The laptop's mark moves only when a rebuild lands, so the next
+rebuild reads the same speech again, and the window says so. (An empty first
+map is an answer: nothing worth mapping has been said yet.)
 
 **The map is rebuilt whole, not patched.** v0.22.0 sent the model a digest and
 took back a list of changes. That kept ids stable, but a diff format can only
@@ -418,7 +446,11 @@ every answer against the previous map before it leaves, deterministically:
    after the previous mark), it keeps its subject only if its title is the
    old one or just adds to it — each having a word the other lacks makes two
    ("Pharmacy budget review" / "Nursing budget review") — or if it shares a
-   visit or a point with it, or claims its past (rule 3). With no new speech
+   visit or a point with it, or claims its past (rule 3). An id the answer
+   reuses for a new subject does not count as naming its old subject, so the
+   old one can still be found renamed under another id — the model that
+   numbers subjects by position renames `s2` as `s3` and gives `s2` to the
+   next new subject. With no new speech
    it can only be the old subject copied forward, so sharing more than half
    of the shorter title's words is enough ("Contract labor costs" → "Agency
    and contract labor", even with the minute a little out or the visits left
@@ -427,17 +459,25 @@ every answer against the previous map before it leaves, deterministically:
    / "Ward 5B", "ED" / "OR", Q1 / Q2) are never one subject.
 3. A subject whose title matches another's word for word is that subject,
    whatever id the model gave it. So is a newly-titled subject that shares a
-   visit (to the minute, give or take one) with a previous subject the answer
-   otherwise left out, **and** either a point, reworded or not, or most of its
-   title ("Contract labor costs" → "Agency and contract labor"): the model
-   renamed it and handed it a new id too, and without this the TV showed it
-   twice, the copy as a chapter at a minute nothing was said. A visit before
+   visit (to the minute, give or take two: the laptop rounds its `[mm]`
+   markers, and a small model copies them loosely) with a previous subject the
+   answer otherwise left out, **and** either a point, reworded or not, or most
+   of its title ("Contract labor costs" → "Agency and contract labor"): the
+   model renamed it and handed it a new id too, and without this the TV showed
+   it twice, the copy as a chapter at a minute nothing was said. With new
+   speech in it, the title is held as strictly as under rule 2. A visit before
    the previous mark is enough on its own — the model can only have copied it
    from the map — unless a point dated then says something the old subject
-   never did. A rename that also copied the minute a minute out, reworded the
-   point or dropped the visits ("Vacation requests" at 11 → "PTO approval
-   backlog" at 12) split the subject in two before this, under a new id or
-   its own.
+   never did. A subject the last rebuild caught as it began, with nothing said
+   in it yet, needs only the minute: its title was a first guess ("Q1 budget"
+   → "First quarter spending cap"). With its visits left out, a title or a
+   point is all there is to go on, and either will do. With only a return
+   visit given, its points dated before the mark — at least one, all of them
+   the old subject's, reworded or not — say it is that subject. A rename that
+   also copied the minute out, reworded the point or dropped the visits
+   ("Vacation requests" at 11 → "PTO approval backlog" at 12 or 13, or at no
+   minute at all) split the subject in two before this, under a new id or its
+   own.
 4. Visits never un-happen, and a new visit earlier than the previous rebuild's
    mark (less a little overlap) is dropped: the model had no new speech from
    then. Nor can one be later than the newest minute marker: a made-up minute
@@ -456,9 +496,28 @@ every answer against the previous map before it leaves, deterministically:
    ICU" → "No agency nurses in ICU") or overturned ("Tom will not cover Dec
    25; Ana will"), and the new one stands, one for one. So does one with a
    figure revised — a sum, a count, a percentage, or one date moved ("Q1
-   budget capped at $2.1M" → "$2.3M", "Badge go-live set for Jan 12" → "moved
-   to Feb 2", "Minutes out by Friday" → "by Monday"), when every other word,
-   the ward, unit or quarter, and the owner are the same. A changed date
+   budget capped at $2.1M" → "$2.3M" or "raised to $2.3M", "Badge go-live set
+   for Jan 12" → "moved to Feb 2", "Minutes out by Friday" → "by Monday"),
+   when every other word (bar the verb a figure is set with: capped, raised,
+   lowered…), the ward, unit or quarter, and the owner are the same. And so
+   does one **handed to someone else**, said as a change and naming who had
+   it, with the same figures and half the longer one's words: "Ana covers Dec
+   25 instead of Tom", "Ana takes Dec 25, not Tom" or "Dec 25 night moved from
+   Tom to Ana" for Tom's "Tom takes the Dec 25 night shift", reworded by an
+   earlier rebuild until an overturn shared too few words with it. Not for a
+   point with no owner, nor for the owner's own second decision that day
+   ("Tom will not cover the Dec 25 day shift" leaves "Tom covers the Dec 25
+   night" standing), nor for one about something else that names him ("Ana
+   orders Dec 25 lunch, not Tom"). Never one said before it: a declared merge
+   that carried an original decision in, while the model dropped its
+   overturn, does not undo the overturn. The prompt asks the model to keep
+   earlier decisions, so it often keeps the old one **beside** its
+   replacement: then a later decision or action from the same owner with a
+   figure revised, one handed on, or a question asking it again or a point
+   calling it off, in the same subject, takes over, and only the later one
+   shows. Merely about the same thing is not enough when both are kept —
+   "covers the Dec 25 night" and "covers the Dec 25 day shift" are two — and
+   said in the same minute, which came last is unknown, so both stay. A changed date
    counts only for one date (a deadline, a go-live, a start, or worded as
    moved): "Per-diem pool covers Dec 24 nights" and "… Dec 31 nights" are two
    nights covered. Fixed-date holidays read as their dates ("Christmas Eve" is

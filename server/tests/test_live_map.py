@@ -164,7 +164,8 @@ def test_the_prompt_is_bounded_by_subject_count_not_meeting_length(client, monke
 
     async def spy(client_, settings, system, user, **kwargs):
         seen["user"] = user
-        return {"subjects": []}
+        # A map answer at all: one with no subjects over a map is refused.
+        return {"subjects": [{"id": "s1", "title": "Topic number 1", "visits": [3]}]}
 
     monkeypatch.setattr(extract._ollama, "chat_json", spy)
 
@@ -211,7 +212,8 @@ def test_the_rebuild_prompt_fits_a_small_context_window(client, monkeypatch):
 
     async def spy(client_, settings, system, user, **kwargs):
         seen["system"], seen["user"], seen["num_predict"] = system, user, kwargs["num_predict"]
-        return {"subjects": []}
+        # A map answer at all: one with no subjects over a map is refused.
+        return {"subjects": [{"id": "s1", "title": "Topic number 1", "visits": [3]}]}
 
     monkeypatch.setattr(extract._ollama, "chat_json", spy)
     # At the default 32k window, with the default map settings, nothing shrinks.
@@ -1280,7 +1282,8 @@ def test_the_whole_rebuild_fits_a_small_window_whatever_the_script(monkeypatch):
 
     async def spy(client_, settings, system, user, **kwargs):
         seen["system"], seen["user"], seen["np"] = system, user, kwargs["num_predict"]
-        return {"subjects": []}
+        # A map answer at all: one with no subjects over a map is refused.
+        return {"subjects": [{"id": "s1", "title": "Topic number 1", "visits": [3]}]}
 
     monkeypatch.setattr(livemap._ollama, "chat_json", spy)
     subjects = [
@@ -1939,3 +1942,299 @@ def test_an_exacting_point_of_one_word_is_not_folded_into_a_longer_one():
 
     assert not livemap._same_point("Approved", "Budget approved", exacting=True)
     assert livemap._same_point("Budget approved", "Budget approved Friday", exacting=True)
+
+
+# ---- Round 8 ------------------------------------------------------------------
+
+_ONE_SUBJECT_MAP = {"subjects": [_subj("s1", "Holiday coverage", [2], _pt("decided", "Tom takes Dec 25", 3))],
+                    "upTo": 10}
+
+
+@pytest.mark.parametrize("answer", [
+    {},                                                   # nothing at all
+    {"summary": "The room discussed holiday cover"},      # a map in words, no list
+    {"subjects": "Holiday coverage"},                     # not a list
+    {"subjects": []},                                     # an empty list, with a map before it
+    {"subjects": ["not a subject", 42]},                  # nothing usable in it
+    {"items": [_subj("s1", "Holiday coverage", [12])]},  # a list under another key
+])
+def test_an_answer_with_no_map_in_it_fails_and_the_speech_is_kept(client, monkeypatch, answer):
+    """Found by review: an answer with no map in it came back as the previous
+    map with its mark moved on, so the laptop took that stretch of speech as
+    read and it was never mapped. A failure leaves the laptop's mark where
+    it was, and the next rebuild reads the speech again."""
+    from app.pipeline import extract
+
+    async def fake(client_, settings, system, user, **kw):
+        return answer
+
+    monkeypatch.setattr(extract._ollama, "chat_json", fake)
+    resp = client.post("/live/map", json=_payload(previous=_ONE_SUBJECT_MAP), headers=AUTH)
+    assert resp.status_code == 502, resp.text
+    assert "held no map" in resp.json()["detail"]
+
+
+_HELD = _subj("s1", "Holiday coverage", [12], _pt("action", "Post the rota", 13, who="Priya"))
+
+
+@pytest.mark.parametrize("answer", [
+    {"Subjects": [_HELD]},             # capitalised
+    {"map": {"subjects": [_HELD]}},    # one object down
+])
+def test_a_map_under_a_slightly_wrong_key_is_still_read(client, monkeypatch, answer):
+    from app.pipeline import extract
+
+    async def fake(client_, settings, system, user, **kw):
+        return answer
+
+    monkeypatch.setattr(extract._ollama, "chat_json", fake)
+    resp = client.post("/live/map", json=_payload(previous=_ONE_SUBJECT_MAP), headers=AUTH)
+    assert resp.status_code == 200, resp.text
+    [s1] = resp.json()["subjects"]
+    assert [p["text"] for p in s1["points"]] == ["Tom takes Dec 25", "Post the rota"]
+
+
+def test_an_empty_first_map_is_an_answer_not_a_failure(client, monkeypatch):
+    """Nothing worth mapping said yet is a real answer at the start."""
+    from app.pipeline import extract
+
+    async def fake(client_, settings, system, user, **kw):
+        return {"subjects": []}
+
+    monkeypatch.setattr(extract._ollama, "chat_json", fake)
+    resp = client.post("/live/map", json=_payload(), headers=AUTH)
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["subjects"] == []
+
+
+def test_the_answer_may_be_the_list_itself():
+    from app.pipeline import livemap
+
+    assert livemap._subjects_list([{"id": "s1"}]) == [{"id": "s1"}]
+    assert livemap._subjects_list({"a": {}, "b": {}}) is None, "two objects: which one?"
+    assert livemap._subjects_list("subjects") is None
+
+
+@pytest.mark.parametrize("title,kind,old,new", [
+    ("Q1 budget", "decided", "Q1 budget capped at $2.1M", "Q1 budget raised to $2.3M"),
+    ("Q1 budget", "decided", "Q1 budget capped at $2.1M", "Q1 budget capped at $2.3M"),
+    ("Badge system", "decided", "Badge go-live set for Jan 12", "Badge go-live moved to Feb 2"),
+    ("Night porters", "decided", "Hire 2 night porters", "Hire 3 night porters"),
+    # Called off, or asked again.
+    ("Night porters", "point", "Hire 2 night porters", "Hiring 2 night porters on hold"),
+    ("Night porters", "open", "Hire 2 night porters", "Do we still need 2 night porters?"),
+])
+def test_rule5_a_decision_revised_with_the_old_one_kept_shows_only_the_revision(title, kind, old, new):
+    """Found by review: the prompt asks the model to keep earlier decisions,
+    so it kept "capped at $2.1M" beside "raised to $2.3M", and the TV showed
+    both as decided."""
+    prev = _map(_subj("s1", title, [3], _pt("decided", old, 6)), up_to=20)
+    out = _reconcile(prev, [_subj("s1", title, [3, 25], _pt("decided", old, 6), _pt(kind, new, 26))],
+                     up_to=30)
+    assert [(p.kind, p.text) for p in _by_id(out)["s1"].points] == [(kind, new)]
+    # Said in the same minute, which came last is unknown: both stay.
+    same = _reconcile(prev, [_subj("s1", title, [3, 25], _pt("decided", old, 26), _pt(kind, new, 26))],
+                      up_to=30)
+    assert len(_by_id(same)["s1"].points) == 2
+
+
+@pytest.mark.parametrize("old,new", [
+    # Two things about the same subject, both kept by the model, both real.
+    ("Tom covers the Dec 25 night", "Tom covers the Dec 25 day shift"),
+    ("Hire 2 night porters", "Hire 2 day porters"),
+    ("Q1 budget capped at $2.1M", "Q2 budget capped at $2.3M"),
+])
+def test_rule5_a_second_decision_kept_beside_the_first_is_not_a_revision(old, new):
+    prev = _map(_subj("s1", "Planning", [3], _pt("decided", old, 6, who="Tom")), up_to=20)
+    out = _reconcile(prev, [_subj("s1", "Planning", [3, 25], _pt("decided", old, 6, who="Tom"),
+                                  _pt("decided", new, 26, who="Tom"))], up_to=30)
+    assert [p.text for p in _by_id(out)["s1"].points] == [old, new]
+
+
+_HANDED_PREV = (
+    _subj("s1", "Holiday coverage", [0], _pt("decided", "Tom takes the Dec 25 night shift", 3, who="Tom"),
+          _pt("open", "Who covers Dec 26?", 6)),
+    _subj("s2", "Night porters", [24], _pt("decided", "Hire 2 night porters", 27)),
+)
+
+
+@pytest.mark.parametrize("new", [
+    "Ana covers Dec 25 instead of Tom",
+    "Ana takes Dec 25, not Tom",
+    "Dec 25 night moved from Tom to Ana",
+])
+@pytest.mark.parametrize("kept", [False, True])
+def test_rule5_a_decision_handed_to_someone_else_replaces_it_in_any_words(new, kept):
+    """Found by review: after an earlier rebuild reworded "Tom covers the
+    Dec 25 night", the room's overturn shared too few words with it, and the
+    TV showed Tom AND Ana covering Dec 25 — whether the model dropped the old
+    decision or kept it."""
+    prev = _map(*_HANDED_PREV, up_to=27)
+    old = [_pt("decided", "Tom takes the Dec 25 night shift", 3, who="Tom")] if kept else []
+    out = _reconcile(prev, [
+        _subj("s1", "Holiday coverage", [0, 31], *old, _pt("decided", "Maria covers Dec 26", 33, who="Maria"),
+              _pt("decided", new, 34, who="Ana")),
+        _subj("s2", "Night porters", [24], _pt("decided", "Hire 2 night porters", 27)),
+    ], up_to=38)
+    assert [p.text for p in _by_id(out)["s1"].points if p.kind == "decided"] == ["Maria covers Dec 26", new]
+
+
+@pytest.mark.parametrize("old,new,new_who", [
+    # Another date: a second decision, though it names Tom and says "instead".
+    ("Tom takes the Dec 24 night shift", "Ana takes the Dec 25 night shift instead of Tom", "Ana"),
+    # Nobody named who had it: "not" alone is two decisions.
+    ("Ana takes the Dec 25 night shift", "Maria takes the Dec 25 day shift, not nights", "Maria"),
+    # Named, but said as an addition, not a change.
+    ("Tom takes the Dec 25 night shift", "Ana shadows Tom on the Dec 25 night shift", "Ana"),
+    # Named and "not", but about something else that day.
+    ("Tom runs the Dec 25 night huddle for the surgical team", "Ana orders Dec 25 lunch, not Tom", "Ana"),
+    # The owner's own second decision that day.
+    ("Tom covers the Dec 25 night", "Tom will not cover the Dec 25 day shift", "Tom"),
+])
+def test_rule5_a_hand_on_needs_the_same_thing_and_the_old_owner_named(old, new, new_who):
+    who = old.split()[0]
+    prev = _map(_subj("s1", "Holiday coverage", [0], _pt("decided", old, 3, who=who)), up_to=20)
+    out = _reconcile(prev, [_subj("s1", "Holiday coverage", [0, 22], _pt("decided", old, 3, who=who),
+                                  _pt("decided", new, 23, who=new_who))], up_to=30)
+    assert [p.text for p in _by_id(out)["s1"].points] == [old, new]
+
+
+def test_rule5_an_older_decision_brought_in_by_a_merge_does_not_undo_a_later_one():
+    """Found by review: a declared merge carried the ORIGINAL decision in
+    while the model dropped its overturn, and the original was read as
+    replacing the overturn — the TV went back to "Tom covers the Dec 25
+    night" after the room had said he would not."""
+    prev = _map(_subj("s1", "Holiday coverage", [0, 31],
+                      _pt("decided", "Tom will not cover Dec 25; Ana will", 34, who="Ana"),
+                      _pt("decided", "Maria covers Dec 26", 33, who="Maria")),
+                _subj("s2", "Dec 25 night shift", [4], _pt("decided", "Tom covers the Dec 25 night", 4, who="Tom")),
+                up_to=38)
+    out = _reconcile(prev, [
+        {**_subj("s1", "Holiday coverage", [0, 4, 31], _pt("decided", "Tom covers the Dec 25 night", 4, who="Tom"),
+                 _pt("decided", "Maria covers Dec 26", 33, who="Maria")), "merged": ["s2"]},
+        _subj("s3", "Agency nurse spend", [40], _pt("point", "Agency spend up 12%", 41)),
+    ], up_to=49)
+    decided = [p.text for s in out.subjects for p in s.points if p.kind == "decided"]
+    assert decided == ["Maria covers Dec 26", "Tom will not cover Dec 25; Ana will"]
+
+
+_RB_PREV = (
+    _subj("s1", "Holiday coverage", [0], _pt("decided", "Tom covers the Dec 25 night", 3, who="Tom")),
+    _subj("s2", "Vacation requests", [8], _pt("point", "14 PTO requests pending approval", 10),
+          _pt("action", "Managers clear backlog by Friday", 13, who="Managers")),
+    _subj("s3", "Q1 budget", [15]),
+)
+
+
+def test_rule3_a_rename_whose_old_id_went_to_the_next_new_subject():
+    """Found by review: a model that numbers subjects by position renamed s2
+    under s3 and handed s2 to a new subject. Rule 2 gave the new subject a
+    fresh id — but s2 still counted as named, so the rename was never found
+    and the TV showed "Vacation requests" beside "Leave requests"."""
+    prev = _map(*_RB_PREV, up_to=16)
+    out = _reconcile(prev, [
+        _subj("s1", "Holiday coverage", [0], _pt("decided", "Tom covers the Dec 25 night", 3, who="Tom")),
+        _subj("s3", "Leave requests", [8], _pt("point", "14 PTO requests pending approval", 10),
+              _pt("action", "Managers clear backlog by Friday", 13, who="Managers")),
+        _subj("s4", "Q1 budget", [15], _pt("decided", "Q1 budget capped at $2.1M", 18)),
+        _subj("s2", "Night porters", [24], _pt("decided", "Hire 2 night porters", 27)),
+    ], up_to=27)
+    assert [(s.id, s.title, s.visits) for s in out.subjects] == [
+        ("s1", "Holiday coverage", [0]), ("s2", "Leave requests", [8]),
+        ("s3", "Q1 budget", [15]), ("s4", "Night porters", [24]),
+    ]
+    assert [p.text for p in _by_id(out)["s3"].points] == ["Q1 budget capped at $2.1M"]
+
+
+def test_rule3_a_subject_caught_as_it_began_may_take_a_clearer_title():
+    """Found by review: the last rebuild caught "Q1 budget" in its first
+    minute, with nothing said in it yet; this one titled it properly under a
+    new id, and the TV showed an empty "Q1 budget" beside it."""
+    prev = _map(*_RB_PREV, up_to=16)
+    out = _reconcile(prev, [
+        _subj("s1", "Holiday coverage", [0], _pt("decided", "Tom covers the Dec 25 night", 3, who="Tom")),
+        _subj("s2", "Vacation requests", [8], _pt("point", "14 PTO requests pending approval", 10),
+              _pt("action", "Managers clear backlog by Friday", 13, who="Managers")),
+        _subj("s4", "First quarter spending cap", [15], _pt("decided", "Q1 budget capped at $2.1M", 18)),
+        _subj("s5", "Night porters", [24], _pt("decided", "Hire 2 night porters", 27)),
+    ], up_to=27)
+    assert [s.title for s in out.subjects] == [
+        "Holiday coverage", "Vacation requests", "First quarter spending cap", "Night porters",
+    ]
+    assert _by_id(out)["s3"].title == "First quarter spending cap"
+    # A subject with something said in it still needs a second sign.
+    held = _reconcile(_map(_subj("s1", "Q1 budget", [15], _pt("point", "Spend is 4% over", 15)), up_to=16), [
+        _subj("s4", "Parking garage", [15], _pt("point", "Level 2 shut", 15)),
+    ], up_to=27)
+    assert sorted(s.title for s in held.subjects) == ["Parking garage", "Q1 budget"]
+
+
+_VAC_PREV = (
+    _subj("s1", "Vacation requests", [11], _pt("point", "14 PTO requests pending approval", 12)),
+    _subj("s2", "Holiday coverage", [15], _pt("decided", "Tom covers Dec 25 night", 17, who="Tom")),
+)
+
+
+@pytest.mark.parametrize("renamed", [
+    # A return visit only, its old minute left out, its point reworded.
+    _subj("s3", "PTO approval backlog", [24], _pt("point", "14 vacation requests still pending", 12),
+          _pt("decided", "Managers clear backlog by Friday", 25)),
+    # Its visits left out altogether, its point copied.
+    _subj("s3", "PTO approval backlog", [], _pt("point", "14 PTO requests pending approval", 12)),
+    # Its minute copied two out (the laptop rounds [mm] markers).
+    _subj("s3", "PTO approval backlog", [13], _pt("point", "14 PTO requests pending approval", 12)),
+    _subj("s3", "Vacation approval backlog", [13]),
+    # Its visits and points left out, its title kept in part.
+    _subj("s3", "Vacation requests backlog", []),
+])
+def test_rule3_a_rename_under_a_new_id_with_a_second_slip_is_still_a_rename(renamed):
+    prev = _map(*_VAC_PREV, up_to=20)
+    out = _reconcile(prev, [renamed, _subj("s2", "Holiday coverage", [15],
+                                           _pt("decided", "Tom covers Dec 25 night", 17, who="Tom"))], up_to=30)
+    assert [(s.id, s.title) for s in out.subjects] == [("s1", renamed["title"]), ("s2", "Holiday coverage")]
+    assert _by_id(out)["s1"].visits[0] == 11
+    assert sum("14" in p.text for p in _by_id(out)["s1"].points) == 1
+
+
+@pytest.mark.parametrize("other", [
+    # Three minutes out is another subject, however alike the title.
+    _subj("s3", "Vacation approval backlog", [14]),
+    # Copied points dated back then, but not all of them the old subject's.
+    _subj("s3", "Parking and leave", [24], _pt("point", "14 PTO requests pending approval", 12),
+          _pt("point", "Level 2 of the garage shut", 12)),
+])
+def test_rule3_too_little_in_common_is_a_new_subject_not_a_rename(other):
+    prev = _map(*_VAC_PREV, up_to=20)
+    out = _reconcile(prev, [other, _subj("s2", "Holiday coverage", [15])], up_to=30)
+    assert sorted(s.title for s in out.subjects) == sorted(["Holiday coverage", "Vacation requests", other["title"]])
+
+
+def test_rule3_an_id_swapped_onto_another_subjects_title_leaves_its_own_findable():
+    """A proposal under s1's id with s2's exact title is s2 (rule 3), so s1
+    is still left out, and a rename of it under a new id is found."""
+    prev = _map(_subj("s1", "Holiday coverage", [5], _pt("decided", "Tom covers Dec 24", 6)),
+                _subj("s2", "Vacation requests", [5]), up_to=20)
+    out = _reconcile(prev, [
+        _subj("s1", "Vacation requests", [5]),
+        _subj("s3", "Christmas staffing", [5], _pt("decided", "Tom covers Dec 24", 6)),
+    ], up_to=30)
+    assert sorted((s.id, s.title) for s in out.subjects) == [("s1", "Christmas staffing"), ("s2", "Vacation requests")]
+
+
+def test_a_first_answer_with_no_map_in_it_fails_too(client, monkeypatch):
+    from app.pipeline import extract
+
+    async def fake(client_, settings, system, user, **kw):
+        return {"summary": "The room discussed holiday cover"}
+
+    monkeypatch.setattr(extract._ollama, "chat_json", fake)
+    resp = client.post("/live/map", json=_payload(), headers=AUTH)
+    assert resp.status_code == 502
+    assert "held no map" in resp.json()["detail"]
+
+
+def test_rule3_a_new_subject_with_no_visits_and_nothing_shared_is_not_a_rename():
+    prev = _map(*_VAC_PREV, up_to=20)
+    out = _reconcile(prev, [_subj("s3", "Parking garage", [], _pt("point", "Level 2 shut", 24)),
+                            _subj("s2", "Holiday coverage", [15])], up_to=30)
+    assert sorted(s.title for s in out.subjects) == ["Holiday coverage", "Parking garage", "Vacation requests"]

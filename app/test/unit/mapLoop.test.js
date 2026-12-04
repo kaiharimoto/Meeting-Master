@@ -98,15 +98,19 @@ function load({ config = CONFIG } = {}) {
       return answer(replies.now, { subject: 's1', title: 'Holiday coverage', gist: 'Three nights open' });
     },
   });
-  const elapsedMin = () => Math.floor((Date.now() - draft.startedAt) / MIN);
+  const elapsedMin = () => (draft.active ? Math.floor((Date.now() - draft.startedAt) / MIN) : 0);
+  // As the real module answers: once its session is stopped, nothing — the
+  // text, the names and the clock go with it (liveTranscriber.stop()).
   stub(TRANSCRIBER, {
     isActive: () => draft.active,
-    getAttendees: () => ['Priya', 'Marcus'],
-    getRecentText: (chars) => draft.text.slice(-chars),
-    getTextLength: () => draft.text.length,
-    getStartedAt: () => draft.startedAt,
+    getAttendees: () => (draft.active ? ['Priya', 'Marcus'] : []),
+    getRecentText: (chars) => (draft.active ? draft.text.slice(-chars) : ''),
+    getTextLength: () => (draft.active ? draft.text.length : 0),
+    getStartedAt: () => (draft.active ? draft.startedAt : 0),
     elapsedMin,
-    getTimedText: (from, max, atLeast) => timedSlice(draft.text, draft.marks, from, max, elapsedMin(), atLeast),
+    getTimedText: (from, max, atLeast) => (draft.active
+      ? timedSlice(draft.text, draft.marks, from, max, elapsedMin(), atLeast)
+      : { text: '', end: from, endMin: 0 }),
   });
   delete require.cache[LIVE_MAP];
   const liveMap = require(LIVE_MAP);
@@ -311,18 +315,23 @@ test('a meeting that ends with no map says why, and never "turn on Live transcri
   let h = load();
   await startLoops(h);
   h.say(900);
-  h.replies.map.push(new TypeError('fetch failed'));
+  // The rebuild fails, and so does the closing one at Stop.
+  h.replies.map.push(new TypeError('fetch failed'), new TypeError('fetch failed'));
   await advance(t, 5 * MIN);
   h.liveMap.stop();
   assert.equal(h.last().status.state, 'stopped');
+  assert.equal(h.last().status.message, 'The meeting has ended. Building its map from what was said…');
+  await settle();
+  assert.equal(h.calls.map.length, 2, 'one last try at Stop');
   assert.equal(h.last().status.message, 'The meeting ended before a map could be built (home server not reachable).');
 
   h = load();
   await startLoops(h);
   h.say(900);
-  h.replies.map.push(httpError(409));
+  h.replies.map.push(httpError(409), httpError(409));
   await advance(t, 5 * MIN);
   h.liveMap.stop();
+  await settle();
   assert.equal(h.last().status.message, 'The meeting ended before a map could be built: the home server was busy with other work.');
 
   h = load();
@@ -364,7 +373,7 @@ test('a rebuild skips while the questions loop holds the GPU, and never queues',
   assert.equal(gpuLock.heldBy(), null, 'released after the ask');
 });
 
-test('stop() mid-ask frees the lock, and the abandoned answer neither lands nor frees a later holder', async (t) => {
+test('stop() mid-ask frees the lock; the answer lands for this meeting, never frees a later holder', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
   const h = load();
   await startLoops(h);
@@ -375,11 +384,214 @@ test('stop() mid-ask frees the lock, and the abandoned answer neither lands nor 
   assert.equal(gpuLock.heldBy(), 'map');
   h.liveMap.stop();
   assert.equal(gpuLock.heldBy(), null, 'stop() releases what the abandoned ask held');
-  assert.ok(gpuLock.tryAcquire('questions'));
+  const held = gpuLock.tryAcquire('questions');
+  assert.ok(held);
   resolve(MAP_B);
   await settle();
   assert.equal(gpuLock.heldBy(), 'questions', 'the abandoned ask did not release it');
-  assert.equal(h.liveMap.getState().map, null, 'and its map did not land');
+  assert.deepEqual(h.liveMap.getState().map, MAP_B, "its map is this meeting's, and lands");
+  assert.equal(h.calls.map.length, 1, 'it carried everything said: nothing more to ask');
+  assert.equal(h.last().status.message, 'The meeting has ended.');
+  assert.equal(h.last().status.closing, undefined, 'no longer "adding the last minutes"');
+  gpuLock.release(held);
+});
+
+test("an answer that arrives after the NEXT meeting started is not that meeting's map", async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const h = load();
+  await startLoops(h);
+  h.say(900);
+  let resolve;
+  h.replies.map.push(() => new Promise((r) => { resolve = r; }));
+  await advance(t, 5 * MIN);
+  h.liveMap.stop();
+  h.liveMap.start();
+  await settle();
+  const held = gpuLock.tryAcquire('questions');
+  assert.ok(held, 'nothing of the last meeting holds the GPU');
+  resolve(MAP_B);
+  await settle();
+  assert.equal(h.liveMap.getState().map, null);
+  assert.equal(gpuLock.heldBy(), 'questions');
+  assert.equal(h.last().status.state, 'listening');
+  gpuLock.release(held);
+  h.liveMap.stop();
+});
+
+test('Stop sends what was said since the last rebuild, and the map takes it', async (t) => {
+  // Found by review: the map stopped at the last ten-minute mark, so what the
+  // meeting decided in its last minutes was never on it.
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const h = load();
+  await startLoops(h);
+  h.say(900, 'holiday');
+  await advance(t, 5 * MIN); // MAP_A
+  await advance(t, 3 * MIN);
+  h.say(700, 'porters');
+  let resolve;
+  h.replies.map.push(() => new Promise((r) => { resolve = r; }));
+  h.liveMap.stop();
+  assert.equal(h.calls.map.length, 2);
+  const last = h.calls.map[1].payload;
+  assert.match(last.transcriptWindow, /porters/);
+  assert.match(last.transcriptWindow, /^\[05\]|holiday/, 'from the mark, with its overlap');
+  assert.deepEqual(last.previous, MAP_A);
+  assert.equal(last.elapsedMin, 8);
+  assert.deepEqual(last.attendees, ['Priya', 'Marcus'], 'read at Stop, while the session still has them');
+  // Meanwhile the TV says the last minutes are on their way.
+  assert.equal(h.last().live, false);
+  assert.equal(h.last().status.state, 'stopped');
+  assert.equal(h.last().status.closing, true);
+  h.draft.active = false; // the transcriber stops right after the map
+  resolve(MAP_B);
+  await settle();
+  assert.deepEqual(h.last().map, MAP_B);
+  assert.equal(h.last().status.message, 'The meeting has ended.');
+  assert.equal(gpuLock.heldBy(), null);
+});
+
+test('a closing rebuild that fails keeps the map and says its last minutes are missing', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const h = load();
+  await startLoops(h);
+  h.say(900);
+  await advance(t, 5 * MIN);
+  h.say(700);
+  h.replies.map.push(new TypeError('fetch failed'));
+  h.liveMap.stop();
+  await settle();
+  assert.deepEqual(h.last().map, MAP_A);
+  assert.equal(h.last().status.message,
+    'The meeting has ended. Its last minutes could not be added to the map (home server not reachable).');
+  assert.equal(h.last().status.early, true, 'said over the map, not a plain "Ended"');
+});
+
+test('a rebuild in flight at Stop lands, and the closing one goes on from where it stopped', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const h = load();
+  await startLoops(h);
+  h.say(900, 'holiday');
+  let resolve;
+  h.replies.map.push(() => new Promise((r) => { resolve = r; }));
+  await advance(t, 5 * MIN);
+  h.say(700, 'porters'); // said while it was asking
+  h.liveMap.stop();
+  h.draft.active = false; // ipc.js stops the transcriber right after the map
+  assert.equal(h.calls.map.length, 1, 'the closing ask waits for the one in flight');
+  resolve(MAP_B);
+  await settle();
+  assert.equal(h.calls.map.length, 2);
+  const last = h.calls.map[1].payload;
+  assert.deepEqual(last.previous, MAP_B, 'built on the map that landed');
+  assert.deepEqual(last.attendees, ['Priya', 'Marcus'], 'the names, as they were at Stop');
+  assert.match(last.transcriptWindow, /porters/);
+  assert.ok(last.transcriptWindow.length < 1100, 'not the speech the first ask already carried');
+  assert.deepEqual(h.last().map, MAP_A);
+});
+
+test('a rebuild in flight at Stop that fails: the closing one carries its speech too', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const h = load();
+  await startLoops(h);
+  h.say(900, 'holiday');
+  let reject;
+  h.replies.map.push(() => new Promise((_, r) => { reject = r; }));
+  await advance(t, 5 * MIN);
+  h.say(700, 'porters');
+  h.liveMap.stop();
+  h.draft.active = false;
+  reject(new TypeError('fetch failed'));
+  await settle();
+  assert.equal(h.calls.map.length, 2);
+  assert.match(h.calls.map[1].payload.transcriptWindow, /holiday[\s\S]*porters/);
+  assert.equal(h.calls.map[1].payload.previous, null);
+  assert.deepEqual(h.last().map, MAP_A);
+});
+
+test('a closing answer after the next meeting started, or after idle(), does not land', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  for (const then of ['start', 'idle']) {
+    const h = load();
+    await startLoops(h);
+    h.say(900);
+    await advance(t, 5 * MIN);
+    h.say(700);
+    let resolve;
+    h.replies.map.push(() => new Promise((r) => { resolve = r; }));
+    h.liveMap.stop();
+    assert.equal(h.calls.map.length, 2, 'the closing ask is out');
+    if (then === 'start') h.liveMap.start();
+    else h.liveMap.idle('No live transcript for this one.');
+    await settle();
+    resolve(MAP_B);
+    await settle();
+    assert.equal(h.liveMap.getState().map, null, `${then}: not the last meeting shown as this one`);
+    assert.equal(h.last().status.state, then === 'start' ? 'listening' : 'off');
+    h.liveMap.stop();
+  }
+});
+
+test('a closing rebuild that finds the GPU taken does not queue, and says so', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const h = load();
+  await startLoops(h);
+  h.say(900);
+  await advance(t, 5 * MIN);
+  h.say(700);
+  const held = gpuLock.tryAcquire('questions');
+  h.liveMap.stop();
+  await settle();
+  assert.equal(h.calls.map.length, 1);
+  assert.match(h.last().status.message, /last minutes could not be added to the map \(the home server was busy with other work\)/);
+  gpuLock.release(held);
+});
+
+test('no closing rebuild for a map that is off, a meeting with nothing new, or transcription lost', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  let h = load({ config: { map: { ...CONFIG.map, enabled: false } } });
+  await startLoops(h);
+  h.say(900);
+  h.liveMap.stop();
+  await settle();
+  assert.equal(h.calls.map.length, 0);
+
+  h = load();
+  await startLoops(h);
+  h.say(900);
+  await advance(t, 5 * MIN);
+  h.say(150); // a goodbye
+  h.liveMap.stop();
+  await settle();
+  assert.equal(h.calls.map.length, 1);
+  assert.equal(h.last().status.closing, undefined);
+
+  h = load();
+  await startLoops(h);
+  h.say(900);
+  await advance(t, 5 * MIN);
+  h.say(900);
+  h.draft.active = false;
+  h.liveMap.transcriptionLost();
+  h.liveMap.stop();
+  await settle();
+  assert.equal(h.calls.map.length, 1, 'its text is gone with the session');
+});
+
+test('a long backlog at Stop is caught up in order, to three asks', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const h = load({ config: { map: { ...CONFIG.map, windowChars: 2000 } } });
+  await startLoops(h);
+  h.replies.map.push(new TypeError('fetch failed'));
+  for (let i = 0; i < 9; i += 1) h.say(900, `part${i}`);
+  await advance(t, 5 * MIN); // fails: nothing read
+  h.liveMap.stop();
+  await settle();
+  const sent = h.calls.map.slice(1).map((c) => c.payload.transcriptWindow);
+  assert.equal(sent.length, 3);
+  assert.match(sent[0], /part0/);
+  assert.match(sent[1], /part2/);
+  assert.doesNotMatch(sent[0], /part3/);
+  assert.equal(h.calls.map[2].payload.previous, MAP_A, 'each on the map the last one returned');
 });
 
 test('the Now line asks with the map subjects and keeps its last line through a pause', async (t) => {
@@ -593,10 +805,20 @@ test('failures are named by kind, never by their raw text', () => {
     kind(relayed(Object.assign(new Error('The home server restarted while handling this. Try again.'), { name: 'RelayError', relayStatus: 503 }))),
     'the home server restarted while making it'
   );
-  assert.equal(
-    kind(relayed(Object.assign(new Error('This laptop speaks a different relay version — update both.'), { name: 'RelayError', relayStatus: 400 }))),
-    'this laptop and the home PC run different versions of Notation — update both'
+  // The relay's 400 is not thrown as a RelayError (relay.js throws for 500
+  // and up): it comes back as an answer, and throwHttpError marks it
+  // fromRelay — the shape homeClientDrive.test.js pins.
+  const relay400 = Object.assign(
+    new Error('Home server returned 400 while asking for the meeting map — {"detail":"This laptop speaks a different relay version — update both."}'),
+    { status: 400, detail: 'This laptop speaks a different relay version — update both.', fromRelay: true }
   );
+  assert.equal(kind(relay400), 'this laptop and the home PC run different versions of Notation — update both');
+  assert.equal(kind({ ...relay400, message: relay400.message, fromRelay: false }), 'home server error 400',
+    "a route's own 400 is not a version mismatch");
+  // An answer with no map in it: the speech is read again, not lost.
+  const noMap = Object.assign(new Error('Home server returned 502 while asking for the meeting map — {"detail":"Meeting map failed: the AI\'s answer held no map (it listed no subjects)"}'),
+    { status: 502, detail: "Meeting map failed: the AI's answer held no map (it listed no subjects)" });
+  assert.equal(kind(noMap), 'the AI answered without a map — the next update reads the same speech again');
   assert.equal(
     kind(relayed(Object.assign(new Error('The Drive relay failed (500).'), { name: 'RelayError', relayStatus: 500 }))),
     'the home server failed — see its log'

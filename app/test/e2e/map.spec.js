@@ -1190,6 +1190,19 @@ test('with the Now line off, the header never promises a time already past', asy
   await expect(page.locator('#map-rebuilt')).toHaveText('Map up to 10:30 · next about 10:43');
 });
 
+test('after Stop the header says the last minutes are being added, then how far the map got', async ({ page }) => {
+  await boot(page, state({ live: false, nextRebuildAt: 0, status: { state: 'stopped', message: 'The meeting has ended.', closing: true } }));
+  await expect(page.locator('#map-elapsed')).toHaveText('Ended');
+  await expect(page.locator('#map-rebuilt')).toHaveText('Map up to 10:30 · adding the last minutes');
+  await push(page, { map: { ...NINETY, upTo: 94 }, status: { state: 'stopped', message: 'The meeting has ended.' } });
+  await expect(page.locator('#map-rebuilt')).toHaveText('Map up to 10:34');
+  // It could not be added: said over the map, and the header no longer says "Ended".
+  await push(page, { status: { state: 'stopped', early: true,
+    message: 'The meeting has ended. Its last minutes could not be added to the map (home server not reachable).' } });
+  await expect(page.locator('#map-status')).toContainText('Its last minutes could not be added');
+  await expect(page.locator('#map-elapsed')).toHaveText('Map stopped');
+});
+
 test('a meeting that ended with no map says why, not to turn on Live transcript', async ({ page }) => {
   await boot(page, state({
     map: null, now: null, live: false, startedAt: 0,
@@ -1248,6 +1261,13 @@ test('a point that already names its owner does not name them twice', async ({ p
       P('action', 'Post the holiday grid', 6, 'Kim'),
       // Found by review: a full name never matched its first name in the text.
       P('action', 'Ana drafts the January rota', 8, 'Ana Ruiz'),
+    ] }, { id: 's2', title: 'Night orders', visits: [9], points: [
+      // Three to a subject, as the map holds them.
+      P('decided', 'Patel signs the transfer forms', 9, 'Dr. Patel'),
+      // Found by review: a role word in the owner counted as her name, so
+      // the point showed with no owner at all.
+      P('action', 'Draft the night nurse cover', 10, 'Lena, charge nurse'),
+      P('action', 'Dr. Lee reviews the night orders', 11, 'Dr. Okafor'),
     ] }] },
     now: null,
   }));
@@ -1255,4 +1275,7 @@ test('a point that already names its owner does not name them twice', async ({ p
   expect(texts).toContain('Tom covers the Dec 25 night');
   expect(texts).toContain('Kim: Post the holiday grid');
   expect(texts).toContain('Ana drafts the January rota');
+  expect(texts).toContain('Patel signs the transfer forms');
+  expect(texts).toContain('Lena, charge nurse: Draft the night nurse cover');
+  expect(texts).toContain('Dr. Okafor: Dr. Lee reviews the night orders');
 });

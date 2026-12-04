@@ -167,11 +167,22 @@ function pointsOf(subject) {
 
 // ---- Drawing -----------------------------------------------------------------
 
+// Titles before a name, never a name themselves: "Dr. Patel" is not named by
+// "Dr. Lee signs off".
+const HONORIFICS = new Set(['dr', 'mr', 'mrs', 'ms', 'mx', 'miss', 'prof', 'sir', 'dame']);
+
 /** Does the text already name the person? "Tom: Tom covers Dec 25" says it twice. */
 function names(text, who) {
-  // The whole name, or any part of it of three letters or more: "Tom Smith"
-  // is named by "Tom covers the Dec 25 night" as much as "Tom" is.
-  const parts = [who, ...who.split(/\s+/).map((w) => w.replace(/[^\p{L}'-]/gu, '')).filter((w) => w.length >= 3)];
+  // The name is what comes before a comma or a bracket ("Ana, charge nurse",
+  // "Tom (ED)"). The whole of it, or any capitalised word of it of three
+  // letters or more that is not a title: "Tom Smith" is named by "Tom covers
+  // the Dec 25 night" as much as "Tom" is. Never a role word: "Ana, charge
+  // nurse" is NOT named by "Night nurse cover", and dropping her name there
+  // left the point with no owner at all.
+  const name = who.split(/[,(;]/)[0].trim() || who;
+  const parts = [name, ...name.split(/\s+/)
+    .map((w) => w.replace(/[^\p{L}'-]/gu, ''))
+    .filter((w) => w.length >= 3 && /^\p{Lu}/u.test(w) && !HONORIFICS.has(w.toLowerCase()))];
   return parts.some((part) => {
     const re = new RegExp(`(^|[^\\p{L}])${part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}($|[^\\p{L}])`, 'iu');
     return re.test(text);
@@ -656,6 +667,8 @@ function renderHeader() {
     let next = '';
     if (live && nextRebuildAt > Date.now()) next = ` · next about ${clockAt(nextRebuildAt)}`;
     else if (live && (current.status || {}).state === 'asking') next = ' · updating now';
+    // Stopped, with the minutes since the last rebuild still on their way.
+    else if (!live && (current.status || {}).closing) next = ' · adding the last minutes';
     els.rebuilt.textContent = `Map up to ${clock(map.upTo || 0)}${next}`;
   } else {
     els.rebuilt.textContent = '';

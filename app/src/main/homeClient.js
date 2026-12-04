@@ -186,6 +186,9 @@ async function throwHttpError(res, what) {
   // and 503 "switched off" as normal, not as failures to back off from) get it
   // as a number instead of having to pattern-match the message.
   err.status = res.status;
+  // Through Google Drive, an answer the RELAY wrote rather than the route: a
+  // 400 from it is "this laptop speaks another version", not a bad request.
+  err.fromRelay = Boolean(res.headers && res.headers.get && res.headers.get('x-notation-relay'));
   try {
     err.detail = String(JSON.parse(body).detail || '');
   } catch {

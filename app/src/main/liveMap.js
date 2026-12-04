@@ -16,6 +16,9 @@
 //     every rebuild against the previous map before answering (its
 //     livemap.reconcile_map), so this side trusts the shape and keeps the
 //     previous map whenever an ask fails.
+//   * A CLOSING rebuild when the meeting stops, over whatever was said since
+//     the last one — up to ten minutes, often the ones where it decided
+//     things. See runClosing.
 //   * NOW, every couple of minutes over the last couple of minutes of speech,
 //     to POST /live/now: one line, which subject and what is being said about
 //     it. It keeps the TV live between rebuilds without redrawing the map.
@@ -111,10 +114,19 @@ let nowWanted = false;
 const NOW_RESUME_MS = 5000;
 
 function freshLoop() {
-  return { timer: null, inFlight: false, failures: 0, mark: 0, busy: false, why: '' };
+  return { timer: null, inFlight: false, failures: 0, mark: 0, busy: false, why: '', pending: null };
 }
 let rebuild = freshLoop();
 let nowLoop = freshLoop();
+// The closing rebuild under way, or null. Compared by identity: start() and
+// idle() drop it, and an answer for a closing that is no longer this one is
+// another meeting's.
+let closing = null;
+// Less said since the last rebuild than this, and the map already has it.
+const MIN_CLOSING_CHARS = 200;
+// A long outage leaves more than one rebuild's worth: caught up in order, to
+// a point. Past it the oldest of the backlog is what the map gets.
+const MAX_CLOSING_ASKS = 3;
 
 function setEmitter(fn) {
   emit = typeof fn === 'function' ? fn : () => {};
@@ -172,6 +184,7 @@ function clearTimers() {
 
 function start() {
   stop();
+  closing = null;
   const gen = ++sessionGeneration;
   cfg = { ...DEFAULTS };
   configLoaded = false;
@@ -198,6 +211,10 @@ function stop() {
   const wasRunning = running;
   const last = loopStatus;
   const lastWhy = rebuild.why;
+  // Read now: ipc.js stops the map BEFORE the transcriber, whose text goes
+  // with it.
+  const close = wasRunning && !silent ? planClosing() : null;
+  if (wasRunning) closing = close;
   sessionGeneration += 1;
   running = false;
   clearTimers();
@@ -227,7 +244,10 @@ function stop() {
       { early: true }
     );
   } else if (map && map.subjects && map.subjects.length > 0) {
-    status('stopped', 'The meeting has ended.');
+    // `closing`: the window says the last minutes are on their way.
+    status('stopped', 'The meeting has ended.', close ? { closing: true } : undefined);
+  } else if (close) {
+    status('stopped', 'The meeting has ended. Building its map from what was said…', { closing: true });
   } else if (wasRunning && loopStatus.state !== 'off') {
     // A meeting ended with no map. Say why, not "turn on Live transcript":
     // it was on.
@@ -243,6 +263,111 @@ function stop() {
   } else {
     push(); // `live` changed even if nothing else did
   }
+  if (close) {
+    runClosing(close).catch((err) => console.warn('[liveMap] closing rebuild:', short(err)));
+  }
+}
+
+// ---- Closing rebuild ---------------------------------------------------------
+
+/** The speech since the last rebuild, as the rebuilds would have read it:
+ *  one excerpt per ask, in order. */
+function excerptsFrom(mark) {
+  const out = [];
+  const end = liveTranscriber.getTextLength();
+  let at = mark;
+  while (end - at >= MIN_CLOSING_CHARS && out.length < MAX_CLOSING_ASKS) {
+    const chunk = liveTranscriber.getTimedText(Math.max(0, at - (at ? OVERLAP_CHARS : 0)), cfg.windowChars, at);
+    if (!(chunk.end > at)) break;
+    out.push(chunk);
+    at = chunk.end;
+  }
+  return out;
+}
+
+/**
+ * What one last rebuild would read, taken while the transcript still exists:
+ * from the mark, and — when a rebuild is in flight — from where it stops, for
+ * if it lands. Null when there is nothing to add, or no map to add it to.
+ */
+function planClosing() {
+  if (!enabled || !liveTranscriber.isActive()) return null;
+  const pending = rebuild.inFlight ? rebuild.pending : null;
+  const fromMark = excerptsFrom(rebuild.mark);
+  const fromAsk = pending ? excerptsFrom(pending.end) : fromMark;
+  if (!pending && !fromMark.length) return null;
+  return { pending, fromMark, fromAsk, attendees: liveTranscriber.getAttendees() };
+}
+
+/**
+ * The closing rebuild. Found by review: the map stopped at the last ten-minute
+ * mark, so whatever the meeting decided in its last minutes was never on it,
+ * and "Ended" over that map read as the whole meeting.
+ *
+ * A rebuild in flight at Stop lands after all — it is this meeting's map —
+ * and the closing asks carry on from where it stopped (or, if it failed,
+ * from the mark). Every answer is kept only while this is still the closing
+ * under way: a meeting started since has the TV now.
+ */
+async function runClosing(c) {
+  let excerpts = c.fromMark;
+  if (c.pending) {
+    try {
+      const result = await c.pending.ask;
+      if (closing !== c) return;
+      keepMap(result);
+      excerpts = c.fromAsk;
+    } catch {
+      // That ask failed: its speech goes in the closing asks instead.
+    }
+  }
+  if (closing !== c) return;
+  let failed = null;
+  for (const chunk of excerpts) {
+    // A try, as every ask: what holds the lock now is a meeting started since.
+    const token = takeLock('map');
+    if (!token) {
+      failed = Object.assign(new Error('the GPU lock is held'), { status: 409 });
+      break;
+    }
+    try {
+      const result = await homeClient.postLiveMap(
+        { transcriptWindow: chunk.text, attendees: c.attendees, previous: map, elapsedMin: chunk.endMin },
+        cfg.clientTimeoutSec * 1000
+      );
+      if (closing !== c) return;
+      keepMap(result);
+    } catch (err) {
+      if (closing !== c) return;
+      failed = err;
+      break;
+    } finally {
+      dropLock(token);
+    }
+  }
+  closing = null;
+  const had = Boolean(map && map.subjects && map.subjects.length);
+  if (!failed) {
+    status('stopped', had ? 'The meeting has ended.' : 'The meeting ended before there was enough to map.');
+    return;
+  }
+  console.warn('[liveMap] closing rebuild failed:', short(failed));
+  const why = failed.status === 409 ? 'the home server was busy with other work' : failureKind(failed);
+  if (had) {
+    // `early`: the window says so over the map, rather than a plain "Ended"
+    // over a map that stops short of the end.
+    status('stopped', `The meeting has ended. Its last minutes could not be added to the map (${why}).`, { early: true });
+  } else if (failed.status === 409) {
+    status('stopped', 'The meeting ended before a map could be built: the home server was busy with other work.');
+  } else {
+    status('stopped', `The meeting ended before a map could be built (${why}).`);
+  }
+}
+
+/** An answer with subjects in it replaces the map; an empty one (small talk
+ *  so far) does not. */
+function keepMap(result) {
+  if (result && Array.isArray(result.subjects) && result.subjects.length) map = result;
 }
 
 /**
@@ -287,6 +412,7 @@ function setNowWanted(on) {
  */
 function idle(reason) {
   stop();
+  closing = null;
   map = null;
   now = null;
   startedAt = 0;
@@ -307,6 +433,8 @@ function short(err) {
   return text.length > 160 ? `${text.slice(0, 160)}…` : text;
 }
 
+const VERSIONS_DIFFER = 'this laptop and the home PC run different versions of Notation — update both';
+
 /** What went wrong, in a few words with a next step where there is one. */
 function failureKind(err) {
   const text = String((err && err.message) || '');
@@ -316,8 +444,13 @@ function failureKind(err) {
     // The server already knows the fix; say it in the dashboard's own words.
     return 'the map outgrew the AI\'s answer limit — raise "Max output tokens per rebuild" on the home PC dashboard';
   }
+  if (code === 502 && /held no map/i.test(text)) {
+    // The speech is kept: the mark moves on only when a rebuild lands.
+    return 'the AI answered without a map — the next update reads the same speech again';
+  }
   if (code === 502) return 'the AI on the home server failed — see its log';
   if (code >= 500) return 'the home server failed — see its log';
+  if (code === 400 && err.fromRelay) return VERSIONS_DIFFER;
   if (code) return `home server error ${code}`;
   const drive = driveFailureKind(err, text);
   if (drive) return drive;
@@ -352,10 +485,8 @@ function driveFailureKind(err, text) {
     return 'Google Drive could not be reached from this network';
   }
   if (cause.name === 'RelayError') {
-    // The relay's own answers, not the map route's: each says what happened.
-    if (cause.relayStatus === 400 && /version/i.test(cause.message || '')) {
-      return 'this laptop and the home PC run different versions of Notation — update both';
-    }
+    // The relay's own failures (500 and up; its 400 comes back as an answer,
+    // with err.fromRelay), not the map route's: each says what happened.
     if (cause.relayStatus === 503 && /restarted/i.test(cause.message || '')) {
       return 'the home server restarted while making it';
     }
@@ -537,7 +668,7 @@ async function rebuildTick() {
     if (!['waiting', 'error'].includes(loopStatus.state)) {
       status('asking', map ? 'Rebuilding the map…' : 'Building the map…');
     }
-    const result = await homeClient.postLiveMap(
+    const ask = homeClient.postLiveMap(
       {
         transcriptWindow: chunk.text,
         attendees: liveTranscriber.getAttendees(),
@@ -546,6 +677,9 @@ async function rebuildTick() {
       },
       cfg.clientTimeoutSec * 1000
     );
+    // For a Stop while it runs: the closing rebuild takes its answer.
+    loop.pending = { ask, end: chunk.end };
+    const result = await ask;
     // Checked BEFORE keeping it: a map from an abandoned session must never
     // replace the one that followed it.
     if (!isCurrent(gen)) return;
@@ -556,7 +690,7 @@ async function rebuildTick() {
     // An empty answer (small talk so far) is not a first map: kept as one,
     // the next try waited a full interval and the TV stayed blank until
     // minute fifteen.
-    if (result && Array.isArray(result.subjects) && result.subjects.length) map = result;
+    keepMap(result);
     emptyAnswer = !map;
     status('listening', '');
   } catch (err) {
@@ -589,6 +723,7 @@ async function rebuildTick() {
   } finally {
     dropLock(token);
     loop.inFlight = false;
+    loop.pending = null;
     if (isCurrent(gen) && enabled) {
       scheduleRebuild(
         !caughtUp ? CATCH_UP_MS : emptyAnswer ? Math.min(QUIET_RETRY_MS, rebuildDelay()) : rebuildDelay()

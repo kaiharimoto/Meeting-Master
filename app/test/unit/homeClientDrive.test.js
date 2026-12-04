@@ -356,6 +356,18 @@ test("a relay failure on an ordinary call is an error, never the route's 503", a
     err.via === 'drive' && err.cause && err.cause.name === 'RelayError');
 });
 
+test("the relay's own 400 comes back marked as the relay's, for the map to name", async () => {
+  const detail = 'This laptop speaks a different relay version — update both.';
+  const { homeClient } = load({ server: () => ({ status: 400, relay: true, body: { detail } }) });
+  await assert.rejects(homeClient.postLiveMap({ transcriptWindow: '[00] hi', attendees: [], previous: null, elapsedMin: 1 }),
+    (err) => err.status === 400 && err.fromRelay === true && err.detail === detail);
+  // A route's own 400, through the same relay, is not marked.
+  for (const p of [CONFIG, LINK, TRANSPORT, HOME_CLIENT]) delete require.cache[p];
+  const route = load({ server: () => ({ status: 400, body: { detail: 'bad window' } }) });
+  await assert.rejects(route.homeClient.postLiveMap({ transcriptWindow: '[00] hi', attendees: [], previous: null, elapsedMin: 1 }),
+    (err) => err.status === 400 && err.fromRelay === false);
+});
+
 test('a recording nobody collects within a week is taken back and the meeting says so', async () => {
   const { fake, homeClient, jobs, dir } = load();
   const id = await homeClient.uploadMeeting({ details: {} }, wav(dir));

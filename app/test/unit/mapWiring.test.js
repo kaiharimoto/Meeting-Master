@@ -126,11 +126,12 @@ test('both live loops take the GPU lock, and release it in a finally', () => {
     'and frees a lock its abandoned ask still holds on stop()');
   assert.doesNotMatch(flagger, /gpuLock\.release\(\)/, 'never a release without a token');
 
-  // The map runs two asks (rebuild and Now) against the same lock.
+  // The map runs three asks (rebuild, the closing rebuild at Stop, and Now)
+  // against the same lock.
   const map = read('src/main/liveMap.js');
   assert.match(map, /gpuLock\.tryAcquire\(/, 'the map takes the lock');
   const finallies = map.split('} finally {').slice(1);
-  assert.equal(finallies.length, 2, 'one finally per ask');
+  assert.equal(finallies.length, 3, 'one finally per ask');
   for (const block of finallies) {
     assert.match(block.slice(0, 200), /dropLock\(token\)/, 'each ask releases its own hold in finally');
   }

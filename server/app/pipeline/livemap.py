@@ -5,7 +5,8 @@ which it turned to each one (and came back to it), and the few points about
 each that matter most. It hangs on a TV in the room, so it is read from across
 the room by people who were there, and by people who walked in late.
 
-Two asks, on two cadences:
+Two asks, on two cadences (and the laptop's closing rebuild at Stop, which
+is an ordinary rebuild here):
 
 * **Rebuild** (``run_map``), every LIVE_MAP_REBUILD_SEC — ten minutes by
   default. The laptop sends the map as it stands plus everything said since,
@@ -78,8 +79,9 @@ ANSWER_TITLE_CHARS = 40
 # overlaps the last one slightly, so a subject that started just before the
 # mark is genuinely new.
 _SINCE_SLACK_MIN = 2
-# Two visits this close are one, copied forward a minute out (rule 3).
-_NEAR_MIN = 1
+# Two visits this close are one, copied forward a minute or two out (rule 3):
+# the laptop rounds [mm] markers, and a small model copies them loosely.
+_NEAR_MIN = 2
 
 KINDS = ("decided", "action", "open", "point")
 # What a subject keeps when it has more points than fit: decisions first,
@@ -540,13 +542,32 @@ def _coerce_point(item, default_at: int, hi: int):
     )
 
 
+def _subjects_list(parsed):
+    """The answer's list of subjects, wherever a small model put it: under
+    "subjects" in any capitalisation, one object down ({"map": {"subjects":
+    [...]}}), or the answer itself a list. None when there is none."""
+    if isinstance(parsed, list):
+        return parsed
+    if not isinstance(parsed, dict):
+        return None
+    for key, value in parsed.items():
+        if str(key).strip().casefold() == "subjects":
+            return value if isinstance(value, list) else None
+    inner = [v for v in parsed.values() if isinstance(v, dict)]
+    return _subjects_list(inner[0]) if len(inner) == 1 else None
+
+
+class MapAnswerError(ValueError):
+    """The model answered, but with no map in it."""
+
+
 def _coerce_proposals(parsed, hi: int) -> list[dict]:
     """The model's JSON -> plain subject records, defensively.
 
     Anything unusable is dropped rather than raised on: one confused subject
     costs that subject, never the rebuild.
     """
-    raw = parsed.get("subjects") if isinstance(parsed, dict) else parsed
+    raw = _subjects_list(parsed)
     if not isinstance(raw, list):
         return []
     out = []
@@ -655,14 +676,20 @@ def reconcile_map(
        subject copied forward, so most of the old title will do ("Contract
        labor costs" → "Agency and contract labor", its minute a little out or
        its visits left out). Never two different wards, units or quarters.
+       An id reused for a new subject does not name its old one, which can
+       still be found renamed under another id (positional ids: "s2" handed
+       to the next new subject).
     3. A subject whose title matches another's word for word is that subject,
        whatever id the model gave it. So is a newly-titled one that shares a
-       visit (to the minute, give or take one) with a previous subject the
+       visit (to the minute, give or take two) with a previous subject the
        answer otherwise left out, and a point (reworded or not) or most of its
-       title as well: the model renamed it and gave it a new id too. A visit
-       before the previous mark is a sign on its own, unless a point dated
-       then says something the old subject never did. The same signs keep a
-       renamed subject under its own id.
+       title as well — held strictly, as in rule 2, when it brings new speech:
+       the model renamed it and gave it a new id too. A visit before the
+       previous mark is a sign on its own, unless a point dated then says
+       something the old subject never did. A subject with no points yet
+       needs only the minute; one with its visits left out, a title or a
+       point; one with only a return visit, past points all the old one's.
+       The same signs keep a renamed subject under its own id.
     4. Visits never un-happen, and new ones cannot be in the past: a new visit
        earlier than the previous rebuild's mark (less a little overlap) is
        dropped, because the model had no new speech from then. A new subject
@@ -676,9 +703,13 @@ def reconcile_map(
        the same thing (the same figures, most of the words), or the same
        thing with a figure revised (the same words and ward, a sum, count or
        one date changed): that is the old one reworded, overturned or
-       revised, and the new one stands. A decision also gives way to a
-       question that asks it again ("still", "reconsider") or a point that
-       calls it off ("on hold"). An open question or a plain point may go —
+       revised, and the new one stands — as does one handed to someone else
+       (_handed_on), but never one said before it. A decision also gives way
+       to a question that asks it again ("still", "reconsider") or a point
+       that calls it off ("on hold"). Kept BESIDE its replacement (the
+       prompt asks the model to keep earlier decisions), a decision or action
+       gives way to a later one revised by its owner or handed on, or asked
+       again or called off (_taken_over). An open question or a plain point may go —
        answered or superseded — but a subject the model copied forward with
        no points at all keeps the ones it had, and one nobody came back to
        since the previous mark keeps the ones the model left out.
@@ -722,7 +753,12 @@ def reconcile_map(
     # Previous subjects the answer does not name at all — by id, by exact
     # title or in a "merged" list. Rule 1 would bring them back as they were;
     # one of them may instead be the subject the model renamed under a new id.
-    named = {p["id"] for p in proposals} | {m for p in proposals for m in p["merged"]}
+    # A previous id counts as named only by a proposal that keeps it (the
+    # same-id test below): one reused for a NEW subject (rule 2) leaves its
+    # subject unnamed, so the subject the model renamed under another id can
+    # still be found (positional ids: "s2" handed to the next new subject).
+    named = {p["id"] for p in proposals if _keeps_id(p, prev, floor)}
+    named |= {m for p in proposals for m in p["merged"]}
     named |= {
         sid for p in proposals for sid, old in prev.items()
         if _words(p["title"]) and _words(old.title) == _words(p["title"])
@@ -737,7 +773,7 @@ def reconcile_map(
         # from the old one's; one that brings none can only be the old
         # subject copied forward, perhaps better named, with its minute
         # slipped or its visits left out.
-        news = any(v >= floor for v in p["visits"]) or any(pt.at >= floor for pt in p["points"])
+        news = _news(p, floor)
         # Rule 3 comes first: a title word for word another subject's is that
         # subject, whatever id came with it. Checked after the same-id test,
         # a model that swapped two similar subjects' ids ("Holiday coverage"
@@ -746,17 +782,7 @@ def reconcile_map(
         match = _by_exact_title(title, prev, result)
         if match is not None and match != pid:
             sid = match  # rule 3
-        elif (
-            old is not None
-            and pid not in result
-            and (
-                not title
-                or _same_title(old.title, title, strict=news)
-                or set(old.visits) & set(p["visits"])
-                or _shares_point(p["points"], old.points)
-                or _claims_its_past(p, old, floor)
-            )
-        ):
+        elif old is not None and pid not in result and _same_subject(p, old, floor, news):
             sid = pid  # the same subject, perhaps better named
         elif pid in result and title and _same_title(result[pid]["title"], title, strict=True):
             sid = pid  # listed twice; the two halves are combined below
@@ -880,7 +906,12 @@ def reconcile_map(
             entry["points"],
             old.points if seen else [],
         )
-        points = _dedupe_points(entry["points"] + entry["pinned"] + sticky)
+        pool = entry["points"] + entry["pinned"] + sticky
+        # Rule 5 again, for a model that KEPT the old decision beside the one
+        # that replaced it (the prompt asks it to keep earlier decisions):
+        # revised, called off or asked again later, it goes.
+        pool = [pt for pt in pool if not any(_taken_over(pt, q) for q in pool if q is not pt)]
+        points = _dedupe_points(pool)
         subjects.append(MapSubject(id=sid, title=title, visits=visits, points=points))
 
     # Rule 7, against the final ids. The model's own points name subjects by
@@ -925,6 +956,37 @@ def _moved(pt: MapPoint, others: list[MapPoint]) -> bool:
         if g.at == pt.at and _negated(g.text) == _negated(pt.text) and _about_same(pt.text, g.text):
             return True  # "Maria covers Dec 26" moved as "Maria takes the Dec 26 shift"
     return False
+
+
+def _news(p: dict, floor: int) -> bool:
+    """Does the proposal carry anything said after the previous mark?"""
+    return any(v >= floor for v in p["visits"]) or any(pt.at >= floor for pt in p["points"])
+
+
+def _same_subject(p: dict, old: MapSubject, floor: int, news: bool) -> bool:
+    """Is a proposal under ``old``'s id still ``old`` (rule 2)? Its title,
+    held strictly when it brings new speech, or a shared visit, a shared
+    point, or ``old``'s past claimed with nothing new said about it."""
+    title = p["title"]
+    return bool(
+        not title
+        or _same_title(old.title, title, strict=news)
+        or set(old.visits) & set(p["visits"])
+        or _shares_point(p["points"], old.points)
+        or _claims_its_past(p, old, floor)
+    )
+
+
+def _keeps_id(p: dict, prev: dict, floor: int) -> bool:
+    """Does the proposal keep the previous subject whose id it carries, as
+    the loop will decide it (less the listed-twice case)?"""
+    old = prev.get(p["id"])
+    if old is None:
+        return False
+    match = _by_exact_title(p["title"], prev, {})
+    if match is not None and match != p["id"]:
+        return False
+    return _same_subject(p, old, floor, _news(p, floor))
 
 
 def _said_since(entry: dict, old: MapSubject, floor: int) -> bool:
@@ -986,6 +1048,16 @@ def _claims_its_past(p: dict, old: MapSubject, floor: int) -> bool:
     return all(_shares_point([pt], old.points) for pt in p["points"] if pt.at < floor)
 
 
+def _claims_its_points(p: dict, old: MapSubject, floor: int) -> bool:
+    """Are the proposal's points from before the previous mark (at least
+    one) all ``old``'s, reworded or not? The model had no new speech from
+    then, so it copied them from the map."""
+    if not floor:
+        return False
+    past = [pt for pt in p["points"] if pt.at < floor]
+    return bool(past) and all(_shares_point([pt], old.points) for pt in past)
+
+
 def _renamed_from(p: dict, prev: dict, left_out: list[str], result: dict, floor: int = 0):
     """The previous subject a newly-titled proposal is, renamed: one the
     answer otherwise left out, that it shares a visit with (to the minute,
@@ -1004,15 +1076,36 @@ def _renamed_from(p: dict, prev: dict, left_out: list[str], result: dict, floor:
     subjects can start in the same minute — so it takes a second sign. The
     nearest candidate wins: an exact minute before one a minute off."""
     visits = set(p["visits"])
+    # A title is held strictly when the proposal brings new speech, as under
+    # the same id (rule 2): "Nursing budget review" is not "Pharmacy budget
+    # review" renamed.
+    strict = _news(p, floor) if floor else False
     found = []
     for sid in left_out:
         old = prev[sid]
-        if sid in result or not _near(visits, old.visits):
+        if sid in result:
+            continue
+        if not visits:
+            # The minutes left out: a title or a point is all there is to go
+            # on, and the subject it matches is one the answer forgot.
+            if _same_title(old.title, p["title"], strict=strict) or _shares_point(p["points"], old.points):
+                found.append((2, sid))
+            continue
+        if not _near(visits, old.visits):
+            # Its old minute left out, only a return given: points dated
+            # back then, all of them the old subject's, are history the model
+            # copied from the map — it is that subject.
+            if _claims_its_points(p, old, floor):
+                found.append((2, sid))
             continue
         if (
-            _same_title(old.title, p["title"])
+            _same_title(old.title, p["title"], strict=strict)
             or _shares_point(p["points"], old.points)
             or _claims_its_past(p, old, floor)
+            # Caught by the last rebuild as it began, before anything was
+            # said in it: its title was a first guess, and it has nothing a
+            # rename could contradict. The same minute is enough.
+            or (not old.points and visits & set(old.visits))
         ):
             found.append((0 if visits & set(old.visits) else 1, sid))
     return min(found)[1] if found else None
@@ -1050,7 +1143,11 @@ _NUMBER_WORDS = frozenset(
 _REVISION_WORDS = frozenset(
     "set moved move changed change pushed push revised revise updated update "
     "instead rather new shifted shift bumped bump extended extend delayed delay "
-    "brought forward back later earlier originally previously".split()
+    "brought forward back later earlier originally previously "
+    # The verbs a figure is set with: "capped at $2.1M" -> "raised to $2.3M"
+    # is one cap, revised.
+    "capped cap raised raise increased increase lowered lower reduced reduce "
+    "upped limited".split()
 )
 # What tells two wards, units or quarters apart, and so must NOT change in a
 # revision: "Ward 4B" and "Ward 5B", Q1 and Q2, ED and OR, "Room 12" and "Room
@@ -1158,11 +1255,65 @@ def _same_owner(a: MapPoint, b: MapPoint) -> bool:
 def _replaces(old: MapPoint, new: MapPoint) -> bool:
     """Does the model's ``new`` point stand in for the sticky ``old`` one it
     left out: the same kind about the same thing (reworded, overturned, or a
-    figure revised), or a decision asked again or called off?"""
+    figure revised), or a decision asked again or called off? Never one said
+    before it: an older decision brought in by a merge does not undo a later
+    overturn."""
+    if new.at < old.at:
+        return False
     if new.kind == old.kind:
         return _about_same(old.text, new.text) or (
             _same_owner(old, new) and _revised(old.text, new.text)
         )
+    if old.kind != "decided":
+        return False
+    if new.kind == "open":
+        return bool(_REOPENED_RE.search(new.text)) and _about_same(old.text, new.text)
+    if new.kind == "point":
+        return bool(_WITHDRAWN_RE.search(new.text)) and _about_same(old.text, new.text)
+    return False
+
+
+# Words that say a point changes an earlier one rather than adding to it.
+_CHANGE_RE = re.compile(
+    r"\b(?:instead|rather|no longer|replac\w*|takes? over|took over|moved|switched|swapped|"
+    r"not|never|won['\u2019]?t)\b|n['\u2019]t\b",
+    re.IGNORECASE,
+)
+
+
+def _handed_on(old: MapPoint, new: MapPoint) -> bool:
+    """Is ``new`` ``old`` given to someone else, said as a change and naming
+    who had it ("Ana covers Dec 25 instead of Tom" for Tom's "Tom takes the
+    Dec 25 night shift")? Then half the longer one's words in common is
+    enough: the names and the verb are what changed. Half the SHORTER one's
+    can be only the owner and the date: "Ana orders Dec 25 lunch, not Tom"
+    does not undo "Tom runs the Dec 25 night huddle for the surgical team".
+
+    Only for a point with an owner, named in the new one and handed to
+    someone else: without one, "Approve overtime for weekdays" and "Do not
+    approve overtime for weekends" are two decisions."""
+    if not _words(old.who) & _words(new.text) or not _CHANGE_RE.search(new.text):
+        return False
+    if new.who and new.who.casefold() == old.who.casefold():
+        return False  # the owner's own change: rule 6 and a revision judge it
+    a, b = _spell_dates(old.text), _spell_dates(new.text)
+    wa, wb = _words(a), _words(b)
+    if not wa or not wb or _numbers(wa) != _numbers(wb):
+        return False
+    shared = min(len(wa - _unmatched(wa, wb)), len(wb - _unmatched(wb, wa)))
+    return shared * 2 >= max(len(wa), len(wb))
+
+
+def _taken_over(old: MapPoint, new: MapPoint) -> bool:
+    """Does a LATER point in the same subject take over from the decision or
+    action ``old``, which the model kept as well: the same owner's with a
+    figure revised, or a decision called off or asked again in its own
+    words? Not merely "about the same thing": a model that kept both may
+    mean two ("covers the Dec 25 night" and "covers the Dec 25 day shift")."""
+    if old.kind not in _STICKY or new.at <= old.at:
+        return False
+    if new.kind == old.kind:
+        return (_same_owner(old, new) and _revised(old.text, new.text)) or _handed_on(old, new)
     if old.kind != "decided":
         return False
     if new.kind == "open":
@@ -1462,8 +1613,19 @@ async def run_map(
             model=settings.live_model,
             keep_alive=settings.live_keep_alive,
         )
+    # An answer with no map in it (a wrong key, an empty list, {}) would
+    # come back as the previous map with its mark moved on: the laptop takes
+    # the speech as read, and that stretch of the meeting is never mapped.
+    # Failing it keeps the speech for the next try. (An empty FIRST map is an
+    # answer: nothing worth mapping has been said yet.)
+    found = _subjects_list(parsed)
+    if found is None:
+        raise MapAnswerError("the AI's answer held no map (no list of subjects in it)")
+    report = report if report is not None else {}
     result = reconcile_map(previous, parsed, up_to, shown=shown, report=report)
-    if report is not None and (report.get("restored") or report.get("renumbered")):
+    if not report.get("proposed") and previous.subjects:
+        raise MapAnswerError("the AI's answer held no map (it listed no subjects)")
+    if report.get("restored") or report.get("renumbered"):
         log.info(
             "Map rebuild reconciled: restored %s, renumbered %s",
             report.get("restored"), report.get("renumbered"),
