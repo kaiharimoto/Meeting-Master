@@ -227,7 +227,12 @@ function stop() {
   // Abandoned, not just released: it is still out at the home server, and the
   // closing rebuild waits for it (runClosing, liveGpuLock.whenSettled).
   if (lockToken) {
-    gpuLock.abandon(lockToken);
+    // Remembered for as long as the ask out could still take: a rebuild's or
+    // a Now line's time limit, with Drive's slack.
+    gpuLock.abandon(
+      lockToken,
+      homeClient.askLimitMs(Math.max(cfg.clientTimeoutSec, cfg.nowClientTimeoutSec) * 1000)
+    );
     lockToken = null;
   }
   rebuild.inFlight = false;

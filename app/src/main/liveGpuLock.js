@@ -26,23 +26,32 @@
 // HTTP call returns. stop() ABANDONS its hold: the lock is free at once (the
 // next meeting's loops never wait on the last one's), but the hold is
 // remembered as still out until its late `finally` releases it — or, should
-// that never happen, until longer than any ask's own time limit has passed.
+// that never happen, until that ask's own time limit has passed (the caller
+// says how long: the home server sets it, and Google Drive adds its slack).
 // The closing map rebuild, sent the moment Stop is pressed, is the one ask
 // that waits for that (whenSettled), so it never goes out beside a Now or
 // questions ask the same Stop walked away from.
 
 let holder = null; // { name, token } while held
-// Holds stop() walked away from: token -> when. Still out at the server.
+// Holds stop() walked away from: token -> until when it may still be out.
 const abandoned = new Map();
 const waiters = new Set();
-// Longer than any ask's own client time limit (the map rebuild's 200 s).
+// When the caller does not say: longer than the default map rebuild's 200 s.
+// Found by review: a fixed figure lapsed before an ask with a longer limit
+// (the home server's LIVE_TIMEOUT_SEC, or Drive's slack) had come back.
 const ABANDONED_MAX_MS = 210000;
 
 function purge() {
   const now = Date.now();
-  for (const [token, at] of abandoned) {
-    if (now - at >= ABANDONED_MAX_MS) abandoned.delete(token);
+  for (const [token, until] of abandoned) {
+    if (now >= until) abandoned.delete(token);
   }
+}
+
+function longestLeft() {
+  let most = 0;
+  for (const until of abandoned.values()) most = Math.max(most, until - Date.now());
+  return most;
 }
 
 function settled() {
@@ -82,18 +91,21 @@ function release(token) {
 
 /** stop() walked away from this hold while its ask is still out: the lock is
  *  free, and the hold is remembered as still out until the ask comes back and
- *  its `finally` releases it (or ABANDONED_MAX_MS passes). */
-function abandon(token) {
+ *  its `finally` releases it, or `limitMs` passes — the longest the ask itself
+ *  can take, so no later than it would have given up. */
+function abandon(token, limitMs = ABANDONED_MAX_MS) {
   if (!token || holder !== token) return;
   holder = null;
-  abandoned.set(token, Date.now());
+  abandoned.set(token, Date.now() + (Number(limitMs) > 0 ? Number(limitMs) : ABANDONED_MAX_MS));
 }
 
-/** Resolves once no abandoned ask is still out (at most `maxMs` from now). For
- *  the closing rebuild only, which is one bounded ask after Stop; the live
- *  loops never wait, they try. */
-function whenSettled(maxMs = ABANDONED_MAX_MS) {
+/** Resolves once no abandoned ask is still out — by default no later than the
+ *  last of them could still be — or after `maxMs`. For the closing rebuild
+ *  only, which is one bounded ask after Stop; the live loops never wait, they
+ *  try. */
+function whenSettled(maxMs) {
   if (settled()) return Promise.resolve();
+  if (!(maxMs > 0)) maxMs = longestLeft();
   return new Promise((resolve) => {
     let timer = null;
     const done = () => {

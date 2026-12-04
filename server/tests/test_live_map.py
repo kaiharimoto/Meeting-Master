@@ -2035,6 +2035,9 @@ def test_the_answer_may_be_the_list_itself():
     ("Q1 budget", "decided", "Q1 budget capped at $2.1M", "Q1 budget capped at $2.3M"),
     ("Badge system", "decided", "Badge go-live set for Jan 12", "Badge go-live moved to Feb 2"),
     ("Night porters", "decided", "Hire 2 night porters", "Hire 3 night porters"),
+    # One slot changed is a revision; two are one only when it says it moved.
+    ("Theatre lists", "decided", "Theatre lists start 8am on weekdays", "Theatre lists start 8:30am on weekdays"),
+    ("Theatre lists", "decided", "Theatre list starts 8am Mondays", "Theatre list moved to 9am Fridays"),
     # Called off, or asked again.
     ("Night porters", "point", "Hire 2 night porters", "Hiring 2 night porters on hold"),
     ("Night porters", "open", "Hire 2 night porters", "Do we still need 2 night porters?"),
@@ -2391,6 +2394,10 @@ def test_rule1_a_decision_that_did_move_still_leaves_its_old_subject():
     (("decided", "Hire two more night porters", ""), ("decided", "Hire two more day porters", "")),
     (("decided", "Pharmacy gets two new pharmacists", ""), ("decided", "Radiology gets two new pharmacists", "")),
     (("decided", "Approve overtime for weekdays", ""), ("decided", "Do not approve overtime for weekends", "")),
+    # Found by review: a day AND a time changed read as one list moved, and
+    # Monday's list left the TV.
+    (("decided", "Theatre list starts 8am Mondays", ""), ("decided", "Theatre list starts 9am Fridays", "")),
+    (("decided", "Ward 7 closes 4 beds in January", ""), ("decided", "Ward 7 closes 2 beds in March", "")),
 ])
 @pytest.mark.parametrize("copied", [True, False])
 def test_rule5_two_decisions_by_rule_6_survive_whether_or_not_the_model_copied_the_first(old, new, copied):
@@ -2572,6 +2579,10 @@ def test_rule5_a_minute_early_is_a_copy_never_an_older_decision_undoing_a_later_
     ("point", "Night porter hiring on hold until April"),
     ("decided", "Night porter hiring cancelled"),
     ("decided", "Night porter hiring on hold"),
+    # Found by review (round 10): "called off" left "off" behind as a word of
+    # the decision's, so it never matched, whichever way the model kept it.
+    ("point", "Night porter hiring called off"),
+    ("decided", "Night porter hiring called off"),
     ("open", "Do we still need night porters?"),
     ("action", "Revisit night porter hiring in January"),
 ])
@@ -2841,3 +2852,27 @@ def test_rule3_a_rename_with_nothing_new_in_it_needs_only_one_copied_point():
                      up_to=82)
     assert [(s.title, [p.text for p in s.points]) for s in out.subjects] == [
         ("Linen supply", ["Linen deliveries short 3 days a week", "Switch linen supplier in January"])]
+
+
+@pytest.mark.parametrize("copy", [
+    "No more than 6 float nurses per shift",
+    "Float pool: not more than 6 nurses per shift",
+])
+@pytest.mark.parametrize("slip", [0, 1])
+def test_rule6_a_cap_copied_as_no_more_than_is_one_decision(copy, slip):
+    """Found by review (round 10): "no more than" was read as a "not", so the
+    model's reworded copy of a cap was kept beside it, taking one of the
+    subject's three places."""
+    old = "Float pool capped at 6 nurses per shift"
+    prev = _map(_subj("s1", "Float pool", [10], _pt("decided", old, 12)), up_to=20)
+    out = _reconcile(prev, [_subj("s1", "Float pool", [10], _pt("decided", copy, 12 + slip))], up_to=30)
+    assert len(_by_id(out)["s1"].points) == 1
+
+
+def test_rule5_a_bound_is_not_an_overturn_but_a_not_still_is():
+    from app.pipeline.livemap import _negated
+
+    assert not _negated("No more than 6 float nurses per shift")
+    assert not _negated("Discharge letters out no later than noon")
+    assert _negated("No float nurses on nights")
+    assert _negated("Do not approve weekend overtime")

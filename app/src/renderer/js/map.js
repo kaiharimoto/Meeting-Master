@@ -168,9 +168,12 @@ function pointsOf(subject) {
 // ---- Drawing -----------------------------------------------------------------
 
 // Titles before a name, never a name themselves: "Prof. Okafor" is not named
-// by "Prof. Lee signs off". Only those of three letters or more: the shorter
-// ones ("Dr", "Mr", "Ms", "Mx") never pass the length filter below.
-const HONORIFICS = new Set(['mrs', 'miss', 'prof', 'sir', 'dame']);
+// by "Prof. Lee signs off", nor "Sister Okafor" by "Sister Mary runs the ward
+// round". Only those of three letters or more: the shorter ones ("Dr", "Mr",
+// "Ms", "Mx") never pass the length filter below.
+const HONORIFICS = new Set([
+  'mrs', 'miss', 'prof', 'sir', 'dame', 'doctor', 'professor', 'sister', 'matron', 'nurse',
+]);
 
 /** Does the text already name the person? "Tom: Tom covers Dec 25" says it twice. */
 function names(text, who) {

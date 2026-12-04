@@ -551,3 +551,10 @@ test('a recording whose record was lost is still taken back after its week, date
   assert.equal(fake.byKind('req').length, 0);
   assert.equal(fake.byKind('blob').length, 0);
 });
+
+test('an ask\'s longest wait counts Drive\'s slack, for the GPU lock to remember an abandoned one by', () => {
+  const { homeClient } = load();
+  const { DRIVE_SLACK_MS } = homeClient.__test;
+  assert.ok(homeClient.askLimitMs(250000) >= 250000 + DRIVE_SLACK_MS);
+  assert.ok(homeClient.askLimitMs(110000) > 110000 + DRIVE_SLACK_MS - 1);
+});

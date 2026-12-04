@@ -395,8 +395,9 @@ meanwhile. A rebuild in flight at Stop lands after all — it is this meeting's
 map — and the closing one goes on from where it stopped, or from the mark if
 it failed. It takes the GPU lock like any ask and never queues for it — but
 first it waits for any Now or questions ask that Stop walked away from to
-come back (`liveGpuLock.whenSettled`, bounded by the longest ask's own time
-limit), so it is never sent beside one. Its
+come back (`liveGpuLock.whenSettled`, bounded by that ask's own time limit —
+the home server's, with Google Drive's slack on top — never a fixed figure),
+so it is never sent beside one. Its
 answer is kept only while it is still the closing under way: a meeting started
 since, or `idle()`, has the TV now. If it fails, the map stays and the window
 says, over it, that its last minutes could not be added, and why. None when
@@ -546,7 +547,11 @@ every answer against the previous map before it leaves, deterministically:
    budget capped at $2.1M" → "$2.3M" or "raised to $2.3M", "Badge go-live set
    for Jan 12" → "moved to Feb 2", "Minutes out by Friday" → "by Monday"),
    when every other word (bar the verb a figure is set with: capped, raised,
-   lowered…), the ward, unit or quarter, and the owner are the same. A
+   lowered…), the ward, unit or quarter, and the owner are the same. One
+   figure changes, not two: a time AND a day, or a count AND a month, is
+   another decision unless it says it moved ("Theatre list starts 8am
+   Mondays" and "… 9am Fridays" are two lists; "… moved to 9am Fridays" is
+   one). A
    qualifier the other lacks ("… 12 hours a week **for ICU**", "… 1 extra
    nurse **on nights**") counts only when the new one says it changes the old
    ("moved", "raised", "instead", "now"), and one that says it is **another**

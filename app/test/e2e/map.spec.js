@@ -1273,6 +1273,8 @@ test('a point that already names its owner does not name them twice', async ({ p
     ] }, { id: 's3', title: 'Teaching rounds', visits: [12], points: [
       // A title of three letters or more is still not a name.
       P('action', 'Prof. Lee chairs the teaching round', 13, 'Prof. Okafor'),
+      // ...and spelled out (found by review, round 10).
+      P('action', 'Sister Mary runs the ward round', 14, 'Sister Okafor'),
     ] }] },
     now: null,
   }));
@@ -1284,4 +1286,5 @@ test('a point that already names its owner does not name them twice', async ({ p
   expect(texts).toContain('Lena, charge nurse: Draft the night nurse cover');
   expect(texts).toContain('Dr. Okafor: Dr. Lee reviews the night orders');
   expect(texts).toContain('Prof. Okafor: Prof. Lee chairs the teaching round');
+  expect(texts).toContain('Sister Okafor: Sister Mary runs the ward round');
 });

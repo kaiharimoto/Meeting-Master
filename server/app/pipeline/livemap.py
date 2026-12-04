@@ -478,8 +478,17 @@ def _unmatched(words: set[str], others: set[str]) -> set[str]:
     return {w for w in words if not any(_same_stem(w, o) for o in others)}
 
 
+# A bound, not a "not": "No more than 6 float nurses per shift" is the cap
+# "Float pool capped at 6 nurses per shift" copied in other words. Read as a
+# negation, the copy was shown beside its original.
+_BOUND_RE = re.compile(
+    r"\b(?:no|not)\s+(?:more|fewer|less|later|earlier|sooner|longer|greater)\s+than\b",
+    re.IGNORECASE,
+)
+
+
 def _negated(text: str) -> bool:
-    return bool(_NEGATION_RE.search(text))
+    return bool(_NEGATION_RE.search(_BOUND_RE.sub(" ", text)))
 
 
 # The fixed-date holidays a meeting names instead of the date: "Christmas
@@ -1435,6 +1444,39 @@ def _date_parts(text: str) -> set[str]:
     return out
 
 
+# The slots a figure fills. One decision revised changes ONE of them ("8am" →
+# "8:30am", Jan 12 → Feb 2, $2.1M → $2.3M); two changed at once are two
+# decisions unless ``b`` says it moved: "Theatre list starts 8am Mondays" and
+# "... 9am Fridays" are two lists, and reading the second as the first revised
+# took Monday's list off the TV.
+_TIME_RE = re.compile(r"\b\d{1,2}(?::\d{2})?\s*(?:am|pm)\b|\b\d{1,2}:\d{2}\b|\b(?:noon|midnight|midday)\b", re.IGNORECASE)
+_WEEKDAY_RE = re.compile(
+    r"\b(?:mon|tues?|wed(?:nes)?|thu(?:rs?)?|fri|sat(?:ur)?|sun)(?:day)?s?\b", re.IGNORECASE
+)
+_MONTH_ALT = "january|february|march|april|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sept?|oct|nov|dec"
+_MONTH_RE = re.compile(rf"\b(?:{_MONTH_ALT})\.?(?:\s+\d{{1,2}}(?:st|nd|rd|th)?)?\b|\b\d{{1,2}}(?:st|nd|rd|th)?\s+(?:of\s+)?(?:{_MONTH_ALT})\b|\b\d{{1,2}}/\d{{1,2}}(?:/\d{{2,4}})?\b", re.IGNORECASE)
+
+
+def _figure_slots(text: str) -> dict[str, frozenset]:
+    rest = text
+    out = {}
+    for kind, rx in (("time", _TIME_RE), ("date", _MONTH_RE), ("day", _WEEKDAY_RE)):
+        found = [" ".join(m.group(0).casefold().replace(".", "").split()) for m in rx.finditer(rest)]
+        if kind == "day":
+            found = [f.rstrip("s")[:3] for f in found]
+        out[kind] = frozenset(found)
+        rest = rx.sub(" ", rest)
+    out["count"] = frozenset(re.findall(r"\d+(?:[.,]\d+)?", rest)) | frozenset(
+        w for w in _words(rest) if w in _NUMBER_WORDS
+    )
+    return out
+
+
+def _slots_changed(a: str, b: str) -> int:
+    sa, sb = _figure_slots(a), _figure_slots(b)
+    return sum(1 for k in sa if sa[k] != sb[k])
+
+
 def _revised(a: str, b: str) -> bool:
     """Is ``b`` ``a`` with a figure changed — a date moved, a sum or a count
     revised, a deadline put back?
@@ -1468,6 +1510,8 @@ def _revised(a: str, b: str) -> bool:
         _ONE_DATE_RE.search(a) or _ONE_DATE_RE.search(b)
     ):
         return False  # two dates, not one date moved
+    if _slots_changed(a, b) >= 2 and not _said_as_change(a, b):
+        return False  # a day AND a time, a count AND a month: another one
     short, other = (ra, rb) if len(ra) <= len(rb) else (rb, ra)
     missing = _unmatched(short, other)
     if len(short) < 2:
@@ -1509,6 +1553,9 @@ def _takes_back(a: str, b: str, marker: re.Pattern) -> bool:
     hire), and must share at least two of its words."""
     if not marker.search(b) or marker.search(a):
         return False
+    # The marker itself is no word of the decision's: "called off" left "off"
+    # behind, and "Night porter hiring called off" never matched.
+    b = marker.sub(" ", b)
     a, b = _spell_dates(a), _spell_dates(b)
     wa, wb = _words(a), _words(b)
     if not _numbers(wb) <= _numbers(wa) or not _labels(b) <= _labels(a):

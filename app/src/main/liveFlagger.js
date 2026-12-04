@@ -127,7 +127,7 @@ function stop() {
   // even part of any more. Abandoned, not just released: it is still out at
   // the home server, and the map's closing rebuild waits for it
   // (liveGpuLock.whenSettled).
-  if (lockToken) gpuLock.abandon(lockToken);
+  if (lockToken) gpuLock.abandon(lockToken, homeClient.askLimitMs(cfg.clientTimeoutSec * 1000));
   lockToken = null;
   inFlight = false;
 }

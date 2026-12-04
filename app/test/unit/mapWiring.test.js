@@ -124,7 +124,9 @@ test('both live loops take the GPU lock, and release it in a finally', () => {
     'and releases its own hold in finally');
   // abandon(): frees the lock AND remembers the ask as still out, so the
   // map's closing rebuild is not sent beside it (liveGpuLock.whenSettled).
-  assert.match(flagger, /if \(lockToken\) gpuLock\.abandon\(lockToken\);/,
+  // ...for as long as that ask could still take (found by review: a fixed
+  // 210 s lapsed before an ask with a longer limit came back).
+  assert.match(flagger, /if \(lockToken\) gpuLock\.abandon\(lockToken, homeClient\.askLimitMs\(cfg\.clientTimeoutSec \* 1000\)\);/,
     'and frees a lock its abandoned ask still holds on stop()');
   assert.doesNotMatch(flagger, /gpuLock\.release\(\)/, 'never a release without a token');
 
@@ -140,8 +142,8 @@ test('both live loops take the GPU lock, and release it in a finally', () => {
   assert.match(map, /function dropLock\(token\) \{[\s\S]{0,120}gpuLock\.release\(token\)/,
     'and only its own');
   const stop = map.slice(map.indexOf('function stop()'), map.indexOf('function idle('));
-  assert.match(stop, /if \(lockToken\) \{[\s\S]{0,60}gpuLock\.abandon\(lockToken\)/,
-    'stop() frees a lock an abandoned ask still holds');
+  assert.match(stop, /if \(lockToken\) \{[\s\S]{0,300}gpuLock\.abandon\(\s*lockToken,\s*homeClient\.askLimitMs\(Math\.max\(cfg\.clientTimeoutSec, cfg\.nowClientTimeoutSec\) \* 1000\)/,
+    'stop() frees a lock an abandoned ask still holds, remembered for as long as it could take');
   const closing = map.slice(map.indexOf('async function runClosing('), map.indexOf('function keepMap('));
   assert.ok(closing.indexOf('await gpuLock.whenSettled()') > 0
     && closing.indexOf('await gpuLock.whenSettled()') < closing.indexOf("takeLock('map')"),

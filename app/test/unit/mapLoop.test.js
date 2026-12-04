@@ -85,6 +85,8 @@ function load({ config = CONFIG } = {}) {
     return next;
   };
   stub(HOME_CLIENT, {
+    // The real one's shape: the limit, plus Drive's slack.
+    askLimitMs: (ms) => ms + 80000,
     async getLiveConfig() {
       if (config instanceof Error) throw config;
       return config;
@@ -1260,4 +1262,22 @@ test('settings that cannot be read go to the log, and the map still runs with it
   h.say(900);
   await advance(t, 5 * MIN);
   assert.equal(h.calls.map.length, 1, 'with the defaults');
+});
+
+test('an abandoned ask is waited for as long as its own limit, not a fixed figure', async (t) => {
+  // Found by review: the wait was a fixed 210 s, while an ask's limit follows
+  // the home server's LIVE_TIMEOUT_SEC and gets Drive's slack on top.
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  gpuLock.resetForTests();
+  const limit = 330000; // a 250 s limit, through Drive (homeClient.askLimitMs)
+  gpuLock.abandon(gpuLock.tryAcquire('questions'), limit);
+  let settled = false;
+  gpuLock.whenSettled().then(() => { settled = true; });
+  t.mock.timers.tick(gpuLock.ABANDONED_MAX_MS + 1000);
+  await Promise.resolve();
+  assert.equal(settled, false, 'still out past the old fixed figure');
+  t.mock.timers.tick(limit);
+  await Promise.resolve();
+  assert.equal(settled, true);
+  assert.equal(gpuLock.isSettled(), true);
 });

@@ -87,6 +87,13 @@ function driveTimeout(timeoutMs) {
   return Math.max(DRIVE_FLOOR_MS, (timeoutMs || DRIVE_UNTIMED_MS - DRIVE_SLACK_MS) + DRIVE_SLACK_MS);
 }
 
+/** The longest an ask given `timeoutMs` can take, whichever way it goes:
+ *  through Drive it gets the slack on top. For the live loops' GPU lock,
+ *  which must not forget an abandoned ask before it could have come back. */
+function askLimitMs(timeoutMs) {
+  return Math.max(timeoutMs, driveTimeout(timeoutMs)) + 5000;
+}
+
 function requireRelay() {
   const relay = transport.relay();
   if (!relay) {
@@ -735,4 +742,4 @@ async function getLogTail(lines = 200) {
   return res.json();
 }
 
-module.exports = { uploadMeeting, getJob, postPdf, health, listJobs, getLogTail, getJobPrompt, retrySummary, getEmailPreview, getJobNames, applyJobNames, postLiveQuestions, postLiveMap, postLiveNow, getLiveConfig, postLiveWarmup, draftAnswers, __test: { lostSince, LOST_AFTER_MS, DRIVE_UPLOAD_DEADLINE_MS, DRIVE_LATE_SLACK_MS, driveTimeout, DRIVE_SLACK_MS, DRIVE_FLOOR_MS, DRIVE_JOB_CHECK_MS, recentChecks, resetHeartbeat: () => { heartbeatCache = null; } } };
+module.exports = { askLimitMs, uploadMeeting, getJob, postPdf, health, listJobs, getLogTail, getJobPrompt, retrySummary, getEmailPreview, getJobNames, applyJobNames, postLiveQuestions, postLiveMap, postLiveNow, getLiveConfig, postLiveWarmup, draftAnswers, __test: { lostSince, LOST_AFTER_MS, DRIVE_UPLOAD_DEADLINE_MS, DRIVE_LATE_SLACK_MS, driveTimeout, DRIVE_SLACK_MS, DRIVE_FLOOR_MS, DRIVE_JOB_CHECK_MS, recentChecks, resetHeartbeat: () => { heartbeatCache = null; } } };

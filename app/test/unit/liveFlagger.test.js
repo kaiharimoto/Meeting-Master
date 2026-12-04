@@ -58,6 +58,7 @@ function loadFlagger({
   };
 
   stub(HOME_CLIENT, {
+    askLimitMs: (ms) => ms + 80000, // the real one's shape: the limit, plus Drive's slack
     async getLiveConfig() {
       calls.config += 1;
       order.push('config');
