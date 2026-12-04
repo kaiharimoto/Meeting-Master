@@ -122,7 +122,9 @@ test('both live loops take the GPU lock, and release it in a finally', () => {
   assert.match(flagger, /const token = gpuLock\.tryAcquire\(/, 'the questions loop takes the lock');
   assert.match(flagger.slice(flagger.indexOf('} finally {')), /gpuLock\.release\(token\)/,
     'and releases its own hold in finally');
-  assert.match(flagger, /if \(lockToken\) gpuLock\.release\(lockToken\);/,
+  // abandon(): frees the lock AND remembers the ask as still out, so the
+  // map's closing rebuild is not sent beside it (liveGpuLock.whenSettled).
+  assert.match(flagger, /if \(lockToken\) gpuLock\.abandon\(lockToken\);/,
     'and frees a lock its abandoned ask still holds on stop()');
   assert.doesNotMatch(flagger, /gpuLock\.release\(\)/, 'never a release without a token');
 
@@ -138,8 +140,12 @@ test('both live loops take the GPU lock, and release it in a finally', () => {
   assert.match(map, /function dropLock\(token\) \{[\s\S]{0,120}gpuLock\.release\(token\)/,
     'and only its own');
   const stop = map.slice(map.indexOf('function stop()'), map.indexOf('function idle('));
-  assert.match(stop, /if \(lockToken\) \{[\s\S]{0,60}gpuLock\.release\(lockToken\)/,
+  assert.match(stop, /if \(lockToken\) \{[\s\S]{0,60}gpuLock\.abandon\(lockToken\)/,
     'stop() frees a lock an abandoned ask still holds');
+  const closing = map.slice(map.indexOf('async function runClosing('), map.indexOf('function keepMap('));
+  assert.ok(closing.indexOf('await gpuLock.whenSettled()') > 0
+    && closing.indexOf('await gpuLock.whenSettled()') < closing.indexOf("takeLock('map')"),
+  'the closing rebuild waits for asks Stop walked away from before it takes the lock');
   assert.doesNotMatch(map, /gpuLock\.release\(\)/, 'never a release without a token');
 });
 

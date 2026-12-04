@@ -164,7 +164,9 @@ the code, not the test.
   Every hold is a **token**, never a bare release: both loops can abandon an
   ask in `stop()` whose HTTP call returns later, and its `finally` must not
   release a lock a later ask took (the map alone runs two asks, rebuild and
-  Now line). The second is not housekeeping: `window-all-closed` only quits on
+  Now line). `stop()` calls `abandon()`, which frees the lock but remembers
+  the ask as still out; the closing map rebuild sent at Stop waits for it
+  (`whenSettled`), or it would go out beside a Now or questions ask. The second is not housekeeping: `window-all-closed` only quits on
   the LAST window, so an always-on-top map left behind keeps the whole app
   alive with its loop still asking the home server about a meeting that ended.
 - **`/setup` is loopback-only and unauthenticated; `/admin` is the same

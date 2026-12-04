@@ -393,7 +393,10 @@ still exists (`ipc.js` stops the map before the transcriber), and sends it as
 one more rebuild; the header reads *Map up to … · adding the last minutes*
 meanwhile. A rebuild in flight at Stop lands after all — it is this meeting's
 map — and the closing one goes on from where it stopped, or from the mark if
-it failed. It takes the GPU lock like any ask and never queues for it. Its
+it failed. It takes the GPU lock like any ask and never queues for it — but
+first it waits for any Now or questions ask that Stop walked away from to
+come back (`liveGpuLock.whenSettled`, bounded by the longest ask's own time
+limit), so it is never sent beside one. Its
 answer is kept only while it is still the closing under way: a meeting started
 since, or `idle()`, has the TV now. If it fails, the map stays and the window
 says, over it, that its last minutes could not be added, and why. None when
@@ -408,7 +411,9 @@ on, so the laptop took the speech as read and that stretch of the meeting was
 never mapped. `run_map` now reads `subjects` in any capitalisation, one object
 down (`{"map": {"subjects": [...]}}`) or as the whole answer, and answers 502
 *the AI's answer held no map* when there is none, or when it lists none while
-a map exists. The laptop's mark moves only when a rebuild lands, so the next
+a map exists — or lists nothing usable: a subject with neither a title (read
+from "title", "name" or "topic") nor the id of one already on the map, such
+as `{"subjects": [{}]}`. The laptop's mark moves only when a rebuild lands, so the next
 rebuild reads the same speech again, and the window says so. (An empty first
 map is an answer: nothing worth mapping has been said yet.)
 
@@ -438,8 +443,12 @@ every answer against the previous map before it leaves, deterministically:
    another person's action in the same words, "Budget approved" decided
    about another budget at another time — moved nowhere, and stays. Nor is
    a point another subject already had in the previous map evidence of a
-   move: Radiology's own "Budget approved" since minute 6 says nothing about
-   Pharmacy's at 4, however close the minutes. An owner the model left off
+   move, at whatever minute: Radiology's own "Budget approved" since minute
+   6, or since 30, says nothing about Pharmacy's at 4 (counted as moved, it
+   left Pharmacy and folded into Radiology's own, and two decisions showed as
+   one). Nor is one said after the previous mark at another minute: that is
+   new speech, and "Radiology budget approved for Q1" a minute after the mark
+   is Radiology's own, not Pharmacy's "Budget approved for Q1" moved. An owner the model left off
    is not another owner. A subject the model listed is not given back a
    point it moved either, so a moved decision shows once, where the model
    put it. Not caught: a moved decision the model also re-dated to now,
@@ -466,7 +475,9 @@ every answer against the previous map before it leaves, deterministically:
    whatever id the model gave it. So is a newly-titled subject that shares a
    visit (to the minute, give or take two: the laptop rounds its `[mm]`
    markers, and a small model copies them loosely) with a previous subject the
-   answer otherwise left out, **and** either a point, reworded or not, or most
+   answer otherwise left out, **and** either a point it copied (dated before
+   the previous mark, or to the old point's own minute give or take the slip
+   of a copy — a point said since is the new subject's own), or most
    of its title ("Contract labor costs" → "Agency and contract labor"): the
    model renamed it and handed it a new id too, and without this the TV showed
    it twice, the copy as a chapter at a minute nothing was said. With new
@@ -484,10 +495,18 @@ every answer against the previous map before it leaves, deterministically:
    come back; the words alone cannot tell that from a new subject that
    copied the old minute, and it is read as the rename. A subject the last rebuild caught as it began, with nothing said
    in it yet, needs only the minute: its title was a first guess ("Q1 budget"
-   → "First quarter spending cap"). With its visits left out, a title or a
-   point is all there is to go on, and either will do. With only a return
-   visit given, its points dated before the mark — at least one, all of them
-   the old subject's, reworded or not — say it is that subject. A rename that
+   → "First quarter spending cap"). With its visits left out, a title or its
+   history is all there is to go on: one copied point when nothing new is
+   said in it (it cannot be a new subject with nothing in it), most of the
+   old subject's points — copied, or changed since ("by Friday" now "by
+   Monday") — when something is. With only a return visit given, its points
+   dated before the mark — at least one, all of them the old subject's,
+   reworded or not — say it is that subject, with the same proviso, or a
+   title like its own. One point of three is a **move** (rule 1), not a
+   rename: a new "Night porter hiring" holding one of Holiday cover's
+   decisions, with Holiday cover forgotten, took Holiday cover over before
+   this — its title went, and its other decisions showed under the porters.
+   A rename that
    also copied the minute out, reworded the point or dropped the visits
    ("Vacation requests" at 11 → "PTO approval backlog" at 12 or 13, or at no
    minute at all) split the subject in two before this, under a new id or its
@@ -542,16 +561,24 @@ every answer against the previous map before it leaves, deterministically:
    point with no owner, nor for the owner's own second decision that day
    ("Tom will not cover the Dec 25 day shift" leaves "Tom covers the Dec 25
    night" standing), nor for one about something else that names him ("Ana
-   orders Dec 25 lunch, not Tom"). Never one said before it: a declared merge
+   orders Dec 25 lunch, not Tom", "Maria will not swap with Tom on Dec 25",
+   "Ana won't cover Dec 25 either, Tom stays": a hand-on points AWAY from the
+   old owner — "instead of Tom", "not Tom", "from Tom", "Tom is out"), nor
+   for another shift or part of the week ("Ana covers the Dec 25 DAY shift,
+   not Tom" leaves Tom's night). A shift or part of the week named by one and
+   not the other ("Approve overtime for the ED" / "Do not approve overtime
+   for the ED on weekends") is part of it, not the whole, and never takes it
+   back. Never one said before it: a declared merge
    that carried an original decision in, while the model dropped its
    overturn, does not undo the overturn (the minute or two of slip is for the
    model's copies only, never for a change). The prompt asks the model to
    keep earlier decisions and replace one changed or called off; it often
    keeps the old one **beside** its
    replacement: then a later decision or action from the same owner with a
-   figure revised, one handed on, or a question asking it again or a point
-   calling it off, in the same subject, takes over, and only the later one
-   shows. Merely about the same thing is not enough when both are kept —
+   figure revised or taken back ("Tom will not cover Dec 25; Ana will"), one
+   handed on, or a question asking it again or a point calling it off, in
+   the same subject, takes over, and only the later one shows — the same as
+   when the model dropped it. Merely about the same thing is not enough when both are kept —
    "covers the Dec 25 night" and "covers the Dec 25 day shift" are two — and
    said in the same minute, which came last is unknown, so both stay. A changed date
    counts only for one date (a deadline, a go-live, a start, or worded as
@@ -577,9 +604,16 @@ every answer against the previous map before it leaves, deterministically:
    nor one that says "not" and one that does not, nor one that says it is
    off ("… on hold") and one that does not, nor — for decisions, actions and
    questions — one that says it is another ("2 **more** night porters") and
-   one that does not, nor two owners' decisions
-   or actions (unless one names the other's owner: "Ana covers the Dec 25
-   night instead of Tom" is Tom's decision handed on). Decisions, actions and open questions are held to more than
+   one that does not (a word naming an earlier one — "another", "a second",
+   "also" — decides when either has one, so "Add a second evening
+   radiologist" is "Second radiologist on evenings" reworded and "Add
+   **another** triage nurse" is a second; otherwise a quantity word — "more",
+   "extra", "add" — so "Add a triage nurse" is "Extra triage nurse"), nor two
+   owners' decisions or actions (unless one names the other's owner: "Ana
+   covers the Dec 25 night instead of Tom" is Tom's decision handed on —
+   said in a later minute; in the same minute, which came last is unknown,
+   and both stay, rather than the order the model listed them in
+   deciding). Decisions, actions and open questions are held to more than
    "mostly the same words": two that each have a significant word the other
    lacks are two ("on weekdays" / "on weekends", "Tom covers" / "Maria
    covers"), and they are one only when one says everything the other does
@@ -666,7 +700,10 @@ again. A `/live/config` that failed at the start is read again after the
 first rebuild that works, so a map that started on the defaults picks up the
 dashboard's settings. The two asks share the
 GPU try-lock and hold it **by token**, so an ask abandoned by `stop()` cannot
-release a lock a later ask took. Before the first map, too little speech
+release a lock a later ask took. `stop()` **abandons** a hold rather than just
+releasing it: the lock is free at once, so the next meeting never waits on the
+last one, but the ask is remembered as still out at the home server until its
+late `finally` releases it, and the closing rebuild waits for that. Before the first map, too little speech
 means looking again in a minute, not waiting out the interval, so a slow start
 does not cost the room its first ten minutes. A recording without live
 transcription (off, or the audio tap failed) tells the map why, instead of

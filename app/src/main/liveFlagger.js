@@ -124,8 +124,10 @@ function stop() {
   }
   // An ask abandoned by the generation bump would otherwise hold the lock until
   // its HTTP call returned, locking the map loop out of a session it is not
-  // even part of any more.
-  if (lockToken) gpuLock.release(lockToken);
+  // even part of any more. Abandoned, not just released: it is still out at
+  // the home server, and the map's closing rebuild waits for it
+  // (liveGpuLock.whenSettled).
+  if (lockToken) gpuLock.abandon(lockToken);
   lockToken = null;
   inFlight = false;
 }

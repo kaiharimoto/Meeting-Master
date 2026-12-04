@@ -223,9 +223,11 @@ function stop() {
   running = false;
   clearTimers();
   // An ask abandoned mid-flight still holds the GPU lock; free it, or the
-  // questions loop of the NEXT meeting would find it taken forever.
+  // questions loop of the NEXT meeting would find it taken until it returned.
+  // Abandoned, not just released: it is still out at the home server, and the
+  // closing rebuild waits for it (runClosing, liveGpuLock.whenSettled).
   if (lockToken) {
-    gpuLock.release(lockToken);
+    gpuLock.abandon(lockToken);
     lockToken = null;
   }
   rebuild.inFlight = false;
@@ -326,6 +328,13 @@ async function runClosing(c) {
     }
   }
   if (closing !== c) return;
+  // A Now or questions ask that Stop walked away from may still be out at the
+  // home server: the closing one is not sent beside it (the two live loops
+  // never ask at once). Bounded by that ask's own time limit.
+  if (!gpuLock.isSettled()) {
+    await gpuLock.whenSettled();
+    if (closing !== c) return;
+  }
   let failed = null;
   for (const chunk of excerpts) {
     let result = null;

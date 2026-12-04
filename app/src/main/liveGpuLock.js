@@ -21,8 +21,39 @@
 // Deliberately not a promise chain, a semaphore or an event emitter: the whole
 // contract is "is the other loop mid-ask", and anything that can await is
 // something that can hold a lock past the session that took it.
+//
+// An ask that stop() walks away from is still out at the home server until its
+// HTTP call returns. stop() ABANDONS its hold: the lock is free at once (the
+// next meeting's loops never wait on the last one's), but the hold is
+// remembered as still out until its late `finally` releases it — or, should
+// that never happen, until longer than any ask's own time limit has passed.
+// The closing map rebuild, sent the moment Stop is pressed, is the one ask
+// that waits for that (whenSettled), so it never goes out beside a Now or
+// questions ask the same Stop walked away from.
 
 let holder = null; // { name, token } while held
+// Holds stop() walked away from: token -> when. Still out at the server.
+const abandoned = new Map();
+const waiters = new Set();
+// Longer than any ask's own client time limit (the map rebuild's 200 s).
+const ABANDONED_MAX_MS = 210000;
+
+function purge() {
+  const now = Date.now();
+  for (const [token, at] of abandoned) {
+    if (now - at >= ABANDONED_MAX_MS) abandoned.delete(token);
+  }
+}
+
+function settled() {
+  purge();
+  return abandoned.size === 0;
+}
+
+function wake() {
+  if (!settled()) return;
+  for (const done of [...waiters]) done();
+}
 
 /**
  * Take the lock for `name`, or report that someone else has it.
@@ -44,7 +75,36 @@ function tryAcquire(name) {
 /** Release a hold. A token that no longer holds the lock (released already,
  *  or never held it) is a no-op, which is what makes late releases safe. */
 function release(token) {
-  if (token && holder === token) holder = null;
+  if (!token) return;
+  if (holder === token) holder = null;
+  if (abandoned.delete(token)) wake();
+}
+
+/** stop() walked away from this hold while its ask is still out: the lock is
+ *  free, and the hold is remembered as still out until the ask comes back and
+ *  its `finally` releases it (or ABANDONED_MAX_MS passes). */
+function abandon(token) {
+  if (!token || holder !== token) return;
+  holder = null;
+  abandoned.set(token, Date.now());
+}
+
+/** Resolves once no abandoned ask is still out (at most `maxMs` from now). For
+ *  the closing rebuild only, which is one bounded ask after Stop; the live
+ *  loops never wait, they try. */
+function whenSettled(maxMs = ABANDONED_MAX_MS) {
+  if (settled()) return Promise.resolve();
+  return new Promise((resolve) => {
+    let timer = null;
+    const done = () => {
+      if (timer) clearTimeout(timer);
+      waiters.delete(done);
+      resolve();
+    };
+    waiters.add(done);
+    timer = setTimeout(done, maxMs);
+    if (timer.unref) timer.unref();
+  });
 }
 
 /** Who holds it, or null. For status lines — never for control flow. */
@@ -55,6 +115,10 @@ function heldBy() {
 /** Tests only: forget any hold, as a fresh process would. */
 function resetForTests() {
   holder = null;
+  abandoned.clear();
+  for (const done of [...waiters]) done();
 }
 
-module.exports = { tryAcquire, release, heldBy, resetForTests };
+module.exports = {
+  tryAcquire, release, abandon, whenSettled, isSettled: settled, heldBy, resetForTests, ABANDONED_MAX_MS,
+};

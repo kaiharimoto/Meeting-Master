@@ -1967,6 +1967,8 @@ _ONE_SUBJECT_MAP = {"subjects": [_subj("s1", "Holiday coverage", [2], _pt("decid
     {"subjects": "Holiday coverage"},                     # not a list
     {"subjects": []},                                     # an empty list, with a map before it
     {"subjects": ["not a subject", 42]},                  # nothing usable in it
+    {"subjects": [{}]},                                   # a subject with nothing in it
+    {"subjects": [{"points": [_pt("decided", "Tom takes Dec 25", 3)]}]},  # points, no subject to hang them on
     {"items": [_subj("s1", "Holiday coverage", [12])]},  # a list under another key
 ])
 def test_an_answer_with_no_map_in_it_fails_and_the_speech_is_kept(client, monkeypatch, answer):
@@ -1991,6 +1993,8 @@ _HELD = _subj("s1", "Holiday coverage", [12], _pt("action", "Post the rota", 13,
 @pytest.mark.parametrize("answer", [
     {"Subjects": [_HELD]},             # capitalised
     {"map": {"subjects": [_HELD]}},    # one object down
+    {"subjects": [{**{k: v for k, v in _HELD.items() if k != "title"}, "name": _HELD["title"]}]},  # title as "name"
+    {"subjects": [{**{k: v for k, v in _HELD.items() if k != "title"}, "topic": _HELD["title"]}]},  # title as "topic"
 ])
 def test_a_map_under_a_slightly_wrong_key_is_still_read(client, monkeypatch, answer):
     from app.pipeline import extract
@@ -2614,3 +2618,226 @@ def test_the_map_prompt_asks_for_a_changed_decision_to_be_replaced():
     from app.pipeline import livemap
 
     assert "a decision once changed or called off" in livemap.MAP_SYSTEM_PROMPT
+
+
+# ---- Round 10: a move is not a rename; other shifts; overturns either way ----
+
+_HOLIDAY3 = _subj("s1", "Holiday cover", [0], _pt("decided", "Tom covers the Dec 25 night", 2, who="Tom"),
+                  _pt("decided", "Maria covers Dec 26", 3, who="Maria"), _pt("open", "Who covers New Year's Eve?", 4))
+_AGENCY = _subj("s2", "Agency nurse spend", [6], _pt("decided", "Cap agency at 10 shifts a week", 9))
+_PORTERS = _pt("decided", "Hire two more night porters", 18)
+
+
+@pytest.mark.parametrize("visits,porters,moved", [
+    ([17], _PORTERS, _pt("decided", "Tom covers the Dec 25 night", 2, who="Tom")),
+    ([17], _PORTERS, _pt("decided", "Tom takes the Dec 25 night shift", 2, who="Tom")),
+    ([], _PORTERS, _pt("decided", "Tom covers the Dec 25 night", 2, who="Tom")),
+    ([10], _pt("decided", "Hire two more night porters", 24), _pt("decided", "Tom covers the Dec 25 night", 2, who="Tom")),
+    ([17], _PORTERS, _pt("open", "Who covers New Year's Eve?", 4)),
+], ids=["moved", "moved-reworded", "visits-left-out", "minute-in-the-past", "question-moved"])
+def test_rule3_one_point_moved_into_a_new_subject_is_a_move_not_a_rename(visits, porters, moved):
+    """Found by review: with Holiday cover forgotten, a NEW "Night porter
+    hiring" holding one of its three points was read as Holiday cover renamed.
+    Its title went, and its other decisions showed under the porters. A rename
+    carries most of its subject's history; one point is a move (rule 1)."""
+    prev = _map(_HOLIDAY3, _AGENCY, up_to=15)
+    out = _reconcile(prev, [_AGENCY, _subj("s3", "Night porter hiring", visits, porters, moved)], up_to=25)
+    titles = {s.title: s for s in out.subjects}
+    assert set(titles) == {"Holiday cover", "Agency nurse spend", "Night porter hiring"}
+    assert moved["text"] in [p.text for p in titles["Night porter hiring"].points]
+    shown = [p.text for s in out.subjects for p in s.points]
+    assert len(shown) == len(set(shown)) == 5
+
+
+def test_rule3_a_new_subjects_own_alike_point_is_not_the_old_one_copied():
+    """Found by review: Pharmacy at 12, forgotten; Radiology starts two minutes
+    later with "Radiology budget approved for Q1", said after the mark. It is
+    Radiology's own decision, not Pharmacy's "Budget approved for Q1" copied:
+    read as a rename, Pharmacy and its decision were gone."""
+    prev = _map(_subj("s1", "Holiday cover", [0], _pt("decided", "Tom covers Dec 24", 2)),
+                _subj("s2", "Pharmacy budget", [12], _pt("decided", "Budget approved for Q1", 13)), up_to=14)
+    out = _reconcile(prev, [_subj("s1", "Holiday cover", [0], _pt("decided", "Tom covers Dec 24", 2)),
+                            _subj("s3", "Radiology budget", [14], _pt("decided", "Radiology budget approved for Q1", 15))],
+                     up_to=25)
+    assert sorted((s.title, [p.text for p in s.points]) for s in out.subjects) == [
+        ("Holiday cover", ["Tom covers Dec 24"]),
+        ("Pharmacy budget", ["Budget approved for Q1"]),
+        ("Radiology budget", ["Radiology budget approved for Q1"]),
+    ]
+
+
+def test_rule3_a_rename_that_kept_its_minute_and_points_is_still_found():
+    """The copied point dated to the old point's own minute, which is the
+    previous mark: still a copy, so "New badge system" is "Badge access"."""
+    prev = _map(_subj("s7", "Badge access", [43], _pt("decided", "Badge go-live set for Jan 12", 45)), up_to=45)
+    out = _reconcile(prev, [_subj("s10", "New badge system", [44], _pt("decided", "Badge go-live set for Jan 12", 45)),
+                            _subj("s9", "Parking", [52], _pt("decided", "Staff parking moves to Lot C", 54))], up_to=55)
+    assert sorted(s.title for s in out.subjects) == ["New badge system", "Parking"]
+
+
+@pytest.mark.parametrize("old,ow,new,nw", [
+    ("Tom covers the Dec 25 night", "Tom", "Tom will not cover the Dec 25 day shift", "Tom"),
+    ("Tom covers the Dec 25 night", "", "Tom will not cover the Dec 25 day shift", ""),
+    ("Tom covers the Dec 25 night", "Tom", "Tom will not cover the Dec 25 day shift", ""),
+    ("Approve weekday overtime for night nurses", "", "Do not approve weekend overtime for night nurses", ""),
+    ("Maria covers the Dec 26 day shift", "Maria", "Maria will not cover the Dec 26 night shift", "Maria"),
+    ("Tom covers the Dec 25 night", "Tom", "Maria will not swap with Tom on Dec 25", "Maria"),
+    ("Tom covers Dec 25", "Tom", "Ana won't cover Dec 25 either, Tom stays", "Ana"),
+    ("Tom covers the Dec 25 night", "Tom", "Ana covers the Dec 25 day shift, not Tom", "Ana"),
+])
+@pytest.mark.parametrize("copied", [True, False], ids=["model-kept-it", "model-dropped-it"])
+def test_rule5_another_shift_or_someone_elses_no_leaves_the_decision(old, ow, new, nw, copied):
+    """Found by review: ARCH rule 5's own example, "Tom will not cover the
+    Dec 25 DAY shift", retired "Tom covers the Dec 25 NIGHT", and so did a
+    refused swap, or the day shift handed to Ana "not Tom". Another shift or
+    part of the week is another decision; a hand-on must point away from the
+    old owner, for the same thing."""
+    prev = _map(_subj("s1", "Holiday coverage", [0], _pt("decided", old, 3, who=ow)), up_to=20)
+    pts = ([_pt("decided", old, 3, who=ow)] if copied else []) + [_pt("decided", new, 23, who=nw)]
+    out = _reconcile(prev, [_subj("s1", "Holiday coverage", [0, 22], *pts)], up_to=30)
+    assert [p.text for p in out.subjects[0].points] == [old, new]
+
+
+@pytest.mark.parametrize("old,new", [
+    (("decided", "Tom covers the Dec 25 night", "Tom"), ("decided", "Tom will not cover Dec 25; Ana will", "Tom")),
+    (("decided", "Tom covers the Dec 25 night", "Tom"), ("decided", "Tom no longer covers Dec 25", "Tom")),
+    (("decided", "Tom covers the Dec 25 night", "Tom"), ("decided", "Tom will not cover the Dec 25 night", "Tom")),
+    (("decided", "Approve overtime for weekday shifts", ""), ("decided", "Do not approve weekday overtime", "")),
+    (("decided", "Approve overtime for weekdays", ""), ("decided", "Overtime for weekdays not approved after all", "")),
+    (("action", "Book agency nurses for nights", "Dev"), ("action", "Will not book agency nurses", "Dev")),
+])
+@pytest.mark.parametrize("copied", [True, False], ids=["model-kept-it", "model-dropped-it"])
+def test_rule5_an_overturn_retires_its_decision_whether_or_not_the_model_copied_it(old, new, copied):
+    """Found by review: copied forward beside its overturn, "Tom covers the
+    Dec 25 night" stayed on the TV next to "Tom will not cover Dec 25; Ana
+    will"; dropped, it went. What the TV shows must not hang on the copy."""
+    prev = _map(_subj("s1", "Holiday cover", [2], _pt(old[0], old[1], 3, who=old[2])), up_to=10)
+    pts = ([_pt(old[0], old[1], 3, who=old[2])] if copied else []) + [_pt(new[0], new[1], 13, who=new[2])]
+    out = _reconcile(prev, [_subj("s1", "Holiday cover", [2, 12], *pts)], up_to=20)
+    assert [p.text for p in out.subjects[0].points] == [new[1]]
+
+
+@pytest.mark.parametrize("reworded", ["Dev takes New Year's Eve", "Dev takes the Dec 31 shift"])
+def test_rule5_a_holiday_named_or_dated_is_one_decision_copied(reworded):
+    """Found by review: "Dev covers Dec 31" copied forward as "Dev takes New
+    Year's Eve", same minute, same who, showed twice: the copy check compared
+    labels before spelling the holiday as its date."""
+    prev = _map(_subj("s1", "Holiday cover", [0, 28], _pt("decided", "Maria covers Dec 26", 3, who="Maria"),
+                      _pt("decided", "Dev covers Dec 31", 29, who="Dev")), up_to=45)
+    out = _reconcile(prev, [_subj("s1", "Holiday cover", [0, 28], _pt("decided", "Maria covers Dec 26", 3, who="Maria"),
+                                  _pt("decided", reworded, 29, who="Dev"))], up_to=55)
+    assert [p.text for p in out.subjects[0].points] == ["Maria covers Dec 26", reworded]
+
+
+@pytest.mark.parametrize("new,two", [("Extra triage nurse for the ED", False),
+                                     ("Add another triage nurse in the ED", True)])
+def test_rule6_add_and_extra_say_it_once_another_says_it_again(new, two):
+    """"Add a triage nurse" copied as "Extra triage nurse" is one decision;
+    "Add ANOTHER triage nurse" is a second."""
+    prev = _map(_subj("s1", "ED waits", [80], _pt("decided", "Add a triage nurse in the ED", 82)), up_to=90)
+    out = _reconcile(prev, [_subj("s1", "ED waits", [80, 94], _pt("decided", new, 95 if two else 82))], up_to=100)
+    texts = [p.text for p in out.subjects[0].points]
+    assert texts == (["Add a triage nurse in the ED", new] if two else [new])
+
+
+@pytest.mark.parametrize("tom_first", [True, False], ids=["copy-listed-first", "hand-on-listed-first"])
+def test_rule6_a_hand_on_tied_with_a_copy_at_its_minute_keeps_both(tom_first):
+    """Found by review: the model copied Tom's decision forward re-dated to
+    the minute of "Ana covers the Dec 25 night instead of Tom". Which came
+    last was then decided by the order the two were listed in, and Ana's
+    decision was lost when Tom's came first. Tied, both stay (as rule 5's
+    same-minute case does)."""
+    prev = _map(_subj("s1", "Holiday cover", [0], _pt("decided", "Tom covers the Dec 25 night", 3, who="Tom")), up_to=20)
+    tom = _pt("decided", "Tom covers the Dec 25 night", 23, who="Tom")
+    ana = _pt("decided", "Ana covers the Dec 25 night instead of Tom", 23, who="Ana")
+    out = _reconcile(prev, [_subj("s1", "Holiday cover", [0, 22], *([tom, ana] if tom_first else [ana, tom]))], up_to=30)
+    assert sorted(p.text for p in out.subjects[0].points) == [
+        "Ana covers the Dec 25 night instead of Tom", "Tom covers the Dec 25 night"]
+
+
+def test_rule1_a_decision_moved_where_the_same_words_already_were_is_not_lost():
+    """Found by review: Pharmacy's "Budget approved" (at 4) moved into
+    Radiology, which had its own "Budget approved" since 30, with Pharmacy
+    forgotten. Counted as moved, it left Pharmacy and folded into Radiology's
+    (rule 6): two decisions, one per budget, showed as one."""
+    prev = _map(_subj("s1", "Pharmacy budget", [0], _pt("decided", "Budget approved", 4)),
+                _subj("s2", "Radiology budget", [28], _pt("decided", "Budget approved", 30)), up_to=35)
+    out = _reconcile(prev, [_subj("s2", "Radiology budget", [28, 0], _pt("decided", "Budget approved", 30),
+                                  _pt("decided", "Budget approved", 4))], up_to=45)
+    assert sorted((s.title, [(p.text, p.at) for p in s.points]) for s in out.subjects) == [
+        ("Pharmacy budget", [("Budget approved", 4)]),
+        ("Radiology budget", [("Budget approved", 30)]),
+    ]
+
+
+def test_rule5_an_older_overturn_dragged_back_does_not_undo_a_later_reinstatement():
+    """Pins the guard in _replaces that a change said BEFORE a decision never
+    stands in for it: Tom's cover was taken back at 30 and reinstated at 50;
+    the model's rebuild brought back the overturn and dropped the
+    reinstatement."""
+    prev = _map(_subj("s1", "Holiday coverage", [0, 28, 48], _pt("decided", "Tom covers Dec 25", 50, who="Tom")), up_to=55)
+    out = _reconcile(prev, [_subj("s1", "Holiday coverage", [0, 28, 48],
+                                  _pt("decided", "Tom will not cover Dec 25", 30, who="Tom"))], up_to=65)
+    assert [p.text for p in out.subjects[0].points] == ["Tom covers Dec 25"]
+
+
+def test_rule4_a_misdated_follow_up_with_a_decision_of_its_own_is_a_new_subject():
+    """Pins rule 4's check that a past-dated subject saying something its
+    look-alike never did is new speech with the minute wrong: "Pharmacy budget
+    review follow-up" dated into the past, with "Two pharmacists hired",
+    stays as a subject of its own, at the mark."""
+    prev = _map(_subj("s1", "Pharmacy budget review", [3], _pt("decided", "Pharmacy budget approved", 4)),
+                _subj("s2", "Beds", [7]), up_to=10)
+    out = _reconcile(prev, [_subj("s1", "Pharmacy budget review", [3], _pt("decided", "Pharmacy budget approved", 4)),
+                            _subj("s2", "Beds", [7]),
+                            _subj("s3", "Pharmacy budget review follow-up", [4], _pt("decided", "Two pharmacists hired", 4))],
+                     up_to=20)
+    by_title = {s.title: s for s in out.subjects}
+    assert [p.text for p in by_title["Pharmacy budget review follow-up"].points] == ["Two pharmacists hired"]
+    assert [p.text for p in by_title["Pharmacy budget review"].points] == ["Pharmacy budget approved"]
+
+
+def test_rule3_a_rename_that_changed_a_point_still_carries_its_history():
+    """A rename under a new id, its old minute left out, one point copied and
+    the other changed since ("by Friday" now "by Monday"): it carries its
+    subject's history, and is that subject, not a second one beside it."""
+    prev = _map(_subj("s2", "Leave requests", [8], _pt("point", "14 vacation requests still pending", 10),
+                      _pt("action", "Managers clear backlog by Friday", 13, who="Managers")), up_to=60)
+    out = _reconcile(prev, [_subj("s9", "Vacation requests", [61],
+                                  _pt("point", "14 vacation requests still pending", 9),
+                                  _pt("action", "Managers clear backlog by Monday", 63, who="Managers"))], up_to=71)
+    assert [s.title for s in out.subjects] == ["Vacation requests"]
+
+
+def test_rule3_a_rename_whose_copied_point_slipped_a_minute_is_still_a_rename():
+    """Same minute, new title and id, its point copied a minute early (as
+    copies are): the subject renamed, not a new one beside its old self."""
+    prev = _map(_subj("s5", "Agency nurse spend", [36], _pt("point", "Agency spend up 12%", 38)), up_to=38)
+    out = _reconcile(prev, [_subj("s6", "Contract labor costs", [36], _pt("point", "Agency spend up 12%", 37),
+                                  _pt("decided", "No agency nurses in ICU", 41))], up_to=49)
+    assert [s.title for s in out.subjects] == ["Contract labor costs"]
+
+
+@pytest.mark.parametrize("old,new", [
+    ("Second radiologist on evenings", "Add a second evening radiologist"),
+    ("Second radiologist on evenings", "A second evening radiologist added"),
+])
+def test_rule6_one_decision_worded_with_different_another_words_is_one(old, new):
+    """"Add a second evening radiologist" beside "Second radiologist on
+    evenings", same minute: one decision, as the simulator's model words it."""
+    prev = _map(_subj("s5", "Radiology turnaround", [31], _pt("decided", old, 35)), up_to=60)
+    out = _reconcile(prev, [_subj("s5", "Radiology turnaround", [32], _pt("decided", new, 35),
+                                  _pt("decided", old, 35))], up_to=71)
+    assert len(out.subjects[0].points) == 1
+
+
+def test_rule3_a_rename_with_nothing_new_in_it_needs_only_one_copied_point():
+    """Its visits left out, renamed, one of its two points copied and nothing
+    said since: with nothing new in it, it cannot be a new subject, so it is
+    the old one renamed (the decision it dropped comes back, rule 1)."""
+    prev = _map(_subj("s7", "Linen shortage", [45], _pt("point", "Linen deliveries short 3 days a week", 47),
+                      _pt("decided", "Switch linen supplier in January", 49)), up_to=71)
+    out = _reconcile(prev, [_subj("s11", "Linen supply", [], _pt("point", "Linen deliveries short 3 days a week", 47))],
+                     up_to=82)
+    assert [(s.title, [p.text for p in s.points]) for s in out.subjects] == [
+        ("Linen supply", ["Linen deliveries short 3 days a week", "Switch linen supplier in January"])]

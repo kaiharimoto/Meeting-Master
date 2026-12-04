@@ -505,16 +505,27 @@ def _spell_dates(text: str) -> str:
 # wards by Friday", "SECOND flu clinic opens Thursday", "...for January TOO".
 # ("No more than 6 per shift" is a limit, not an addition. "2 extra nurses"
 # and "2 more nurses" say the same, so either both are additions or neither.)
-_ADDED_RE = re.compile(
-    r"\b(?:more(?!\s+than)|extra|another|additional|second|third|further|also|as well)\b"
-    r"|\btoo(?=\s*[.!;,]?\s*$)",
+# Words that say a point is ANOTHER one: some name an earlier one ("another",
+# "a second", "also"), some only a quantity ("more", "extra", "add").
+_ANOTHER_RE = re.compile(
+    r"\b(?:another|second|third|further|also|as well)\b|\btoo(?=\s*[.!;,]?\s*$)",
     re.IGNORECASE,
 )
+_EXTRA_RE = re.compile(r"\b(?:more(?!\s+than)|extra|additional|add(?:s|ed|ing)?)\b", re.IGNORECASE)
 
 
 def _adds_to(a: str, b: str) -> bool:
-    """Does one of the two say it is another one, and the other not?"""
-    return bool(_ADDED_RE.search(a)) != bool(_ADDED_RE.search(b))
+    """Does one of the two say it is another one, and the other not?
+
+    A word naming an earlier one decides when either has one: "Add ANOTHER
+    triage nurse" is a second beside "Add a triage nurse", but "Add a second
+    evening radiologist" is "Second radiologist on evenings" reworded.
+    Otherwise a quantity word: "Hire 2 MORE nurses" is not "Hire 2 nurses",
+    but "Add a triage nurse" is "Extra triage nurse"."""
+    na, nb = bool(_ANOTHER_RE.search(a)), bool(_ANOTHER_RE.search(b))
+    if na or nb:
+        return na != nb
+    return bool(_EXTRA_RE.search(a)) != bool(_EXTRA_RE.search(b))
 
 
 def _same_point(a: str, b: str, *, exacting: bool = False) -> bool:
@@ -642,7 +653,11 @@ def _coerce_proposals(parsed, hi: int) -> list[dict]:
         out.append(
             {
                 "id": _clean_id(item.get("id")),
-                "title": _clean_text(item.get("title"), _TITLE_CHARS),
+                # A small model sometimes names the title "name" or "topic".
+                "title": _clean_text(
+                    next((item[k] for k in ("title", "name", "topic") if isinstance(item.get(k), str) and item[k].strip()), ""),
+                    _TITLE_CHARS,
+                ),
                 "visits": visits,
                 "points": points,
                 "merged": [m for m in (_clean_id(x) for x in _as_list(item.get("merged"))) if m],
@@ -722,8 +737,9 @@ def reconcile_map(
        not given back a point it moved either. A point that is only alike
        (an open question asking a decision again, another owner's action,
        the same words at another time) moved nowhere and stays; nor is a
-       point another subject already had in the previous map evidence of a
-       move (_had).
+       point another subject already had in the previous map, at any minute,
+       evidence of a move (_had), nor one said since the mark at another
+       minute (new speech).
     2. A previous id reused for something unrelated is a NEW subject and gets
        a fresh id. Small models reach for ``s1`` every time. Brought back with
        new speech (a visit or a point after the previous mark), it keeps its
@@ -740,16 +756,21 @@ def reconcile_map(
     3. A subject whose title matches another's word for word is that subject,
        whatever id the model gave it. So is a newly-titled one that shares a
        visit (to the minute, give or take two) with a previous subject the
-       answer otherwise left out, and a point (reworded or not) or most of its
-       title as well — held strictly, as in rule 2, when it brings new speech:
+       answer otherwise left out, and a point it copied (dated before the
+       mark, or to the old point's minute give or take a copy's slip) or most
+       of its title as well — held strictly, as in rule 2, when it brings new speech:
        the model renamed it and gave it a new id too. A visit before the
        previous mark is a sign on its own, unless a point dated then says
        something the old subject never did, or the proposal brings new speech
        with no return visit under another title, sharing nothing with the old
        subject: a new subject dated into its past (_misdated_new), under a
        new id or the old one. A subject with no points yet
-       needs only the minute; one with its visits left out, a title or a
-       point; one with only a return visit, past points all the old one's.
+       needs only the minute; one with its visits left out, a title or its
+       history; one with only a return visit, past points all the old one's
+       and its history or a like title. Its history: one copied point when
+       nothing new is said in it, most of the old one's points (copied, or
+       changed since) when something is — one point of three is a move
+       (rule 1), not a rename (_carries_history).
        The same signs keep a renamed subject under its own id.
     4. Visits never un-happen, and new ones cannot be in the past: a new visit
        earlier than the previous rebuild's mark (less a little overlap) is
@@ -942,7 +963,7 @@ def reconcile_map(
             "title": old.title,
             "visits": set(old.visits),
             "points": [],
-            "pinned": [pt for pt in old.points if not _moved(pt, others)],
+            "pinned": [pt for pt in old.points if not _moved(pt, others, since)],
         }
         restored.append(sid)
     restored_ids = set(restored)
@@ -963,7 +984,7 @@ def reconcile_map(
         if seen and not entry["points"] and not entry["pinned"]:
             # Rule 5, last half: copied forward with no points at all is a
             # model that skipped them, not one that answered every question.
-            entry["pinned"] = [pt for pt in old.points if not _moved(pt, others)]
+            entry["pinned"] = [pt for pt in old.points if not _moved(pt, others, since)]
         elif seen and since and not _said_since(entry, old, floor):
             # Nor can a subject nobody came back to have answered anything:
             # copied with only some of its points, it keeps the rest, unless
@@ -972,7 +993,7 @@ def reconcile_map(
             entry["pinned"].extend(
                 pt for pt in old.points
                 if pt.kind not in _STICKY
-                and not _moved(pt, others)
+                and not _moved(pt, others, since)
                 and not any(
                     _same_point(pt.text, g.text, exacting=pt.kind in _EXACTING or g.kind in _EXACTING)
                     or _about_same(pt.text, g.text)
@@ -982,7 +1003,7 @@ def reconcile_map(
         # Rule 5: the sticky points of what the model saw, after its own,
         # less any the model reworded or overturned.
         sticky = _superseded_out(
-            [pt for pt in (old.points if seen else []) if pt.kind in _STICKY and not _moved(pt, others)],
+            [pt for pt in (old.points if seen else []) if pt.kind in _STICKY and not _moved(pt, others, since)],
             entry["points"],
             old.points if seen else [],
         )
@@ -1016,17 +1037,17 @@ def reconcile_map(
 
 
 def _had(old: MapSubject, pt: MapPoint) -> bool:
-    """Was ``pt`` already ``old``'s in the previous map: the same kind, about
-    the same minute, the same point?"""
+    """Was ``pt`` already ``old``'s in the previous map: the same kind, the
+    same point? At any minute: counted as moved there, it would leave its old
+    subject and then fold into the one this subject already had (rule 6), and
+    a decision said twice, once per budget, would show once."""
     return any(
-        op.kind == pt.kind
-        and abs(op.at - pt.at) <= _SINCE_SLACK_MIN
-        and _same_point(op.text, pt.text, exacting=pt.kind in _EXACTING)
+        op.kind == pt.kind and _same_point(op.text, pt.text, exacting=pt.kind in _EXACTING)
         for op in old.points
     )
 
 
-def _moved(pt: MapPoint, others: list[MapPoint]) -> bool:
+def _moved(pt: MapPoint, others: list[MapPoint], since: int = 0) -> bool:
     """Did the model move ``pt`` into another subject: is it among
     ``others`` (the model's points in every other subject) as the same kind,
     with the same owner, said at the same minute (give or take the rebuild's
@@ -1036,12 +1057,15 @@ def _moved(pt: MapPoint, others: list[MapPoint]) -> bool:
     is a different point, and its subject keeps its own: an open question
     asking again ("Is the pharmacy budget approved?") beside the decision
     ("Pharmacy budget approved"), Maria's action beside Dev's, or the same
-    words decided about another budget at another time."""
+    words decided about another budget at another time. Nor is one said
+    after the previous mark at another minute: that is new speech, and
+    "Radiology budget approved for Q1" a minute after the mark is Radiology's
+    own, not Pharmacy's "Budget approved for Q1" moved."""
     for g in others:
         # An owner the model left off is not another owner (_same_owner).
         if g.kind != pt.kind or not _same_owner(g, pt):
             continue
-        if abs(g.at - pt.at) > _SINCE_SLACK_MIN:
+        if abs(g.at - pt.at) > _SINCE_SLACK_MIN or (since and g.at > since and g.at != pt.at):
             continue
         if _same_point(pt.text, g.text, exacting=pt.kind in _EXACTING):
             return True
@@ -1127,8 +1151,9 @@ def _by_exact_title(title: str, prev: dict, result: dict):
 
 
 def _near(a, b) -> bool:
-    """Visits a minute apart or less: the same visit, give or take the
-    rounding of a small model that copied the minute forward."""
+    """Visits ``_NEAR_MIN`` minutes apart or less: the same visit, give or
+    take the rounding of a small model (and the laptop's [mm] markers) that
+    copied the minute forward."""
     return any(abs(x - y) <= _NEAR_MIN for x in a for y in b)
 
 
@@ -1148,7 +1173,7 @@ def _claims_its_past(p: dict, old: MapSubject, floor: int) -> bool:
 
     A visit before the previous rebuild's mark is history the model can only
     have copied from the map it was given, because it had no new speech from
-    then. One within a minute of an old subject's visit is that subject's,
+    then. One within ``_NEAR_MIN`` minutes of an old subject's visit is that subject's,
     unless a point dated back then says something the old subject never did
     (then it is new speech with the minute wrong: rule 4). Points after the
     mark are new speech and say nothing either way."""
@@ -1172,12 +1197,60 @@ def _claims_its_points(p: dict, old: MapSubject, floor: int) -> bool:
     return bool(past) and all(_shares_point([pt], old.points) for pt in past)
 
 
+def _copies(points: list[MapPoint], op: MapPoint, floor: int) -> bool:
+    """Is one of ``points`` the old point ``op`` copied: saying what it said,
+    and dated before the previous mark (the model had no new speech from
+    then) or to ``op``'s own minute, as copies are, give or take the slip of
+    a model copying it (up to two minutes early, one late)?"""
+    return any(
+        (not floor or pt.at < floor or op.at - _SINCE_SLACK_MIN <= pt.at <= op.at + 1)
+        and _shares_point([pt], [op])
+        for pt in points
+    )
+
+
+def _copies_any(points: list[MapPoint], old: MapSubject, floor: int) -> bool:
+    return any(_copies(points, op, floor) for op in old.points)
+
+
+def _carries_history(p: dict, old: MapSubject, floor: int) -> bool:
+    """Is the proposal ``old``'s history copied: one of its points, when the
+    proposal says nothing new (it cannot be a new subject with nothing said
+    in it), or most of them when it does (_carries_most)?"""
+    if not _news(p, floor):
+        return _copies_any(p["points"], old, floor)
+    return _carries_most(p["points"], old, floor)
+
+
+def _carries_most(points: list[MapPoint], old: MapSubject, floor: int) -> bool:
+    """Do ``points`` copy more than half of what ``old`` said?
+
+    A rename carries its subject's history (copied, or changed since); a
+    move carries a piece of it.
+    "Night porter hiring" holding one of Holiday cover's three decisions is
+    that decision moved (rule 1), not Holiday cover renamed — read as a
+    rename, Holiday cover's title went and its other decisions showed under
+    the porters."""
+    if not floor:
+        return _copies_any(points, old, floor)
+    said = sum(
+        1 for op in old.points
+        if _copies(points, op, floor)
+        # ...or said again since, changed: a rename that also moved the
+        # backlog's deadline from Friday to Monday still carries it.
+        or any(pt.at >= floor and _replaces(op, pt) for pt in points)
+    )
+    return said * 2 > len(old.points)
+
+
 def _renamed_from(p: dict, prev: dict, left_out: list[str], result: dict, floor: int = 0):
     """The previous subject a newly-titled proposal is, renamed: one the
     answer otherwise left out, that it shares a visit with (to the minute,
-    give or take one) AND either a point or most of its title. A visit before
-    the previous mark is enough on its own when nothing dated back then
-    contradicts it (_claims_its_past).
+    give or take ``_NEAR_MIN``) AND either a copied point or most of its
+    title. A visit before the previous mark is enough on its own when nothing
+    dated back then contradicts it (_claims_its_past). With no visit near the
+    old one, it takes the title, or most of the old subject's history copied:
+    one decision is a move (rule 1), not a rename.
 
     A small model asked to "improve a title" sometimes hands the subject a new
     id as well ("Holiday coverage" s1 coming back as "Christmas staffing plan"
@@ -1188,7 +1261,7 @@ def _renamed_from(p: dict, prev: dict, left_out: list[str], result: dict, floor:
     Without this, rule 1 restores the old subject beside the new one, and the
     TV shows it twice. A shared minute alone, after the mark, is weak — two
     subjects can start in the same minute — so it takes a second sign. The
-    nearest candidate wins: an exact minute before one a minute off."""
+    nearest candidate wins: an exact minute before one a few minutes off."""
     visits = set(p["visits"])
     # A title is held strictly when the proposal brings new speech, as under
     # the same id (rule 2): "Nursing budget review" is not "Pharmacy budget
@@ -1200,21 +1273,28 @@ def _renamed_from(p: dict, prev: dict, left_out: list[str], result: dict, floor:
         if sid in result:
             continue
         if not visits:
-            # The minutes left out: a title or a point is all there is to go
-            # on, and the subject it matches is one the answer forgot.
-            if _same_title(old.title, p["title"], strict=strict) or _shares_point(p["points"], old.points):
+            # The minutes left out: a title, or most of its history, is all
+            # there is to go on, and the subject it matches is one the
+            # answer forgot.
+            if _same_title(old.title, p["title"], strict=strict) or _carries_history(p, old, floor):
                 found.append((2, sid))
             continue
         if not _near(visits, old.visits):
             # Its old minute left out, only a return given: points dated
-            # back then, all of them the old subject's, are history the model
-            # copied from the map — it is that subject.
-            if _claims_its_points(p, old, floor):
+            # back then, all of them the old subject's, and most of what it
+            # said or a title like its own, are history the model copied from
+            # the map — it is that subject.
+            if _claims_its_points(p, old, floor) and (
+                _carries_history(p, old, floor) or _same_title(old.title, p["title"])
+            ):
                 found.append((2, sid))
             continue
         if (
             _same_title(old.title, p["title"], strict=strict)
-            or _shares_point(p["points"], old.points)
+            # A point said since the mark is new speech: "Radiology budget
+            # approved for Q1" two minutes after Pharmacy's "Budget approved
+            # for Q1" is Radiology's own, not Pharmacy's copied.
+            or _copies_any(p["points"], old, floor)
             or _claims_its_past(p, old, floor)
             # Caught by the last rebuild as it began, before anything was
             # said in it: its title was a first guess, and it has nothing a
@@ -1225,6 +1305,34 @@ def _renamed_from(p: dict, prev: dict, left_out: list[str], result: dict, floor:
     return min(found)[1] if found else None
 
 
+# Words that each name one of a set of things that exclude each other: a
+# shift, a part of the week. "Tom covers the Dec 25 night" and "Tom will not
+# cover the Dec 25 day shift" are two shifts, however many other words they
+# share — read as one, the day shift's "not" retired the night's decision.
+_SLOT_GROUPS = (
+    frozenset("day night evening morning afternoon overnight".split()),
+    frozenset("weekday weekend weeknight".split()),
+    frozenset("inpatient outpatient".split()),
+)
+
+
+def _other_slot(a: str, b: str) -> bool:
+    """Do ``a`` and ``b`` name different members of one slot group?"""
+    wa, wb = _words(a), _words(b)
+    for group in _SLOT_GROUPS:
+        sa, sb = wa & group, wb & group
+        if sa and sb and sa != sb:
+            return True
+    return False
+
+
+def _narrows(a: str, b: str) -> bool:
+    """Does ``b`` name a shift or part of the week that ``a`` did not ("…for
+    the ED" → "…for the ED ON WEEKENDS")? Then it is about part of ``a``."""
+    wa, wb = _words(a), _words(b)
+    return any(wb & group and not wa & group for group in _SLOT_GROUPS)
+
+
 def _about_same(a: str, b: str) -> bool:
     """Is ``b`` the model's new word on what ``a`` recorded: the same decision
     reworded, or overturned? The same figures, and more than half of the
@@ -1233,7 +1341,7 @@ def _about_same(a: str, b: str) -> bool:
     "Tom will not cover Dec 25; Ana will")."""
     a, b = _spell_dates(a), _spell_dates(b)
     wa, wb = _words(a), _words(b)
-    if not wa or not wb or _numbers(wa) != _numbers(wb):
+    if not wa or not wb or _numbers(wa) != _numbers(wb) or _other_slot(a, b):
         return False
     shared = min(len(wa - _unmatched(wa, wb)), len(wb - _unmatched(wb, wa)))
     return shared * 2 > min(len(wa), len(wb))
@@ -1346,7 +1454,7 @@ def _revised(a: str, b: str) -> bool:
     "now"): a model that kept both meant two, and reading the second as the
     first revised deleted a true decision from the TV."""
     a, b = _spell_dates(a), _spell_dates(b)
-    if _codes(a) != _codes(b) or _adds_to(a, b):
+    if _codes(a) != _codes(b) or _adds_to(a, b) or _other_slot(a, b):
         return False
     wa, wb = _words(a), _words(b)
     fa = {w for w in wa if _is_figure(w)}
@@ -1477,7 +1585,9 @@ def _copied(old: MapPoint, new: MapPoint) -> bool:
     minute 3)? Said later, it is new speech, held to _replaces' other tests."""
     return (
         abs(new.at - old.at) <= _SINCE_SLACK_MIN
-        and _labels(old.text) == _labels(new.text)
+        # Spelled first, as the codes are: "Dev covers Dec 31" and "Dev takes
+        # New Year's Eve" name one night.
+        and _labels(_spell_dates(old.text)) == _labels(_spell_dates(new.text))
         and _codes(_spell_dates(old.text)) == _codes(_spell_dates(new.text))
         and not _adds_to(old.text, new.text)
         # A copy keeps its "not" and its "on hold": _about_same counts
@@ -1493,11 +1603,15 @@ def _overturned(a: str, b: str) -> bool:
     unit and figures, and the rest of ``a``'s words still there — every one,
     or all but one when it has four or more ("Tom covers the Dec 25 night" →
     "Tom will not cover Dec 25; Ana will"). "Approve overtime for weekdays"
-    and "Do not approve overtime for weekends" are two decisions."""
+    and "Do not approve overtime for weekends" are two decisions, and so are
+    the Dec 25 night and "Tom will not cover the Dec 25 DAY shift": the word
+    left out may not be one a different shift or part of the week replaces.
+    Nor does a "not" for part of it ("…for the ED ON WEEKENDS") take back
+    the whole."""
     if _negated(a) == _negated(b):
         return False
     a, b = _spell_dates(a), _spell_dates(b)
-    if _codes(a) != _codes(b) or _labels(a) != _labels(b):
+    if _codes(a) != _codes(b) or _labels(a) != _labels(b) or _other_slot(a, b) or _narrows(a, b):
         return False
     wa, wb = _words(a), _words(b)
     if not wa or not wb or _numbers(wa) != _numbers(wb):
@@ -1512,6 +1626,29 @@ _CHANGE_RE = re.compile(
     r"not|never|won['\u2019]?t)\b|n['\u2019]t\b",
     re.IGNORECASE,
 )
+
+
+def _gives_away(who: str, text: str) -> bool:
+    """Does ``text`` say ``who`` no longer has it: "instead of Tom", "not
+    Tom", "from Tom to Ana", "Tom can't"? Naming him beside a change is not
+    enough: "Maria will not swap with Tom" and "Ana won't cover it either,
+    Tom stays" leave it with Tom."""
+    names = [re.escape(w) for w in _WORD_RE.findall(who or "") if len(w) >= 2]
+    if not names:
+        return False
+    name = rf"(?:{'|'.join(names)})(?:['\u2019]s)?"
+    return bool(
+        re.search(
+            rf"\b(?:not|instead\s+of|rather\s+than|from|replac\w*|in\s+place\s+of|over\s+from)"
+            rf"\s+(?:\w+\s+)?{name}\b",
+            text, re.IGNORECASE,
+        )
+        or re.search(
+            rf"\b{name}\s+(?:no\s+longer|is\s+out|is\s+off|can['\u2019]?t|cannot|won['\u2019]?t|"
+            rf"will\s+not|is\s+not|isn['\u2019]?t|not)\b",
+            text, re.IGNORECASE,
+        )
+    )
 
 
 def _handed_on(old: MapPoint, new: MapPoint) -> bool:
@@ -1529,9 +1666,11 @@ def _handed_on(old: MapPoint, new: MapPoint) -> bool:
         return False
     if new.who and new.who.casefold() == old.who.casefold():
         return False  # the owner's own change: rule 6 and a revision judge it
+    if not _gives_away(old.who, new.text):
+        return False
     a, b = _spell_dates(old.text), _spell_dates(new.text)
     wa, wb = _words(a), _words(b)
-    if not wa or not wb or _numbers(wa) != _numbers(wb):
+    if not wa or not wb or _numbers(wa) != _numbers(wb) or _other_slot(a, b):
         return False
     shared = min(len(wa - _unmatched(wa, wb)), len(wb - _unmatched(wb, wa)))
     return shared * 2 >= max(len(wa), len(wb))
@@ -1546,7 +1685,8 @@ def _taken_over(old: MapPoint, new: MapPoint) -> bool:
     if old.kind not in _STICKY or new.at <= old.at:
         return False
     if new.kind == old.kind and (
-        (_same_owner(old, new) and _revised(old.text, new.text)) or _handed_on(old, new)
+        (_same_owner(old, new) and (_revised(old.text, new.text) or _overturned(old.text, new.text)))
+        or _handed_on(old, new)
     ):
         return True
     return _called_off(old, new)
@@ -1598,15 +1738,13 @@ def _dedupe_points(points: list[MapPoint]) -> list[MapPoint]:
     owned = ("decided", "action")
     for pt in points:
         for i, k in enumerate(kept):
-            if (
-                pt.kind in owned and k.kind in owned and pt.who and k.who
-                and pt.who.casefold() != k.who.casefold()
+            if pt.kind in owned and k.kind in owned and pt.who and k.who and pt.who.casefold() != k.who.casefold():
                 # ...unless one names the other's owner: "Ana covers the Dec
-                # 25 night instead of Tom" is Tom's decision handed on.
-                and not _words(k.who) & _words(pt.text)
-                and not _words(pt.who) & _words(k.text)
-            ):
-                continue  # Dev's action and Maria's action are two actions
+                # 25 night instead of Tom" is Tom's decision handed on. Dated
+                # the same minute, which came last is unknown, and both stay:
+                # the listing order would otherwise pick which one stood.
+                if pt.at == k.at or not (_words(k.who) & _words(pt.text) or _words(pt.who) & _words(k.text)):
+                    continue  # Dev's action and Maria's action are two actions
             if _overturns(pt, k):
                 # "Tom covers the Dec 25 night", then "Tom will not cover the
                 # Dec 25 night": the same decision taken back (or the other
@@ -1851,9 +1989,14 @@ async def run_map(
     if found is None:
         raise MapAnswerError("the AI's answer held no map (no list of subjects in it)")
     report = report if report is not None else {}
+    # Usable: a subject with a title, or the id of one already on the map.
+    # Neither ({"subjects": [{}]}) is no map, however long the list.
+    known = {s.id for s in previous.subjects}
+    if previous.subjects and not any(
+        p["title"] or p["id"] in known for p in _coerce_proposals(parsed, up_to)
+    ):
+        raise MapAnswerError("the AI's answer held no map (it listed no usable subjects)")
     result = reconcile_map(previous, parsed, up_to, shown=shown, report=report)
-    if not report.get("proposed") and previous.subjects:
-        raise MapAnswerError("the AI's answer held no map (it listed no subjects)")
     if report.get("restored") or report.get("renumbered"):
         log.info(
             "Map rebuild reconciled: restored %s, renumbered %s",

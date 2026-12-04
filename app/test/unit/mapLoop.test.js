@@ -587,6 +587,76 @@ test('a closing rebuild that finds the GPU busy lands once it is free', async (t
   assert.equal(gpuLock.heldBy(), null);
 });
 
+test('the closing rebuild is not sent beside a Now ask that Stop walked away from', async (t) => {
+  // Found by review: stop() freed the lock of a Now ask still out at the home
+  // server, and the closing rebuild went out beside it: two asks at once on
+  // one GPU, which the lock exists to prevent.
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const h = load();
+  h.liveMap.setNowWanted(true);
+  await startLoops(h);
+  h.say(900);
+  await advance(t, 5 * MIN);
+  const rebuilt = h.calls.map.length;
+  let resolve;
+  h.replies.now.push(() => new Promise((r) => { resolve = r; }));
+  const asked = h.calls.now.length;
+  h.say(700);
+  for (let i = 0; i < 300 && h.calls.now.length === asked; i += 1) await advance(t, 1000);
+  assert.equal(h.calls.now.length, asked + 1, 'a Now ask is out');
+  assert.equal(gpuLock.heldBy(), 'map-now');
+  assert.equal(h.calls.map.length, rebuilt, 'and no rebuild meanwhile');
+  h.liveMap.stop();
+  h.draft.active = false;
+  await settle();
+  assert.equal(gpuLock.heldBy(), null, 'the lock is free: the next meeting never waits on this one');
+  assert.equal(h.calls.map.length, rebuilt, 'but the closing rebuild waits for the Now ask');
+  assert.equal(h.last().status.closing, true);
+  resolve({ subject: 's1', title: 'Holiday coverage', gist: 'Nights' });
+  await settle();
+  assert.equal(h.calls.map.length, rebuilt + 1, 'then goes');
+  assert.match(h.calls.map.at(-1).payload.transcriptWindow, /coverage/);
+});
+
+test('the closing rebuild waits for a questions ask that Stop walked away from', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const h = load();
+  await startLoops(h);
+  h.say(900);
+  await advance(t, 5 * MIN);
+  const rebuilt = h.calls.map.length;
+  h.say(700);
+  // liveFlagger.stop() runs first (ipc.js) and abandons its ask's hold.
+  const questions = gpuLock.tryAcquire('questions');
+  gpuLock.abandon(questions);
+  h.liveMap.stop();
+  h.draft.active = false;
+  await settle();
+  assert.equal(h.calls.map.length, rebuilt, 'not beside the questions ask');
+  // Its HTTP call returns, and its finally releases its own hold.
+  gpuLock.release(questions);
+  await settle();
+  assert.equal(h.calls.map.length, rebuilt + 1);
+  assert.equal(h.last().status.message, 'The meeting has ended.');
+});
+
+test('a closing rebuild waits no longer than any ask could still be out', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const h = load();
+  await startLoops(h);
+  h.say(900);
+  await advance(t, 5 * MIN);
+  const rebuilt = h.calls.map.length;
+  h.say(700);
+  gpuLock.abandon(gpuLock.tryAcquire('questions')); // its finally never comes
+  h.liveMap.stop();
+  h.draft.active = false;
+  await advance(t, gpuLock.ABANDONED_MAX_MS - 1000);
+  assert.equal(h.calls.map.length, rebuilt);
+  await advance(t, 2000);
+  assert.equal(h.calls.map.length, rebuilt + 1);
+});
+
 test('a closing rebuild waiting out a busy GPU gives way to the next meeting', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
   const h = load();
