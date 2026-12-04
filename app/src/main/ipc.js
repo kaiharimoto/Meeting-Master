@@ -501,8 +501,6 @@ function registerIpcHandlers(getMainWindow, hooks = {}) {
   });
   // Save as PNG: the main process captures the window itself.
   handleLocal(CHANNELS.MAP_CAPTURE, () => mapWindow.capturePng());
-  // The window's Now toggle, on load and on every change. Off means the Now
-  // loop stops asking, not just that the line is hidden.
   // ---- Google Drive relay -------------------------------------------------
   // handleLocal: signing this laptop in to Google is not something the
   // loopback dashboard (same preload, in server mode) may start.
@@ -538,6 +536,8 @@ function registerIpcHandlers(getMainWindow, hooks = {}) {
     return driveState();
   });
 
+  // The window's Now toggle, on load and on every change. Off means the Now
+  // loop stops asking, not just that the line is hidden.
   handleLocal(CHANNELS.MAP_NOW_WANTED, (on) => {
     liveMap.setNowWanted(Boolean(on));
     return { ok: true };

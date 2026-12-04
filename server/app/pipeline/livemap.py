@@ -438,9 +438,18 @@ _STEM_MIN = 5
 _INFLECTIONS = ("ed", "ing")
 
 
+# Words for the people of a field, which share the field's stem: "pharmacy" /
+# "pharmacist", "surgery" / "surgeon", "radiography" / "radiographer".
+# "Pharmacy gets two new pharmacists" and "Radiology gets two new
+# pharmacists" are two decisions.
+_PERSON_RE = re.compile(r"(?:ist|ian|eon|grapher)s?$")
+
+
 def _same_stem(a: str, b: str) -> bool:
     if a == b:
         return True
+    if bool(_PERSON_RE.search(a)) != bool(_PERSON_RE.search(b)):
+        return False
     short, long_ = sorted((a, b), key=len)
     end = long_[len(short):]
     if long_.startswith(short) and (end in _INFLECTIONS or (end == "d" and short.endswith("e"))):
@@ -680,7 +689,9 @@ def reconcile_map(
        ``merged`` is folded into that subject. A subject the model listed is
        not given back a point it moved either. A point that is only alike
        (an open question asking a decision again, another owner's action,
-       the same words at another time) moved nowhere and stays.
+       the same words at another time) moved nowhere and stays; nor is a
+       point another subject already had in the previous map evidence of a
+       move (_had).
     2. A previous id reused for something unrelated is a NEW subject and gets
        a fresh id. Small models reach for ``s1`` every time. Brought back with
        new speech (a visit or a point after the previous mark), it keeps its
@@ -701,7 +712,10 @@ def reconcile_map(
        title as well — held strictly, as in rule 2, when it brings new speech:
        the model renamed it and gave it a new id too. A visit before the
        previous mark is a sign on its own, unless a point dated then says
-       something the old subject never did. A subject with no points yet
+       something the old subject never did, or the proposal brings new speech
+       with no return visit under another title, sharing nothing with the old
+       subject: a new subject dated into its past (_misdated_new), under a
+       new id or the old one. A subject with no points yet
        needs only the minute; one with its visits left out, a title or a
        point; one with only a return visit, past points all the old one's.
        The same signs keep a renamed subject under its own id.
@@ -710,16 +724,20 @@ def reconcile_map(
        dropped, because the model had no new speech from then. A new subject
        with nothing after that mark lands at the mark, unless its title is
        mostly an old subject's and it says nothing that subject did not: then
-       it is a copy, not news, and is dropped — or, if it restates one of
+       it is a copy, not news, and is dropped — the title held strictly, as
+       in rule 2 — or, if it restates one of
        that subject's points since the mark, it is that subject come up
        again.
     5. Decisions and actions are sticky: one the model dropped comes back,
-       unless the model put a new one of the same kind in that subject about
-       the same thing (the same figures, most of the words), or the same
-       thing with a figure revised (the same words and ward, a sum, count or
-       one date changed): that is the old one reworded, overturned or
-       revised, and the new one stands — as does one handed to someone else
-       (_handed_on), but never one said before it. A decision also gives way
+       unless the model put a new one of the same kind and owner in that
+       subject that rule 6 calls the same point, or one that takes it back
+       (_overturned), or the same thing with a figure revised (the same words
+       and ward, a sum, count or one date changed): that is the old one
+       reworded, overturned or revised, and the new one stands — as does one
+       handed to someone else (_handed_on), or the model's own copy reworded
+       at the old one's minute, but never one said before it. Held to rule
+       6's line, a decision does not survive or vanish by whether the model
+       copied it ("weekdays" / "weekends" are two either way). A decision also gives way
        to a question that asks it again ("still", "reconsider") or a point
        that calls it off ("on hold"). Kept BESIDE its replacement (the
        prompt asks the model to keep earlier decisions), a decision or action
@@ -815,7 +833,9 @@ def reconcile_map(
             copy_of = next(
                 (
                     sid for sid, o in prev.items()
-                    if _same_title(o.title, title)
+                    # Held strictly: "Nursing budget review" is not a copy of
+                    # "Pharmacy budget review", whatever it decided.
+                    if _same_title(o.title, title, strict=True)
                     and all(_shares_point([pt], o.points) for pt in p["points"])
                 ),
                 None,
@@ -864,7 +884,13 @@ def reconcile_map(
     # What the model put on the map, by subject: a point the model MOVED into
     # another subject (a merge it did not declare) stays where the model put
     # it, rather than coming back to its old subject and showing twice.
-    given = [(sid, pt) for sid, e in result.items() for pt in e["points"]]
+    # A point a subject already had in the previous map is its own, not one
+    # that moved there: "Budget approved" in Radiology since minute 6 says
+    # nothing about Pharmacy's "Budget approved" at 4.
+    given = [
+        (sid, pt) for sid, e in result.items() for pt in e["points"]
+        if not (sid in prev and _had(prev[sid], pt))
+    ]
 
     def elsewhere(sid: str) -> list[MapPoint]:
         return [g for other, g in given if other != sid]
@@ -950,6 +976,17 @@ def reconcile_map(
     return _finish(subjects, up_to, fresh_from=floor if since else None)
 
 
+def _had(old: MapSubject, pt: MapPoint) -> bool:
+    """Was ``pt`` already ``old``'s in the previous map: the same kind, about
+    the same minute, the same point?"""
+    return any(
+        op.kind == pt.kind
+        and abs(op.at - pt.at) <= _SINCE_SLACK_MIN
+        and _same_point(op.text, pt.text, exacting=pt.kind in _EXACTING)
+        for op in old.points
+    )
+
+
 def _moved(pt: MapPoint, others: list[MapPoint]) -> bool:
     """Did the model move ``pt`` into another subject: is it among
     ``others`` (the model's points in every other subject) as the same kind,
@@ -962,7 +999,8 @@ def _moved(pt: MapPoint, others: list[MapPoint]) -> bool:
     ("Pharmacy budget approved"), Maria's action beside Dev's, or the same
     words decided about another budget at another time."""
     for g in others:
-        if g.kind != pt.kind or (g.who or "").casefold() != (pt.who or "").casefold():
+        # An owner the model left off is not another owner (_same_owner).
+        if g.kind != pt.kind or not _same_owner(g, pt):
             continue
         if abs(g.at - pt.at) > _SINCE_SLACK_MIN:
             continue
@@ -983,12 +1021,32 @@ def _same_subject(p: dict, old: MapSubject, floor: int, news: bool) -> bool:
     held strictly when it brings new speech, or a shared visit, a shared
     point, or ``old``'s past claimed with nothing new said about it."""
     title = p["title"]
+    if title and _misdated_new(p, old, floor):
+        return False
     return bool(
         not title
         or _same_title(old.title, title, strict=news)
         or set(old.visits) & set(p["visits"])
         or _shares_point(p["points"], old.points)
         or _claims_its_past(p, old, floor)
+    )
+
+
+def _misdated_new(p: dict, old: MapSubject, floor: int) -> bool:
+    """New speech with no visit to say when it came back, under a title that
+    is not ``old``'s, and nothing of ``old``'s at all: a NEW subject the model
+    dated into ``old``'s past (rule 4), not ``old`` copied forward. Read as
+    ``old``, "Pharmacy budget review" dated at "Agency nurse spend"'s minute
+    took that subject over: its title and points gone, its decision shown
+    under the new title. (One copied forward AND come back lists its old
+    minute and its new one: "PTO approval backlog" at 11 and 20 is "Vacation
+    requests" at 11, renamed.)"""
+    return bool(
+        floor
+        and any(pt.at >= floor for pt in p["points"])
+        and not any(v >= floor for v in p["visits"])
+        and not _shares_point(p["points"], old.points)
+        and not _same_title(old.title, p["title"])
     )
 
 
@@ -1060,7 +1118,9 @@ def _claims_its_past(p: dict, old: MapSubject, floor: int) -> bool:
     past = [v for v in p["visits"] if v < floor]
     if not past or not _near(past, old.visits):
         return False
-    return all(_shares_point([pt], old.points) for pt in p["points"] if pt.at < floor)
+    if not all(_shares_point([pt], old.points) for pt in p["points"] if pt.at < floor):
+        return False
+    return not _misdated_new(p, old, floor)
 
 
 def _claims_its_points(p: dict, old: MapSubject, floor: int) -> bool:
@@ -1276,8 +1336,28 @@ def _replaces(old: MapPoint, new: MapPoint) -> bool:
     if new.at < old.at:
         return False
     if new.kind == old.kind:
-        return _about_same(old.text, new.text) or (
-            _same_owner(old, new) and _revised(old.text, new.text)
+        # Held to what makes two points ONE by rule 6, so a decision does not
+        # survive or vanish by whether the model copied it: "on weekdays" and
+        # "on weekends", Tom's and Maria's, ICU's and ED's are two either way.
+        if _handed_on(old, new):
+            return True
+        if not _same_owner(old, new):
+            return False
+        if (
+            _same_point(old.text, new.text, exacting=old.kind in _EXACTING)
+            or _revised(old.text, new.text)
+            or _overturned(old.text, new.text)
+        ):
+            return True
+        # The model's own copy of it, reworded as it was copied forward: dated
+        # to its minute, in the same ward or unit, with most of its words
+        # ("Tom covers the Dec 25 night" → "Tom takes the Dec 25 night shift",
+        # both at minute 3). Said later, it is new speech, held to the above.
+        return (
+            abs(new.at - old.at) <= _SINCE_SLACK_MIN
+            and _labels(old.text) == _labels(new.text)
+            and _codes(_spell_dates(old.text)) == _codes(_spell_dates(new.text))
+            and _about_same(old.text, new.text)
         )
     if old.kind != "decided":
         return False
@@ -1286,6 +1366,24 @@ def _replaces(old: MapPoint, new: MapPoint) -> bool:
     if new.kind == "point":
         return bool(_WITHDRAWN_RE.search(new.text)) and _about_same(old.text, new.text)
     return False
+
+
+def _overturned(a: str, b: str) -> bool:
+    """Does ``b`` take ``a`` back: "not" added or taken away, the same ward,
+    unit and figures, and the rest of ``a``'s words still there — every one,
+    or all but one when it has four or more ("Tom covers the Dec 25 night" →
+    "Tom will not cover Dec 25; Ana will"). "Approve overtime for weekdays"
+    and "Do not approve overtime for weekends" are two decisions."""
+    if _negated(a) == _negated(b):
+        return False
+    a, b = _spell_dates(a), _spell_dates(b)
+    if _codes(a) != _codes(b) or _labels(a) != _labels(b):
+        return False
+    wa, wb = _words(a), _words(b)
+    if not wa or not wb or _numbers(wa) != _numbers(wb):
+        return False
+    missing = _unmatched(wa, wb)
+    return not missing or (len(wa) >= 4 and len(missing) <= 1)
 
 
 # Words that say a point changes an earlier one rather than adding to it.

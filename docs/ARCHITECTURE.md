@@ -436,9 +436,14 @@ every answer against the previous map before it leaves, deterministically:
    reworded ("Maria covers Dec 26" → "Maria takes the Dec 26 shift"). A
    point that is only alike — an open question asking the decision again,
    another person's action in the same words, "Budget approved" decided
-   about another budget at another time — moved nowhere, and stays. A
-   subject the model listed is not given back a point it moved either, so a
-   moved decision shows once, where the model put it.
+   about another budget at another time — moved nowhere, and stays. Nor is
+   a point another subject already had in the previous map evidence of a
+   move: Radiology's own "Budget approved" since minute 6 says nothing about
+   Pharmacy's at 4, however close the minutes. An owner the model left off
+   is not another owner. A subject the model listed is not given back a
+   point it moved either, so a moved decision shows once, where the model
+   put it. Not caught: a moved decision the model also re-dated to now,
+   which shows in both places.
 2. **A previous id reused for something unrelated is a new subject**, with a
    fresh id. Small models reach for `s1` every time, and without this rule a
    new subject overwrites an old one and the map stops growing while looking
@@ -468,7 +473,16 @@ every answer against the previous map before it leaves, deterministically:
    speech in it, the title is held as strictly as under rule 2. A visit before
    the previous mark is enough on its own — the model can only have copied it
    from the map — unless a point dated then says something the old subject
-   never did. A subject the last rebuild caught as it began, with nothing said
+   never did, or the proposal brings new speech with no return visit, under
+   another title, sharing nothing with the old subject: that is a new
+   subject the model dated into the past (rule 4), and read as the old one it
+   took that subject over — "Pharmacy budget review" at, or a minute off,
+   "Agency nurse spend"'s minute erased Agency's title and points and showed
+   its decision under Pharmacy. The same holds under the old subject's own
+   id. One that lists the old minute AND a new one ("PTO approval backlog" at
+   11 and 20 for "Vacation requests" at 11) is the old subject renamed and
+   come back; the words alone cannot tell that from a new subject that
+   copied the old minute, and it is read as the rename. A subject the last rebuild caught as it began, with nothing said
    in it yet, needs only the minute: its title was a first guess ("Q1 budget"
    → "First quarter spending cap"). With its visits left out, a title or a
    point is all there is to go on, and either will do. With only a return
@@ -483,18 +497,30 @@ every answer against the previous map before it leaves, deterministically:
    then. Nor can one be later than the newest minute marker: a made-up minute
    is dropped, not drawn as a return happening now. A new subject left with
    nothing after the mark lands at the mark — small models get minutes wrong
-   — unless its title is mostly an old subject's and it says nothing that
-   subject did not: then it is a copy, and is dropped. (A new "Nursing
-   budget review" with a decision of its own is news with the minute wrong,
-   not a copy of "Pharmacy budget review".) If it restates one of that
+   — unless its title is an old subject's, held as strictly as under rule 2,
+   and it says nothing that subject did not: then it is a copy, and is
+   dropped. ("Nursing budget review" is news with the minute wrong, not a
+   copy of "Pharmacy budget review", bare or with "Nursing budget approved
+   for Q1" beside Pharmacy's "Pharmacy budget approved for Q1".) If it restates one of that
    subject's points since the mark, it is that subject come up again, and the
    point goes there.
 5. Decisions and actions are sticky: one the model dropped comes back, within
    rule 6's three points per subject — unless the model put a new one of the
-   same kind in that subject about the same thing (the same figures, more than
-   half the words): that is the old one reworded ("Agency nurses barred from
-   ICU" → "No agency nurses in ICU") or overturned ("Tom will not cover Dec
-   25; Ana will"), and the new one stands, one for one. So does one with a
+   same kind and owner in that subject that rule 6 would call the same point,
+   or that takes it back: "not" added or removed, the same ward, unit and
+   figures, and all of its words still there, or all but one when it has four
+   or more ("Tom will not cover Dec 25; Ana will" for "Tom covers the Dec 25
+   night"). Then the new one stands, one for one. Rule 5 holds the same line
+   as rule 6, so a decision does not survive or vanish by whether the model
+   copied it: "Approve overtime for weekdays" and "… for weekends", Tom's and
+   Maria's night shifts, ICU's and ED's agency nurses, "night porters" and
+   "day porters" are two either way, and so are "Approve overtime for
+   weekdays" and "Do not approve overtime for weekends". The one looser case
+   is the model's own copy reworded as it carried it forward, dated to the
+   old one's minute (give or take the overlap), in the same ward or unit,
+   with the same figures and more than half the words: "Tom covers the Dec
+   25 night" back as "Tom takes the Dec 25 night shift", both at minute 3, is
+   one decision; said twenty minutes later, it is new speech, and two. So does one with a
    figure revised — a sum, a count, a percentage, or one date moved ("Q1
    budget capped at $2.1M" → "$2.3M" or "raised to $2.3M", "Badge go-live set
    for Jan 12" → "moved to Feb 2", "Minutes out by Friday" → "by Monday"),
@@ -547,7 +573,14 @@ every answer against the previous map before it leaves, deterministically:
    said at a later minute, are the first taken back, and only the later
    stands, as it does when the model drops the first (rule 5); with anything
    else changed ("Approve overtime for weekdays" / "Do not approve overtime
-   for weekends"), or said in the same minute, they are two. A subject keeps at most
+   for weekends"), or said in the same minute, they are two. Two plain points
+   with the same figure and more than half the words are one too ("14 PTO
+   requests pending approval" / "14 vacation requests still pending"), but
+   never two in different wards or units ("ED waits up to 3 hours" / "Floor
+   waits up to 3 hours"). A department and its people are different words
+   ("pharmacy" / "pharmacists", "surgery" / "surgeons"), so "Pharmacy gets
+   two new pharmacists" and "Radiology gets two new pharmacists" are two
+   decisions. A subject keeps at most
    three points: decisions, then actions, then open questions, then plain
    points, the newest of each kind first.
 7. A link must name another subject on the map.
@@ -1081,6 +1114,7 @@ both the main process (`src/main/ipc.js`) and the preload script.
 | `map:pin` | map window → main | `mapPin(bool)` — toggle always-on-top |
 | `map:get` | renderer → main | `getMap() -> {map, now, status, live, startedAt, nextRebuildAt, pinned}` — the **pull**, because the window opens mid-meeting and would otherwise sit blank until the next rebuild |
 | `map:notice` | renderer → main | `mapNotice(reason)` — a recording started without live transcription; the map says why instead of showing the last meeting's |
+| `map:nowWanted` | map window → main | `mapNowWanted(bool)` — the window's Now toggle, on load and on every change; off stops the Now loop asking, not just the line showing |
 | `map:capture` | map window → main | `mapCapture() -> {ok, png}` — Save as PNG, captured by the main process, base64 |
 | `map:state` | **main → BOTH windows** | `onMapState(cb)` — the whole map on every change |
 | `file:saveBinary` | renderer → main | `saveBinaryFile(filePath, base64)` — the generic sibling of `file:saveText`, for the map's PNG export |
