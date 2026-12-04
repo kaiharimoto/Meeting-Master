@@ -385,21 +385,22 @@ test('an answer that lands after the last look, before the deadline, is read, no
   // Found by review: the server writes its answer, then deletes the request;
   // withdraw() then found no request and said "taken back", the answer was
   // left unread, and the caller was invited to ask again — running it twice.
+  // (The looks are held to the deadline, so the last one is before it: the
+  // answer lands between it and the take-back.)
   const { fake, relay } = setup();
   let t = 1_000_000;
   relay.now = () => t;
   relay.sleep = async (ms) => { t += ms; };
-  const look = relay.collect.bind(relay);
-  let lastLook = false;
-  relay.collect = async (rid) => {
-    const got = await look(rid);
-    if (!got && t >= 1_000_000 + 90_000 && !lastLook) {
-      lastLook = true;
-      fake.serve(() => ({ status: 200, body: { id: 'job-1', state: 'ready' } }));
-    }
-    return got;
+  const takeBack = relay.withdraw.bind(relay);
+  let landed = false;
+  relay.withdraw = async (rid, opts) => {
+    assert.ok(t >= 1_000_000 + 90_000, 'taken back at the deadline');
+    landed = true;
+    fake.serve(() => ({ status: 200, body: { id: 'job-1', state: 'ready' } }));
+    return takeBack(rid, opts);
   };
   const res = await relay.send({ method: 'GET', path: '/jobs/job-1', auth: 'Bearer x' }, { timeoutMs: 90_000 });
+  assert.ok(landed);
   assert.equal(res.status, 200);
   assert.equal(fake.byKind('res').length, 0, 'the answer was read');
 });
@@ -517,15 +518,12 @@ test("an answer read at the deadline is still the relay's error when the relay f
   let t = 1_000_000;
   relay.now = () => t;
   relay.sleep = async (ms) => { t += ms; };
-  const look = relay.collect.bind(relay);
+  const takeBack = relay.withdraw.bind(relay);
   let lastLook = false;
-  relay.collect = async (rid) => {
-    const got = await look(rid);
-    if (!got && t >= 1_000_000 + 90_000 && !lastLook) {
-      lastLook = true;
-      fake.serve(() => ({ status: 503, relay: true, body: { detail: 'The home server restarted while handling this. Try again.' } }));
-    }
-    return got;
+  relay.withdraw = async (rid, opts) => {
+    lastLook = true;
+    fake.serve(() => ({ status: 503, relay: true, body: { detail: 'The home server restarted while handling this. Try again.' } }));
+    return takeBack(rid, opts);
   };
   await assert.rejects(
     relay.send({ method: 'POST', path: '/live/map', auth: 'Bearer x' }, { timeoutMs: 90_000 }),

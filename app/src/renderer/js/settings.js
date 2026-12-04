@@ -469,6 +469,9 @@ function renderDrive(state) {
     // Named as the upload card and the map name it (found by review: three
     // wordings for one cause, and only this one said what to do).
     note.textContent = "The Google Workspace admin has blocked this app's access to Drive. Ask them to allow it, then Connect Google Drive again.";
+  } else if (s.clientGone) {
+    note.textContent = 'Google says the sign-in client this laptop uses no longer exists. Make a new OAuth client in ' +
+      'Google Cloud (docs/SETUP_DRIVE.md, step 1.5), load its file here, then Connect Google Drive again.';
   } else if (s.lapsed) {
     note.textContent = 'Google signed this laptop out of Drive. Connect Google Drive again.';
   } else if (s.signedIn) note.textContent = `Connected${s.email ? ` as ${s.email}` : ''}. The home PC must use this same account.`;

@@ -17,6 +17,7 @@ const config = require('./config');
 const transport = require('./transport');
 const link = require('./drive/link');
 const { isDriveId, ridOf, PREFIX: DRIVE_PREFIX } = require('./drive/jobs');
+const { AFTER_DEADLINE_MS } = require('./drive/relay');
 
 const BODY_SNIPPET_LIMIT = 300;
 
@@ -88,10 +89,13 @@ function driveTimeout(timeoutMs) {
 }
 
 /** The longest an ask given `timeoutMs` can take, whichever way it goes:
- *  through Drive it gets the slack on top. For the live loops' GPU lock,
- *  which must not forget an abandoned ask before it could have come back. */
+ *  through Drive it gets the slack on top, and then the relay's own clean-up
+ *  once its deadline has passed (taking an uncollected request back, a last
+ *  look for an answer), which it holds to AFTER_DEADLINE_MS. For the live
+ *  loops' GPU lock, which must not forget an abandoned ask before it could
+ *  have come back. */
 function askLimitMs(timeoutMs) {
-  return Math.max(timeoutMs, driveTimeout(timeoutMs)) + 5000;
+  return Math.max(timeoutMs, driveTimeout(timeoutMs) + AFTER_DEADLINE_MS) + 5000;
 }
 
 function requireRelay() {

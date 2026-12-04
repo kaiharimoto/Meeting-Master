@@ -70,8 +70,8 @@ async function relayFailure(res) {
 }
 
 // A request file that could not be written for a passing reason (no
-// answer, or one of Google's documented passing errors: 5xx, 429, 408, a 403
-// rate limit) is looked for — after a moment, for Google's listing to catch
+// answer, or a passing error: 5xx, 429 and a 403 rate limit, which Google
+// documents as worth trying again, and 408, which is plain HTTP) is looked for — after a moment, for Google's listing to catch
 // up — and made again, for this long: at least as long as the recording's own
 // pieces ride out a dropped link (about four minutes). Found by review: three
 // tries, about 35 seconds, ended an hour's upload on a workplace link that
@@ -84,6 +84,14 @@ const SUBMIT_LOOK_MS = 5000;
 // The look, once the deadline has passed, for a request file whose POST got
 // no answer: it may have landed, and its recording is not taken back if so.
 const LAST_LOOK_MS = 15000;
+// Everything a request does once its deadline has passed — the last look
+// for a request file, taking back a recording or a request nobody collected,
+// the late look for an answer — fits in this. With the deadline, it bounds
+// the whole ask (homeClient.askLimitMs), which the live loops' GPU lock
+// counts on: found by review, a look that hung after Stop kept an abandoned
+// ask out for minutes past its limit, and the closing map rebuild went out
+// beside it.
+const AFTER_DEADLINE_MS = 20000;
 // How long the home PC needs to find a request: it looks every 30 s when
 // idle (poller.py), and writing its answer takes a moment more. A request
 // that went in with less than this left had too little time to be collected;
@@ -154,6 +162,11 @@ class Relay {
       this.now() + SUBMIT_PATIENCE_MS,
       Number.isFinite(req.deadline) ? req.deadline : Infinity
     );
+    // Any POST of the request file that got no answer may have landed, not
+    // only the last: found by review, a first POST that landed unanswered
+    // and then 503s until the deadline took the recording back out while
+    // its request stayed in Drive.
+    let unansweredOnce = false;
     for (;;) {
       try {
         // Never past the request's own deadline, the call in flight included.
@@ -171,29 +184,35 @@ class Relay {
         // that fails is the same outage: wait on.
         const unanswered = err && err.name === 'DriveError' && !err.status;
         const passes = err && err.name === 'DriveError' && passing(err.status, err.reason || '');
+        if (unanswered) unansweredOnce = true;
         if ((unanswered || passes) && this.now() < giveUpAt && !(signal && signal.aborted)) {
           if (onProgress) onProgress(1, 1, { retrying: err.status ? `HTTP ${err.status}` : 'no answer' });
           await this.sleep(Math.max(0, Math.min(SUBMIT_LOOK_MS, giveUpAt - this.now())));
-          if (unanswered) {
+          if (unansweredOnce && this.now() < giveUpAt && !(signal && signal.aborted)) {
             const found = await this.drive
               .find({ [KIND]: 'req', rid }, { fields: 'id', limit: 2, within: giveUpAt - this.now() })
               .catch(() => null);
             if (found && found.length) return rid;
           }
-          continue;
+          // The wait may have used the last of the time: then no POST with
+          // none of it left (found by review), but the look below.
+          if (this.now() < giveUpAt && !(signal && signal.aborted)) continue;
         }
-        // Out of time on a POST with no answer: it may still have landed.
+        const endAt = this.now() + AFTER_DEADLINE_MS;
+        // Out of time after a POST with no answer: it may still have landed.
         // One short look before the recording is taken back, or a request
         // that IS in Drive would be left pointing at files deleted under it.
-        if (unanswered && !(signal && signal.aborted)) {
+        if (unansweredOnce && !(signal && signal.aborted)) {
           const found = await this.drive
-            .find({ [KIND]: 'req', rid }, { fields: 'id', limit: 2, within: LAST_LOOK_MS })
+            .find({ [KIND]: 'req', rid }, { fields: 'id', limit: 2, within: Math.min(LAST_LOOK_MS, endAt - this.now()) })
             .catch(() => null);
           if (found && found.length) return rid;
         }
         // Without its request the recording is an orphan nobody will
         // collect: take it back out of Drive (best effort) before saying so.
-        for (const f of Object.values(doc.files || {})) await this.drive.delete(f.id).catch(() => {});
+        for (const f of Object.values(doc.files || {})) {
+          await this.drive.delete(f.id, { within: Math.max(1, endAt - this.now()) }).catch(() => {});
+        }
         throw err;
       }
     }
@@ -205,20 +224,22 @@ class Relay {
    * answer says has been kept, because after it the answer is gone for good:
    * an upload's answer is the only record of the job its recording became.
    */
-  async peek(rid) {
-    const found = await this.drive.find({ [KIND]: 'res', rid }, { fields: 'id', limit: 5 });
+  async peek(rid, { within } = {}) {
+    const until = Number.isFinite(within) ? this.now() + within : Infinity;
+    const left = () => (until === Infinity ? undefined : Math.max(1, until - this.now()));
+    const found = await this.drive.find({ [KIND]: 'res', rid }, { fields: 'id', limit: 5, within: left() });
     if (!found.length) return null;
-    const doc = JSON.parse((await this.drive.read(found[0].id)).toString('utf8'));
+    const doc = JSON.parse((await this.drive.read(found[0].id, { within: left() })).toString('utf8'));
     const discard = async () => {
-      for (const f of found) await this.drive.delete(f.id);
+      for (const f of found) await this.drive.delete(f.id, { within: left() });
     };
     return { response: toResponse(doc), discard };
   }
 
   /** The answer to `rid` if it has come, as a Response; null if not yet.
    *  An answer is read once: it is deleted here. */
-  async collect(rid) {
-    const got = await this.peek(rid);
+  async collect(rid, { within } = {}) {
+    const got = await this.peek(rid, { within });
     if (!got) return null;
     await got.discard();
     return got.response;
@@ -237,17 +258,19 @@ class Relay {
    * attachments. Returns false if the server had already claimed it (then it
    * will run, and its answer is swept on the server after a while).
    */
-  async withdraw(rid) {
-    const found = await this.drive.find({ [KIND]: 'req', rid }, { fields: 'id,appProperties', limit: 5 });
+  async withdraw(rid, { within } = {}) {
+    const until = Number.isFinite(within) ? this.now() + within : Infinity;
+    const left = () => (until === Infinity ? undefined : Math.max(1, until - this.now()));
+    const found = await this.drive.find({ [KIND]: 'req', rid }, { fields: 'id,appProperties', limit: 5, within: left() });
     if (found.some((f) => (f.appProperties || {}).claimed)) return false;
     // Attachments first, the request last: a withdraw that fails half way
     // then leaves the request in Drive, and the next look takes it back again.
     // The other way round, the request was gone while its recording stayed,
     // and the meeting failed as "the home PC collected it, answer lost".
-    for (const b of await this.drive.find({ [KIND]: 'blob', rid }, { fields: 'id', limit: 10 })) {
-      await this.drive.delete(b.id);
+    for (const b of await this.drive.find({ [KIND]: 'blob', rid }, { fields: 'id', limit: 10, within: left() })) {
+      await this.drive.delete(b.id, { within: left() });
     }
-    for (const f of found) await this.drive.delete(f.id);
+    for (const f of found) await this.drive.delete(f.id, { within: left() });
     return true;
   }
 
@@ -278,7 +301,7 @@ class Relay {
     let lastLookError = null;
     for (;;) {
       if (signal && signal.aborted) {
-        await this.withdraw(rid).catch(() => {});
+        await this.withdraw(rid, { within: AFTER_DEADLINE_MS }).catch(() => {});
         throw new DriveError('The request was cancelled.');
       }
       // A look at Drive that fails is not an answer: the home PC may be
@@ -286,11 +309,15 @@ class Relay {
       // ask again — running it twice. Look again until the deadline; only a
       // lost sign-in, which no waiting fixes, ends it early.
       let res = null;
-      try {
-        res = await this.collect(rid);
-      } catch (err) {
-        if (err && err.name === 'DriveAuthError') throw err;
-        lastLookError = err;
+      if (this.now() < deadline) {
+        try {
+          // Each look held to the deadline (found by review: one that hung
+          // took the five minutes any call may, past a three-minute ask).
+          res = await this.collect(rid, { within: deadline - this.now() });
+        } catch (err) {
+          if (err && err.name === 'DriveAuthError') throw err;
+          lastLookError = err;
+        }
       }
       if (res) {
         if (res.headers.get('x-notation-relay') && res.status >= 500) throw await relayFailure(res);
@@ -300,16 +327,17 @@ class Relay {
         // A withdraw that FAILED is Google failing, not the home PC being
         // slow: read as "not taken back", it was reported as a home server
         // that took the request and did not answer.
+        const endAt = this.now() + AFTER_DEADLINE_MS;
         let withdrawn = false;
         try {
-          withdrawn = await this.withdraw(rid);
+          withdrawn = await this.withdraw(rid, { within: endAt - this.now() });
         } catch (err) {
           if (!lastLookError) lastLookError = err;
         }
         // A request already gone may have been ANSWERED since the last look:
         // read as "not collected", its answer was left unread in Drive and
         // the caller invited to ask again — running it twice. Look once more.
-        const late = await this.collect(rid).catch(() => null);
+        const late = await this.collect(rid, { within: Math.max(1, endAt - this.now()) }).catch(() => null);
         if (late) {
           if (late.headers.get('x-notation-relay') && late.status >= 500) throw await relayFailure(late);
           return late;
@@ -348,4 +376,4 @@ class Relay {
   }
 }
 
-module.exports = { Relay, PROTOCOL, ANSWER_POLL_MS, PICKUP_MS, toResponse, newRid };
+module.exports = { Relay, PROTOCOL, ANSWER_POLL_MS, PICKUP_MS, AFTER_DEADLINE_MS, LAST_LOOK_MS, toResponse, newRid };

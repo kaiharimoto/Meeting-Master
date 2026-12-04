@@ -244,13 +244,21 @@ class Drive {
    * used to fail the request file and take the recording back out, and one
    * that never answered held the follower and the window's checks for good.
    * Asking again is harmless — it only mints another token.
+   *
+   * `until`: the call's own deadline. The refresh is part of the call, so it
+   * is held to it too: found by review, a refresh that hung kept a live ask
+   * out for 13 minutes against its three, and the closing map rebuild went
+   * out beside it.
    */
-  async bearer() {
+  async bearer(until = Infinity) {
     if (this.access && this.now() < this.expires - 60000) return this.access;
     let failures = 0;
+    const late = () => new DriveError('Could not refresh the Google sign-in in the time the request had left.');
     for (;;) {
+      // As call() does: with no time left, one try that cannot wait.
+      const left = Math.max(1, until - this.now());
       const stall = new AbortController();
-      const timer = setTimeout(() => stall.abort(), Math.min(this.callTimeoutMs, TOKEN_TIMEOUT_MS));
+      const timer = setTimeout(() => stall.abort(), Math.min(this.callTimeoutMs, TOKEN_TIMEOUT_MS, left));
       let res;
       let body;
       try {
@@ -270,7 +278,9 @@ class Drive {
         const why = stall.signal.aborted ? 'no answer in time' : err.message;
         failures += 1;
         if (failures < CALL_TRIES) {
-          await this.sleep(Math.min(BACKOFF_MAX_MS, 1000 * 2 ** (failures - 1)));
+          const pause = Math.min(BACKOFF_MAX_MS, 1000 * 2 ** (failures - 1));
+          if (this.now() + pause >= until) throw late();
+          await this.sleep(pause);
           continue;
         }
         throw new DriveError(`Could not reach Google to refresh the sign-in (${why}).`);
@@ -322,7 +332,9 @@ class Drive {
       }
       // A passing error, or a 200 whose body broke on the way: ask again.
       if ((passing(res.status) || res.status === 200) && ++failures < CALL_TRIES) {
-        await this.sleep(Math.min(BACKOFF_MAX_MS, 1000 * 2 ** (failures - 1)));
+        const pause = Math.min(BACKOFF_MAX_MS, 1000 * 2 ** (failures - 1));
+        if (this.now() + pause >= until) throw late();
+        await this.sleep(pause);
         continue;
       }
       throw new DriveError(`Could not refresh the Google sign-in (${res.status}).`, res.status);
@@ -352,7 +364,7 @@ class Drive {
       return true;
     };
     for (;;) {
-      const auth = { ...headers, Authorization: `Bearer ${await this.bearer()}` };
+      const auth = { ...headers, Authorization: `Bearer ${await this.bearer(until)}` };
       const stall = new AbortController();
       const limit = Math.max(1, Math.min(this.callTimeoutMs, until - this.now()));
       const timer = setTimeout(() => stall.abort(), limit);
@@ -379,8 +391,16 @@ class Drive {
         return this.call(method, url, { headers, body, retryAuth: false, repeatable, until });
       }
       if (res.status >= 400) {
+        // Read under the call's timer: an error body that stalls is cut off
+        // like any other (found by review: a 503 whose body never finished
+        // held the call for good), whether or not the fetch gives up the body
+        // when its signal is aborted.
+        const cutOff = new Promise((resolve) => {
+          if (stall.signal.aborted) resolve('');
+          else stall.signal.addEventListener('abort', () => resolve(''), { once: true });
+        });
+        const text = await Promise.race([res.text().catch(() => ''), cutOff]);
         clearTimeout(timer);
-        const text = await res.text().catch(() => '');
         let message = text.slice(0, 200);
         try {
           const err = JSON.parse(text).error;
@@ -391,7 +411,9 @@ class Drive {
         if (passing(res.status, text)) {
           if (await again()) continue;
           throw new DriveError(
-            `Google Drive kept failing (${res.status}: ${message}), ${CALL_TRIES} tries over about half a minute.`,
+            failures >= CALL_TRIES
+              ? `Google Drive kept failing (${res.status}: ${message}), ${CALL_TRIES} tries over about half a minute.`
+              : `Google Drive kept failing (${res.status}: ${message}) until the request ran out of time.`,
             res.status,
             text.slice(0, 2000)
           );
@@ -442,24 +464,26 @@ class Drive {
         body = null;
       }
       if (body && Array.isArray(body.files)) return body;
-      if (failures >= CALL_TRIES) {
-        throw new DriveError(`Google Drive's list of files kept breaking off, ${CALL_TRIES} tries over about half a minute.`);
+      const pause = Math.min(BACKOFF_MAX_MS, 1000 * 2 ** (failures - 1));
+      if (failures >= CALL_TRIES || this.now() + pause >= until) {
+        throw new DriveError(`Google Drive's list of files kept breaking off, ${failures} tries.`);
       }
-      await this.sleep(Math.min(BACKOFF_MAX_MS, 1000 * 2 ** (failures - 1)));
+      await this.sleep(pause);
     }
   }
 
   /** The Notation folder. Whichever end gets here first makes it; the oldest
    *  wins if both did at once. */
-  async root() {
+  async root(until = Infinity) {
     if (this.rootId && this.now() - this.rootAt < ROOT_TTL_MS) return this.rootId;
-    const found = await this.find({ [KIND]: 'root' }, { fields: 'id,createdTime', limit: 10 });
+    const found = await this.find({ [KIND]: 'root' }, { fields: 'id,createdTime', limit: 10, within: until - this.now() });
     if (found.length) {
       this.rootId = found[0].id;
     } else {
       const res = await this.call('POST', `${API}/files?fields=id`, {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ name: ROOT_NAME, mimeType: FOLDER_MIME, appProperties: { [KIND]: 'root' } }),
+        until,
       });
       this.rootId = (await jsonOrEmpty(res)).id;
     }
@@ -475,13 +499,13 @@ class Drive {
 
   /** Run `fn(parentId)`; if Google says the folder is not there any more,
    *  find (or make) it again and run it once more. */
-  async inRoot(fn) {
+  async inRoot(fn, until = Infinity) {
     try {
-      return await fn(await this.root());
+      return await fn(await this.root(until));
     } catch (err) {
       if (!(err instanceof DriveError) || err.status !== 404) throw err;
       this.forgetRoot();
-      return fn(await this.root());
+      return fn(await this.root(until));
     }
   }
 
@@ -491,6 +515,10 @@ class Drive {
     if (bytes.length > MULTIPART_MAX) {
       throw new DriveError('A relay message this large must be sent as a file.');
     }
+    // One deadline for the folder lookup and the POST alike: found by
+    // review, a lookup that hung came first and the POST still got the
+    // whole of the time left after it.
+    const until = Number.isFinite(within) ? this.now() + within : Infinity;
     return this.inRoot(async (parent) => {
       const meta = { name, parents: [parent], appProperties: props };
       const boundary = `notation-${crypto.randomBytes(12).toString('hex')}`;
@@ -504,10 +532,10 @@ class Drive {
       const res = await this.call('POST', `${UPLOAD_API}/files?uploadType=multipart&fields=id`, {
         headers: { 'Content-Type': `multipart/related; boundary=${boundary}` },
         body,
-        within,
+        until,
       });
       return (await jsonOrEmpty(res)).id;
-    });
+    }, until);
   }
 
   /**
@@ -656,14 +684,14 @@ class Drive {
     return { status: res.status, retry, reason };
   }
 
-  async read(fileId) {
-    const res = await this.call('GET', `${API}/files/${encodeURIComponent(fileId)}?alt=media`);
+  async read(fileId, { within } = {}) {
+    const res = await this.call('GET', `${API}/files/${encodeURIComponent(fileId)}?alt=media`, { within });
     return Buffer.from(await res.arrayBuffer());
   }
 
-  async delete(fileId) {
+  async delete(fileId, { within } = {}) {
     try {
-      await this.call('DELETE', `${API}/files/${encodeURIComponent(fileId)}`);
+      await this.call('DELETE', `${API}/files/${encodeURIComponent(fileId)}`, { within });
     } catch (err) {
       if (err.status !== 404) throw err;
     }

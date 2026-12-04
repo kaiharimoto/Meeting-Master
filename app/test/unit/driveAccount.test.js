@@ -54,6 +54,7 @@ test('nothing is ready until a client file is saved and the laptop signed in', a
   const { account } = setup();
   assert.deepEqual(account.state(), {
     clientSaved: false, clientId: '', signedIn: false, email: '', signingIn: false, lapsed: false, blocked: false,
+    clientGone: false,
   });
   assert.equal(account.getRelay(), null);
   assert.equal(account.ready(), false);
@@ -180,6 +181,37 @@ test('a Workspace admin block is told apart from a lapsed sign-in, in the same w
     liveMap.indexOf('/Workspace admin has blocked/i') > -1 &&
       liveMap.indexOf('/Workspace admin has blocked/i') < liveMap.indexOf("cause.name === 'DriveAuthError'"),
     'the map names the block before it falls back to "signed out"'
+  );
+});
+
+test('a sign-in client Google no longer has is told apart from a lapsed sign-in, everywhere', async () => {
+  // Found by review (round 11): the laptop knew the client was gone, but
+  // Settings said to connect again (which cannot work: the client file has
+  // to be made again), the upload card offered no Settings, and the map
+  // said "signed out".
+  const { account, fake } = setup({ browser: approving });
+  account.saveClient(CLIENT_FILE);
+  await account.connect();
+  fake.clientDeleted = true;
+  await assert.rejects(account.getRelay().heartbeat(), /sign-in client this laptop uses no longer exists/);
+  assert.equal(account.state().lapsed, true);
+  assert.equal(account.state().clientGone, true);
+  assert.equal(account.state().blocked, false);
+  const root = path.join(__dirname, '..', '..', 'src');
+  const settings = fs.readFileSync(path.join(root, 'renderer', 'js', 'settings.js'), 'utf8');
+  assert.ok(
+    settings.indexOf('s.clientGone') > -1 && settings.indexOf('s.clientGone') < settings.indexOf('s.lapsed)'),
+    'Settings names a gone client before it falls back to "signed out"'
+  );
+  assert.match(settings, /s\.clientGone[\s\S]{0,200}no longer exists[\s\S]{0,200}SETUP_DRIVE\.md, step 1\.5/);
+  const generate = fs.readFileSync(path.join(root, 'renderer', 'js', 'generate.js'), 'utf8');
+  assert.match(generate, /Workspace admin has blocked\|sign-in client this laptop uses no longer exists\/i\.test\(failed\.message/);
+  assert.match(generate, /const clientGone = \/sign-in client this laptop uses no longer exists\/\.test\(err\.message\);/);
+  const liveMap = fs.readFileSync(path.join(root, 'main', 'liveMap.js'), 'utf8');
+  assert.ok(
+    liveMap.indexOf('/sign-in client this laptop uses no longer exists/i') > -1 &&
+      liveMap.indexOf('/sign-in client this laptop uses no longer exists/i') < liveMap.indexOf("cause.name === 'DriveAuthError'"),
+    'the map names a gone client before it falls back to "signed out"'
   );
 });
 

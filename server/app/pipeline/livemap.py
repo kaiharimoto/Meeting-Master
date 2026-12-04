@@ -31,7 +31,6 @@ it back each time. Ollama always, with the live model (see
 extract.warm_live_model for why).
 """
 
-import difflib
 import json
 import logging
 import re
@@ -999,9 +998,7 @@ def reconcile_map(
             # Nor can a subject nobody came back to have answered anything:
             # copied with only some of its points, it keeps the rest, unless
             # the model kept one in other words ("Are we short of beds or
-            # porters?" written down as "Beds or porters unclear", "14 PTO
-            # requests pending approval" at its minute as "Backlog of 14
-            # leave requests").
+            # porters?" written down as "Beds or porters unclear").
             entry["pinned"].extend(
                 pt for pt in old.points
                 if pt.kind not in _STICKY
@@ -1009,7 +1006,6 @@ def reconcile_map(
                 and not any(
                     _same_point(pt.text, g.text, exacting=pt.kind in _EXACTING or g.kind in _EXACTING)
                     or _about_same(pt.text, g.text)
-                    or (g.kind == pt.kind and _echoes(g, [pt]))
                     for g in entry["points"]
                 )
             )
@@ -1107,13 +1103,8 @@ def _same_subject(p: dict, old: MapSubject, floor: int, news: bool) -> bool:
         # ``old`` never did: "Pharmacy budget review" at "Holiday cover"'s
         # minute 0, with a budget decision at 0, is another subject, under
         # the old id or not (rule 3's exception).
-        # A point the model reworded as it copied the subject forward, at
-        # the point's own minute, is still the old subject's (_echoes):
-        # "Vacation requests" renamed "PTO approval backlog", its "14 PTO
-        # requests pending approval" now "Backlog of 14 leave requests".
         or (set(old.visits) & set(p["visits"])
-            and all(_shares_point([pt], old.points) or _echoes(pt, old.points)
-                    for pt in p["points"] if pt.at < floor))
+            and all(_shares_point([pt], old.points) for pt in p["points"] if pt.at < floor))
         or _shares_point(p["points"], old.points)
         or _claims_its_past(p, old, floor)
     )
@@ -1188,33 +1179,6 @@ def _shares_point(points: list[MapPoint], old_points: list[MapPoint]) -> bool:
             exacting = pt.kind in _EXACTING or op.kind in _EXACTING
             if _same_point(pt.text, op.text, exacting=exacting) or _about_same(pt.text, op.text):
                 return True
-    return False
-
-
-def _echoes(pt: MapPoint, old_points: list[MapPoint]) -> bool:
-    """Is ``pt`` one of ``old_points`` copied at its own minute (give or take
-    the slip of a copy) in other words: the same figures, at least one, the
-    same ward or unit, and another word in common ("14 PTO requests pending
-    approval" → "Backlog of 14 leave requests", "Sepsis bundle compliance at
-    71%" → "Only 71% of patients got the bundle")? Looser than
-    _shares_point, so it only ever vouches for a subject the model kept
-    under its own id at its own minute, never for a new one dated there
-    ("Budget approved for Dec 25" at "Holiday cover"'s minute shares a date
-    with "Tom covers Dec 25", and no other word)."""
-    for op in old_points:
-        if abs(pt.at - op.at) > _SINCE_SLACK_MIN:
-            continue
-        a, b = _spell_dates(op.text), _spell_dates(pt.text)
-        if _labels(a) != _labels(b) or _codes(a) != _codes(b):
-            continue
-        wa, wb = _words(a), _words(b)
-        figures = _numbers(wa)
-        if not figures or figures != _numbers(wb):
-            continue
-        rest_a = {w for w in wa - figures if w not in _CALENDAR}
-        rest_b = {w for w in wb - figures if w not in _CALENDAR}
-        if rest_a - _unmatched(rest_a, rest_b):
-            return True
     return False
 
 
@@ -1588,11 +1552,12 @@ _WITHDRAWN_WORDS = frozenset(
 )
 
 
-# How long a postponement runs: "on hold UNTIL April", "deferred TO next
-# month". Not "for" or "by": "Leave freeze lifted FOR January" is January's
+# How long a postponement runs: "on hold UNTIL April", "deferred TO March". Not "for" or "by": "Leave freeze lifted FOR January" is January's
 # freeze, not December's put off, and "start BY March" names the month.
 _HORIZON_RE = re.compile(
-    rf"\b(?:until|till|to|before|after)\s+(?:next\s+)?(?:{_CAL_ALT})\b\.?(?:\s+\d{{1,2}})?",
+    # "May" only with its capital here: after "until", "till", "to"… it is
+    # the month ("deferred to May"); _CALENDAR leaves it out as the verb.
+    rf"\b(?:until|till|to|before|after)\s+(?:next\s+)?(?:{_CAL_ALT}|(?-i:May))\b\.?(?:\s+\d{{1,2}})?",
     re.IGNORECASE,
 )
 
@@ -1638,6 +1603,7 @@ def _takes_back(a: str, b: str, marker: re.Pattern) -> bool:
     if not _same_when(a, b):
         return False
     ra = {w for w in wa - _numbers(wa) if w not in _CALENDAR}
+    wb = _words(_HORIZON_RE.sub(" ", b))  # "until May": May is the month here
     rb = {w for w in wb - _numbers(wb) if w not in _CALENDAR}
     rb -= _WITHDRAWN_WORDS | _ASKED_WORDS | {w for w in rb if _REOPENED_RE.fullmatch(w)}
     if not ra or not rb or _unmatched(rb, ra):
@@ -1736,7 +1702,9 @@ def _copied(old: MapPoint, new: MapPoint) -> bool:
 
 # How a copy may say a thing is off in other words than _WITHDRAWN_RE's.
 _ENDED_RE = re.compile(
-    r"\b(?:end(?:s|ed)?|over|off|stopped|removed|dropped|halted|gone)\b", re.IGNORECASE
+    # Not "off" or "over": "signed off", "kicks off" and "handed over" say
+    # the opposite (found by review).
+    r"\b(?:end(?:s|ed)?|stopped|removed|dropped|halted|scrapped)\b", re.IGNORECASE
 )
 
 
@@ -1772,48 +1740,40 @@ def _overturned(a: str, b: str) -> bool:
 # "No agency nurses in ICU DURING holidays", "... YET", "... AGAIN".
 _OVERTURN_FILLER = frozenset("longer anymore after during instead rather either yet again".split())
 # Who has it now, said after the overturn: "Tom will not cover Dec 25; ANA
-# WILL", "..., Ana covers it", "... - Ana instead". The name stands for no
-# word of the decision's: it is a hand-on, not another thing in its place.
+# WILL", "...; Ana is covering", ", so Ana covering", "... - Dr Lee
+# instead". A name after the break stands for no word of the decision's: it
+# is a hand-on, not another thing in its place.
 _HAND_ON_TAIL_RE = re.compile(
-    r"\s*(?:[;,\u2013\u2014]|\s-)\s*(?:and\s+|but\s+|so\s+)?(?:[A-Z][a-z]+\s+)?[A-Z][a-z]+"
-    r"(?:\s+(?:will|does|can|takes|covers|steps|picks|has|gets|instead)\b[^;]*)?\s*[.!]?\s*$"
+    r"\s*(?:[;,\u2013\u2014]|\s-)\s*(?:and\s+|but\s+|so\s+)?(?:(?:Dr|Mr|Mrs|Ms|Mx)\.?\s+)?[A-Z][a-z]+\b[^;]*$"
+)
+# Words that say when or for how long, not what: "No weekend overtime for ICU
+# nurses THIS MONTH", "... UNTIL MARCH", "... this QUARTER".
+_WHEN_WORDS = frozenset(
+    "until till before week weekly month monthly quarter year winter summer spring autumn "
+    "time moment today tonight tomorrow".split()
 )
 
 
-def _in_order(text: str) -> list[str]:
-    """``text``'s significant words in the order said, its "not" left out."""
-    out = []
-    for token in _WORD_RE.findall(_NEGATION_RE.sub(" ", text)):
-        out.extend(_words(token))
-    return out
-
-
 def _put_in_place(a: str, b: str) -> bool:
-    """Does ``b`` put another thing where a word of ``a`` stood? Then it is
-    not ``a`` taken back but another decision: "Radiology budget not approved
-    for Q1" leaves "Pharmacy budget approved for Q1" standing, "Do not
-    approve overtime for night porters" (or "... for Theatres nurses") leaves
-    the night nurses', and "Maria will not cover the Dec 25 night" leaves
-    Tom's. The two are lined up word by word, so only a word that stands
-    where the missing one stood counts: one added beside it says when or how
-    long ("No weekend overtime for ICU nurses THIS MONTH", "... UNTIL
-    MARCH"), and a word left out with nothing in its place ("Tom will not
-    cover Dec 25" for "the Dec 25 night") is the same decision said shorter.
-    Capitals decide nothing: departments, staff banks and suppliers are
-    written with them. Who has it now, said after it ("...; Ana will"), is a
-    hand-on, not another thing."""
-    sa, sb = _in_order(a), _in_order(_HAND_ON_TAIL_RE.sub("", b))
-    for op, i1, i2, j1, j2 in difflib.SequenceMatcher(a=sa, b=sb, autojunk=False).get_opcodes():
-        if op != "replace":
-            continue
-        gone = [w for w in sa[i1:i2] if not any(_same_stem(w, o) for o in sb)]
-        came = [
-            w for w in sb[j1:j2]
-            if w not in _OVERTURN_FILLER and not any(_same_stem(w, o) for o in sa)
-        ]
-        if gone and came:
-            return True
-    return False
+    """Does ``b`` name another thing than ``a``: a word of its own that is
+    not "not", filler, or when? Then it is not ``a`` taken back but another
+    decision, wherever the word stands: "Radiology budget not approved for
+    Q1" and "Budget for Radiology not approved for Q1" both leave "Pharmacy
+    budget approved for Q1" standing, and "Do not approve overtime for night
+    porters" (or "... for Theatres nurses") leaves the night nurses'. A word
+    left out with nothing new beside it ("Tom will not cover Dec 25" for "the
+    Dec 25 night") is the same decision said shorter, and one that says when
+    ("No weekend overtime for ICU nurses this month", "... until March", "...
+    yet") is the decision taken back for a while. A month or a day counts as
+    when only if the decision named none: "No leave for January" is another
+    month's than "Leave approved for December". Who has it now, said after
+    a break ("...; Ana will"), is a hand-on, not another thing. Capitals and
+    word order decide nothing."""
+    extra = _unmatched(_words(_HAND_ON_TAIL_RE.sub("", b)), _words(a)) - _OVERTURN_FILLER - _WHEN_WORDS
+    named = {w for w in extra if w in _CALENDAR}
+    if named and not _calendar(a):
+        extra -= named
+    return bool(extra)
 
 
 # Words that say a point changes an earlier one rather than adding to it.
@@ -1920,7 +1880,12 @@ def _superseded_out(
         if restated(pt, given):
             keep.append(pt)  # the model kept it; rule 6 folds the two
             continue
-        match = next((g for g in new if _replaces(pt, g)), None)
+        # The model's own copy first, wherever it was listed: found by review,
+        # a revision listed before the copy was taken as the stand-in, and
+        # the copy (that had dropped "more") stayed beside it.
+        match = next((g for g in new if _copied(pt, g) and _replaces(pt, g)), None) or next(
+            (g for g in new if _replaces(pt, g)), None
+        )
         if match is None:
             keep.append(pt)
             continue

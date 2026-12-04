@@ -93,8 +93,11 @@ function createAccount({ dir, fetch: fetchImpl, openExternal, safeStorage }) {
       // or a week in "Testing"). The token file is still there, so without
       // this the laptop went on saying "Connected as …".
       lapsed: Boolean(token && drive && drive.authError),
-      // ...and the one case where connecting again does not help by itself.
+      // ...and the two cases where connecting again does not help by itself:
+      // an admin's block, and a sign-in client Google no longer has (found by
+      // review: Settings told the owner to connect again, which cannot work).
       blocked: Boolean(token && drive && drive.authError === 'admin_policy_enforced'),
+      clientGone: Boolean(token && drive && drive.authError === 'deleted_client'),
     };
   }
 

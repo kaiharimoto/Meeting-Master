@@ -109,10 +109,10 @@ class FakeGoogle {
     if (u.host === 'oauth2.googleapis.com' && u.pathname === '/token') {
       const form = new URLSearchParams(body.toString());
       if (form.get('grant_type') === 'refresh_token') {
-        if (this.refreshTokens.has(form.get('refresh_token')) && !this.adminBlocked) {
+        if (this.refreshTokens.has(form.get('refresh_token')) && !this.adminBlocked && !this.clientDeleted) {
           return json(200, { access_token: ACCESS, expires_in: 3599 });
         }
-        if (form.get('refresh_token') === 'deleted-client') {
+        if (form.get('refresh_token') === 'deleted-client' || this.clientDeleted) {
           // Google's documented code for an OAuth client that no longer
           // exists; the status and wording on a refresh have not been
           // observed (placeholders), and the client matches the code alone.

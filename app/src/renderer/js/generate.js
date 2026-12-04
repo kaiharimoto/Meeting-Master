@@ -450,7 +450,7 @@ function showUploadFailed() {
         }
         await uploadAudio(failed.filePath);
       }),
-    }, ...(/signed this laptop out of Drive|not connected to Google Drive|Workspace admin has blocked/i.test(failed.message || '')
+    }, ...(/signed this laptop out of Drive|not connected to Google Drive|Workspace admin has blocked|sign-in client this laptop uses no longer exists/i.test(failed.message || '')
       // Sending it again cannot work until the laptop is connected again.
       ? [{ label: 'Open Settings', onClick: () => openSettings() }]
       : [])],
@@ -520,7 +520,8 @@ async function pollOnce() {
     // Signed out of Drive: polling goes on (the recording waits safely), but
     // this one will not heal by itself, so the fix gets a button.
     const blocked = /Workspace admin has blocked/.test(err.message);
-    if (blocked || /signed this laptop out of Drive/.test(err.message)) {
+    const clientGone = /sign-in client this laptop uses no longer exists/.test(err.message);
+    if (blocked || clientGone || /signed this laptop out of Drive/.test(err.message)) {
       if (!ctx.driveSignedOut) {
         ctx.driveSignedOut = true; // the banner must not say the home PC is on it
         document.dispatchEvent(new CustomEvent('mm:stage'));
@@ -529,7 +530,9 @@ async function pollOnce() {
         id: 'drive-signed-out',
         title: blocked
           ? "The Google Workspace admin has blocked this app's access to Drive"
-          : 'This laptop is signed out of Google Drive',
+          : clientGone
+            ? 'The Google sign-in client this laptop uses no longer exists'
+            : 'This laptop is signed out of Google Drive',
         detail: err.message,
         actions: [{ label: 'Open Settings', primary: true, onClick: () => openSettings() }],
       });

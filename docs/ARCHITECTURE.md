@@ -497,10 +497,7 @@ every answer against the previous map before it leaves, deterministically:
    its decision under Pharmacy. The same holds under the old subject's own
    id, and for a visit at exactly the old minute: a shared visit is a shared
    past only if every point the proposal dates in that past is one the old
-   subject said — reworded, or, under the old id at the point's own minute,
-   with its figures and another of its words ("14 PTO requests pending
-   approval" → "Backlog of 14 leave requests"; a date alone in common is
-   not enough). One that lists the old minute AND a new one ("PTO approval backlog" at
+   subject said, reworded as rule 6 allows. One that lists the old minute AND a new one ("PTO approval backlog" at
    11 and 20 for "Vacation requests" at 11) is the old subject renamed and
    come back; the words alone cannot tell that from a new subject that
    copied the old minute, and it is read as the rename. A subject the last rebuild caught as it began, with nothing said
@@ -517,10 +514,17 @@ every answer against the previous map before it leaves, deterministically:
    decisions, with Holiday cover forgotten, took Holiday cover over before
    this — its title went, and its other decisions showed under the porters.
    A rename that
-   also copied the minute out, reworded the point or dropped the visits
-   ("Vacation requests" at 11 → "PTO approval backlog" at 12 or 13, or at no
-   minute at all) split the subject in two before this, under a new id or its
-   own.
+   also copied the minute out or dropped the visits ("Vacation requests" at
+   11 → "PTO approval backlog" at 12 or 13, or at no minute at all) split the
+   subject in two before this, under a new id or its own. **One that also
+   rewords its point past rule 6 still splits, by choice** ("14 PTO requests
+   pending approval" → "Backlog of 14 leave requests" under "PTO approval
+   backlog"): from the words alone it cannot be told from a new subject the
+   model dated at the old minute under the old id, and reading the figure and
+   a word in common as the rename let "Stroke audit" ("12 stroke patients
+   missed the audit") take "Bed capacity" ("12 beds closed on the stroke
+   ward") over, its title and point gone (review, round 12). Shown twice, a
+   subject loses nothing; merged with another, it loses a title and a point.
 4. Visits never un-happen, and a new visit earlier than the previous rebuild's
    mark (less a little overlap) is dropped: the model had no new speech from
    then. Nor can one be later than the newest minute marker: a made-up minute
@@ -543,13 +547,20 @@ every answer against the previous map before it leaves, deterministically:
    approved for Q1" is another budget than "Pharmacy budget approved for
    Q1", "… for night porters" (or "… for Theatres nurses") other staff than
    "… for night nurses", and "Maria will not cover the Dec 25 night"
-   Maria's, not Tom's. The two are lined up word by word, so only a word
-   standing where the missing one stood replaces it; one added beside it
-   says when ("No weekend overtime for ICU nurses this month", "… until
-   March", "… yet"), and capitals decide nothing — departments, staff banks
-   and suppliers are written with them. (A new owner named after it, "…;
-   Ana will", is a hand-on, not another thing.) Then the new one stands, one
-   for one. Rule 5 holds the same line
+   Maria's, not Tom's. Any word the new one adds names another thing,
+   wherever it stands in the sentence ("Budget for Radiology not approved
+   for Q1", "Radiology will not hire two technicians", "ICU nights not
+   booked with Bank nurses"), except a word that names nothing — "after
+   all", "anymore", "either", "yet", "again", "instead" — or says when
+   ("No weekend overtime for ICU nurses this month", "… until tomorrow",
+   "… for the time being"). A month or a day says when only for a decision
+   that named none ("… until March" overturns "Weekend overtime for ICU
+   nurses approved"; "No leave for January" leaves "Approve leave for
+   December" standing). Capitals decide nothing — departments, staff banks
+   and suppliers are written with them. A new owner named after a break,
+   in any words ("…; Ana will", "; Ana is covering", ", so Ana covering",
+   " - Dr Lee instead"), is a hand-on, not another thing. Then the new one
+   stands, one for one. Rule 5 holds the same line
    as rule 6, so a decision does not survive or vanish by whether the model
    copied it: "Approve overtime for weekdays" and "… for weekends", Tom's and
    Maria's night shifts, ICU's and ED's agency nurses, "night porters" and
@@ -565,7 +576,12 @@ every answer against the previous map before it leaves, deterministically:
    in the ED" → "ED gets a triage nurse"), though the decision then keeps the
    words it was said in, so a later "Hire three more night porters" still
    revises "Hire two more", and one already off may say so in other words
-   ("Visitor restrictions lifted" → "… restrictions end"): "Tom
+   ("Visitor restrictions lifted" → "… restrictions end", "stopped",
+   "dropped" — never "off" or "over", which "signed off", "kicks off" and
+   "handed over" say the other way). The copy is found as the copy wherever
+   the model listed it, before or after a revision it also kept: taken for
+   the decision's stand-in, a revision listed first left the copy beside it
+   (review, round 12). "Tom
    covers the Dec 25 night" back as "Tom takes the Dec 25 night shift", both
    at minute 3, is one decision; said twenty minutes later, it is new speech,
    and two. So does one with a
@@ -623,8 +639,8 @@ every answer against the previous map before it leaves, deterministically:
    nor its month or day ("January leave freeze lifted" is another freeze
    than December's, "Sunday … opening on hold" only Sunday's; a month added
    to a decision that named none is when it is looked at again, "Revisit
-   night porter hiring in January", and "on hold until April" or "deferred
-   to March" says how long; "for" and "by" do not, so "Leave freeze lifted
+   night porter hiring in January", and "on hold until April", "deferred
+   to March" or "paused till May" says how long; "for" and "by" do not, so "Leave freeze lifted
    for January" is January's and "Do weekend discharges still start by
    March?" asks about March) —
    the call-off may say less than the decision but nothing it does not ("Day
@@ -991,7 +1007,16 @@ deletes a second copy a lagging listing let through. A passing error there
 keeps trying for up to ten minutes — longer than the recording's own pieces
 ride out a dropped link — but never past the request's own deadline, the
 call in flight included (`within` on `call`, `find` and `create`: a hung
-POST ran to its own five-minute limit): a live ask (a map rebuild, about
+POST ran to its own five-minute limit), and so are the token refresh inside
+a call, its backoffs, the folder lookup before the POST, the look between
+tries and the body of an error answer (a 503 whose body stalled held its
+call for good). Whatever Google does, an ask ends by its deadline plus
+`AFTER_DEADLINE_MS` (20 s) for the clean-up after it: the last look, the
+take-back and one late collect, each held to what is left of the twenty
+seconds. `homeClient.askLimitMs` is that sum plus five seconds, and it is
+the time the GPU lock remembers an abandoned ask for — so the closing map
+rebuild can no longer go out beside one that ran past it (review, round 11:
+a hung token refresh kept a three-minute ask out for 13 minutes). A live ask (a map rebuild, about
 three minutes) gives up when its caller does, saying Google kept failing,
 and the wait before each look is cut to the time left. Out of time on a POST
 that got no answer, it looks once more (`LAST_LOOK_MS`, 15 s) before taking
@@ -1043,7 +1068,9 @@ that the file's own `size`, says every byte is here — never unchecked: a
 recording cut short would be transcribed as the whole meeting. A sign-in
 client that no longer exists (`deleted_client`, documented by Google; Google
 deletes clients long unused) is a lost sign-in on both computers, saying to
-make a new client, not a passing error.
+make a new client, not a passing error — on the laptop's Settings note, its
+upload card and the map's header too, which used to say only "sign in again",
+and signing in again with a deleted client cannot work.
 
 **An upload through Drive does not wait for its job.** The home PC may be
 asleep. The upload returns as soon as the recording is in Drive, with a

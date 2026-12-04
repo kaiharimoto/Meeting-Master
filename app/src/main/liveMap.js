@@ -512,13 +512,17 @@ function driveFailureKind(err, text) {
   if (/Workspace admin has blocked/i.test(text)) {
     return "the Google Workspace admin has blocked this app's access to Drive — ask them to allow it";
   }
+  if (/sign-in client this laptop uses no longer exists/i.test(text)) {
+    // Signing in again cannot help: the client file has to be made again.
+    return 'the Google sign-in client this laptop uses no longer exists — see Settings';
+  }
   if (cause.name === 'DriveAuthError' || /signed this laptop out of Drive/i.test(text)) {
     return 'Google signed this laptop out of Drive — connect it again in Settings';
   }
   if (/not connected to Google Drive/i.test(text)) {
     return 'this laptop is not connected to Google Drive — connect it in Settings';
   }
-  if (/Could not reach Google|Google Drive did not answer/i.test(text)) {
+  if (/Could not reach Google|Google Drive did not answer|Could not refresh the Google sign-in/i.test(text)) {
     return 'Google Drive could not be reached from this network';
   }
   if (cause.name === 'RelayError') {
