@@ -579,3 +579,15 @@ test('a piece that hangs is given up on even when the caller passed no signal of
     .upload(file, 'b', { notation: 'blob', rid: 'h2' }, 'audio/wav');
   assert.ok(fake.files.get(id).content.equals(bytes));
 });
+
+test('a listing gives only the fields it asked for, as Google does', async () => {
+  // The fake honours the field mask: a listing that forgot appProperties
+  // would read every request as malformed against the real Drive.
+  const fake = new FakeGoogle();
+  const d = drive(fake);
+  await d.create('req-1.json', '{"a":1}', { notation: 'req', rid: '1' });
+  const [bare] = await d.find({ notation: 'req', rid: '1' }, { fields: 'id' });
+  assert.deepEqual(Object.keys(bare), ['id']);
+  const [full] = await d.find({ notation: 'req', rid: '1' });
+  assert.deepEqual(full.appProperties, { notation: 'req', rid: '1' });
+});

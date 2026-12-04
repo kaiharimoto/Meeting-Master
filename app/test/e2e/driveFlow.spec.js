@@ -13,7 +13,10 @@ const INDEX_URL = pathToFileURL(
 ).href;
 
 function apiStub() {
-  window.__job = { id: 'drive:abc', state: 'drive_waiting' };
+  // A test that reloads the page (the app restarting) leaves the job the
+  // home PC will report in sessionStorage, which survives the reload.
+  const kept = sessionStorage.getItem('__job');
+  window.__job = kept ? JSON.parse(kept) : { id: 'drive:abc', state: 'drive_waiting' };
   window.__jobError = null;
   window.api = {
     getConfig: async () => ({ serverUrl: 'http://test', emailMode: 'home', pageSize: 'Letter', hasToken: true, configPath: '/dev/null' }),
@@ -369,4 +372,102 @@ test('on the laptop, Settings shows the Drive controls', async ({ page }) => {
   await page.locator('#settings-btn').click();
   await expect(page.locator('#settings-drive')).toBeVisible();
   await expect(page.locator('#settings-drive-homepc')).toBeHidden();
+});
+
+test('a failure seen on screen shows its card again when reopened from History, and after a restart', async ({ page }) => {
+  // Found by review: the card and its reason were gone; the strip said "what
+  // to do is under Generate" and nothing was there.
+  await page.evaluate(() => {
+    window.__job = { id: 'drive:abc', state: 'failed', handover: true, error: 'The home PC refused the recording: wrong connection code.' };
+    sessionStorage.setItem('__job', JSON.stringify(window.__job));
+  });
+  await page.locator('#meeting-title-input').fill('Pharmacy review');
+  await page.locator('#pick-audio-btn').dispatchEvent('click'); // in a later step of the page
+  await page.evaluate(() => window.__finishUpload());
+  await expect(problem(page, 'pipeline')).toContainText('The recording did not reach the home PC');
+  await page.locator('#new-meeting-btn').click();
+  await expect(problem(page, 'pipeline')).toHaveCount(0);
+  await page.getByRole('button', { name: 'History' }).click();
+  await page.locator('.history-row', { hasText: 'Pharmacy review' }).getByRole('button', { name: 'Open' }).click();
+  await expect(problem(page, 'pipeline')).toContainText('wrong connection code');
+  await expect(problem(page, 'pipeline').getByRole('button', { name: 'Upload again' })).toBeVisible();
+  await page.reload();
+  await expect(page.locator('#meeting-title-input')).toHaveValue('Pharmacy review');
+  await expect(problem(page, 'pipeline')).toContainText('wrong connection code');
+  await expect(page.locator('#next-step-text')).toContainText('did not reach the home PC');
+});
+
+test('an AI failure shows its card again after a restart', async ({ page }) => {
+  await page.evaluate(() => {
+    window.__job = {
+      id: 'drive:abc', state: 'ready', transcript: { text: 'hello', segments: [] },
+      summary: { keyTakeaways: [], decisions: [], actionItems: [], openQuestions: [] },
+      summaryError: 'The AI on the home server did not answer in time',
+    };
+    sessionStorage.setItem('__job', JSON.stringify(window.__job));
+  });
+  await page.locator('#pick-audio-btn').dispatchEvent('click'); // in a later step of the page
+  await page.evaluate(() => window.__finishUpload());
+  await expect(problem(page, 'pipeline')).toContainText('AI summary failed');
+  await page.reload();
+  await expect(problem(page, 'pipeline')).toContainText('did not answer in time');
+  await expect(problem(page, 'pipeline').getByRole('button', { name: 'Retry summary' })).toBeVisible();
+});
+
+test('an upload the app closed in the middle of reopens saying it was not sent, the file one press away', async ({ page }) => {
+  // Found by review: a crash mid-upload of a picked file reopened as a fresh
+  // meeting ("Fill in the details"), with no sign the recording never left.
+  await page.locator('#meeting-title-input').fill('Ward rounds');
+  await page.locator('#pick-audio-btn').dispatchEvent('click'); // in a later step of the page
+  await page.waitForFunction(() => typeof window.__finishUpload === 'function');
+  await page.reload(); // the app closed, or crashed, mid-upload
+  await expect(page.locator('#meeting-title-input')).toHaveValue('Ward rounds');
+  const card = problem(page, 'upload');
+  await expect(card).toContainText('The recording was not sent');
+  await expect(card).toContainText('did not finish uploading');
+  await expect(page.locator('#next-step-text')).toContainText('The recording was not sent');
+  await card.getByRole('button', { name: 'Upload again' }).click();
+  await expect.poll(() => page.evaluate(() => window.__uploads)).toEqual(['/tmp/meeting.wav']);
+  await page.evaluate(() => window.__finishUpload());
+  await expect(page.locator('#next-step-text')).toContainText('waiting for the home PC');
+  await page.reload();
+  await expect(problem(page, 'upload')).toHaveCount(0); // sent: nothing to say
+});
+
+test('Retry summary moves the strip at once, not at the next check', async ({ page }) => {
+  // Found by review: for a few seconds the strip still said "the AI step
+  // failed" while the status said it was running again.
+  await page.evaluate(() => {
+    window.__job = {
+      id: 'drive:abc', state: 'ready', transcript: { text: 'hello', segments: [] },
+      summary: { keyTakeaways: [], decisions: [], actionItems: [], openQuestions: [] },
+      summaryError: 'The AI on the home server did not answer in time',
+    };
+  });
+  await page.locator('#pick-audio-btn').dispatchEvent('click'); // in a later step of the page
+  await page.evaluate(() => window.__finishUpload());
+  await expect(page.locator('#next-step-text')).toContainText('The AI step failed');
+  // Every check from here on hangs: only the press itself can move the strip.
+  await page.evaluate(() => { window.api.getJobStatus = () => new Promise(() => {}); });
+  await problem(page, 'pipeline').getByRole('button', { name: 'Retry summary' }).click();
+  await expect(page.locator('#next-step-text')).not.toContainText('The AI step failed');
+  await expect(page.locator('#next-step-text')).toContainText('working on it');
+});
+
+test('a home PC that stops answering mid-job is said plainly, on the strip as well', async ({ page }) => {
+  // Found by review: the strip said "the home server is working on it" while
+  // the status line carried a nested "may be asleep or off" error.
+  await page.evaluate(() => { window.__job = { id: 'drive:abc', state: 'transcribing', progress: 0.4 }; });
+  await page.locator('#pick-audio-btn').dispatchEvent('click'); // in a later step of the page
+  await page.evaluate(() => window.__finishUpload());
+  await expect(page.locator('#next-step-text')).toContainText('working on it');
+  await page.evaluate(() => {
+    window.__jobError = 'The home PC did not pick up this request from Google Drive in time — it may be asleep or off. ' +
+      '(while checking job status, through Google Drive)';
+  });
+  await expect(page.locator('#next-step-text')).toContainText('not answering just now', { timeout: 10000 });
+  await expect(page.locator('#status-text')).toContainText('the job carries on when it wakes');
+  await expect(page.locator('#status-text')).not.toContainText('while checking job status');
+  await page.evaluate(() => { window.__jobError = null; });
+  await expect(page.locator('#next-step-text')).toContainText('working on it', { timeout: 10000 });
 });

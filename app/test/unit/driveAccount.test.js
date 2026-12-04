@@ -53,7 +53,7 @@ const approving = async (url, fake) => {
 test('nothing is ready until a client file is saved and the laptop signed in', async () => {
   const { account } = setup();
   assert.deepEqual(account.state(), {
-    clientSaved: false, clientId: '', signedIn: false, email: '', signingIn: false, lapsed: false,
+    clientSaved: false, clientId: '', signedIn: false, email: '', signingIn: false, lapsed: false, blocked: false,
   });
   assert.equal(account.getRelay(), null);
   assert.equal(account.ready(), false);
@@ -154,8 +154,33 @@ test('a sign-in Google has revoked shows as lapsed, not "Connected as", until co
   await assert.rejects(account.getRelay().heartbeat(), /signed this laptop out of Drive/);
   assert.equal(account.state().signedIn, true, 'the token file is still there');
   assert.equal(account.state().lapsed, true);
+  assert.equal(account.state().blocked, false, 'signed out, not blocked: connecting again fixes it');
   await account.connect();
   assert.equal(account.state().lapsed, false);
+});
+
+test('a Workspace admin block is told apart from a lapsed sign-in, in the same words everywhere', async () => {
+  // Found by review: one cause, three wordings — Settings said "signed this
+  // laptop out", the map said the same, and the meeting's card missed it.
+  const { account, fake } = setup({ browser: approving });
+  account.saveClient(CLIENT_FILE);
+  await account.connect();
+  fake.adminBlocked = true;
+  await assert.rejects(account.getRelay().heartbeat(), /Workspace admin has blocked this app's access to Drive/);
+  assert.equal(account.state().lapsed, true);
+  assert.equal(account.state().blocked, true);
+  const root = path.join(__dirname, '..', '..', 'src');
+  const settings = fs.readFileSync(path.join(root, 'renderer', 'js', 'settings.js'), 'utf8');
+  assert.match(settings, /s\.blocked[\s\S]{0,200}Workspace admin has blocked this app's access to Drive/);
+  const generate = fs.readFileSync(path.join(root, 'renderer', 'js', 'generate.js'), 'utf8');
+  assert.match(generate, /const blocked = \/Workspace admin has blocked\/\.test\(err\.message\);/);
+  assert.match(generate, /signed this laptop out of Drive\|not connected to Google Drive\|Workspace admin has blocked/);
+  const liveMap = fs.readFileSync(path.join(root, 'main', 'liveMap.js'), 'utf8');
+  assert.ok(
+    liveMap.indexOf('/Workspace admin has blocked/i') > -1 &&
+      liveMap.indexOf('/Workspace admin has blocked/i') < liveMap.indexOf("cause.name === 'DriveAuthError'"),
+    'the map names the block before it falls back to "signed out"'
+  );
 });
 
 test('disconnect forgets the sign-in and drops the relay', async () => {

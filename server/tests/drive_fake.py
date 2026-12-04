@@ -25,6 +25,17 @@ import httpx
 ACCESS = "fake-access-token"
 _PROP = re.compile(r"appProperties has \{ key='((?:[^'\\]|\\.)*)' and value='((?:[^'\\]|\\.)*)' \}")
 
+_DEFAULT_FILE_FIELDS = ("kind", "id", "name", "mimeType")
+
+
+def _masked(fields: str) -> tuple[str, ...]:
+    """The file fields a files.list field mask asks for (``files(a,b)``)."""
+    m = re.search(r"files\(([^)]*)\)", fields or "")
+    if not m:
+        return _DEFAULT_FILE_FIELDS
+    return tuple(k.strip() for k in m.group(1).split(",") if k.strip())
+
+
 
 class _Breaking(httpx.AsyncByteStream):
     """A download that sends some bytes and then loses the connection."""
@@ -69,6 +80,7 @@ class FakeGoogle:
         self.stuck_sessions = False
         self.page_max = 0  # >0: list no more than this many files a page
         self.empty_pages = 0  # the next N listings start with an empty page that says more follow
+        self.broken_lists = 0  # the next N listings answer 200 without their list
 
     # ---- helpers the tests use ------------------------------------------------
 
@@ -245,6 +257,9 @@ class FakeGoogle:
         # Documented: "The service may return fewer than this value"; the list
         # ends only where nextPageToken is absent. `page_max` makes it do so.
         wants_pages = "nextPageToken" in (q.get("fields") or [""])[0]
+        if self.broken_lists:
+            self.broken_lists -= 1
+            return httpx.Response(200, json={"kind": "drive#fileList"})
         if self.empty_pages and not q.get("pageToken"):
             self.empty_pages -= 1
             return httpx.Response(200, json={"files": [], **({"nextPageToken": "0"} if wants_pages else {})})
@@ -252,7 +267,13 @@ class FakeGoogle:
         size = int((q.get("pageSize") or ["100"])[0])
         if self.page_max:
             size = min(size, self.page_max)
-        body = {"files": [{k: v for k, v in f.items() if k != "content"} for f in hits[start:start + size]]}
+        # Documented: a field mask filters the response to the fields asked
+        # for; without one, files.list gives each file's kind, id, name and
+        # mimeType. Found by review: returning every field, the fake could
+        # not catch a listing that forgot appProperties — against Google,
+        # every request would have been deleted as malformed.
+        keys = _masked((q.get("fields") or [""])[0])
+        body = {"files": [{k: f[k] for k in keys if k in f} for f in hits[start:start + size]]}
         if start + size < len(hits) and wants_pages:
             body["nextPageToken"] = str(start + size)
         return httpx.Response(200, json=body)

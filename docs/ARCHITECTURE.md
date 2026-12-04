@@ -941,10 +941,18 @@ again only where a second try cannot make a second file — every call but a
 plain create, whose first try may have landed. The request file is the one
 create that matters, and it carries its own id: when its POST goes
 unanswered, the laptop waits a moment, looks for it by that id, and makes it
-again only if it is not there (three tries); the home PC runs one request per
-id, and deletes a second copy a lagging listing let through. One dropped
+again only if it is not there; the home PC runs one request per id, and
+deletes a second copy a lagging listing let through. A passing error there
+(the six tries above used up) is waited out the same way. The request file
+keeps trying for up to ten minutes — longer than the recording's own pieces
+ride out a dropped link — but never past the request's own deadline: a live
+ask (a map rebuild, about three minutes) gives up when its caller does,
+saying Google kept failing. One that went in late, after Google had been
+failing, and was then not collected in the time left is put down to Google
+too, not to a home PC "asleep or off" (`relay: 'unreadable'`). One dropped
 connection there, after an hour's recording had gone up, used to throw the
-recording away. Each call gets five minutes, and the token refresh inside it
+recording away; three tries, about 35 seconds, did the same on a link that
+blinked out for a minute. Each call gets five minutes, and the token refresh inside it
 one minute, tried again like the call. A request whose file cannot be made
 has its uploaded recording deleted again, so nothing is left in Drive for no
 one. A listing whose body breaks off is a passing error too, never an empty
@@ -1000,17 +1008,33 @@ the notes on the home PC for a meeting no one could open. For the same reason
 a meeting holding a job, a recording or a transcript is kept in History (and
 offered Undo) on New meeting whether or not it has a title. A job that failed
 before its transcript offers *Upload again*, after it *Retry AI*, and a home
-server that restarted mid-job says which (`store.py`).
+server that restarted mid-job says which (`store.py`). A failed meeting
+opened again — from History, or after a restart — asks for its job once
+more, so its card and its reason come back with it. An upload is kept with
+the meeting until it is sent (`state.upload`): one the app closed, or
+crashed, in the middle of reopens with the *Upload again* card, not as a
+fresh meeting.
 
 Uploads through Drive run the AI without stopping at the names checkpoint —
 nobody may be at the laptop to click *Start AI*. **Every recording sent
 through Drive is followed from the main process** (`drive/follower.js`, once a
 minute) until it settles, whichever meeting the window has open: the window
 polls only its own meeting, so starting a new one used to leave the last
-one's answer unread and its notification unsent. `jobNotifier.js` raises a
+one's answer unread and its notification unsent. *Retry summary* and *Start
+AI* on a Drive meeting that had settled follow it again (`jobs.rerun`), and
+tell the notifier the AI is running again, so the new notes are announced
+too. A record `jobs.json` cannot save (a full disk, a folder it may not
+write) is kept in memory and written with the next save that works, so the
+recording is still followed and, after a week, taken back; one with no
+record at all is dated by its id (`ridTime`). `jobNotifier.js` raises a
 desktop notification when a followed job turns ready (or ready with the AI
 step failed, which says so) or failed, while the window is not in front or
-the job is not the one on screen. It names the meeting (the title is kept
+the job is not the one on screen. The follower's first look at a recording
+counts as news when it finds it finished: it lists only those that had not
+settled when last looked at, so one finished while the app was closed is
+announced when the app opens, not only listed in History. That first look
+waits fifteen seconds, for the window to report which meeting it shows: that
+one is announced by the window's own toast. It names the meeting (the title is kept
 with a Drive upload, since the job has no meeting of its own until the home
 PC answers), and clicking it opens that meeting (`job:open`); every state a
 followed job reaches is sent to the window too (`job:followed`), so History

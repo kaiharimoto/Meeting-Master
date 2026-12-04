@@ -465,7 +465,11 @@ function renderDrive(state) {
     : s.signedIn ? 'Connect again' : 'Connect Google Drive';
   disconnectBtn.hidden = !s.signedIn;
   if (s.signingIn) note.textContent = 'Finish signing in in your web browser…';
-  else if (s.lapsed) {
+  else if (s.blocked) {
+    // Named as the upload card and the map name it (found by review: three
+    // wordings for one cause, and only this one said what to do).
+    note.textContent = "The Google Workspace admin has blocked this app's access to Drive. Ask them to allow it, then Connect Google Drive again.";
+  } else if (s.lapsed) {
     note.textContent = 'Google signed this laptop out of Drive. Connect Google Drive again.';
   } else if (s.signedIn) note.textContent = `Connected${s.email ? ` as ${s.email}` : ''}. The home PC must use this same account.`;
   else if (s.clientSaved) note.textContent = 'Client file loaded. Connect Google Drive to sign in.';

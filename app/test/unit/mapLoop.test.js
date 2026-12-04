@@ -923,6 +923,16 @@ test('failures are named by kind, never by their raw text', () => {
   );
   const signedOut = Object.assign(new Error('Google signed this laptop out of Drive (Token has been expired or revoked).'), { name: 'DriveAuthError' });
   assert.equal(kind(relayed(signedOut)), 'Google signed this laptop out of Drive — connect it again in Settings');
+  // A Workspace admin's block is a DriveAuthError too, but signing in again
+  // does not fix it: named as Settings and the meeting's card name it.
+  const blocked = Object.assign(new Error("The Google Workspace admin has blocked this app's access to Drive (Blocked by the admin). Ask them to allow it, then Connect Google Drive again in Settings."), { name: 'DriveAuthError' });
+  assert.equal(kind(relayed(blocked)), "the Google Workspace admin has blocked this app's access to Drive — ask them to allow it");
+  // The request file never went in: Google kept failing, said so (relay.js
+  // gives up at the ask's own deadline, homeClient wraps it).
+  assert.equal(
+    kind(relayed(Object.assign(new Error('Google Drive kept failing (503: Backend Error), 6 tries over about half a minute.'), { name: 'DriveError', status: 503 }))),
+    'Google Drive kept failing from this network'
+  );
   assert.equal(
     kind(new Error('Settings say to reach the home server through Google Drive, but this laptop is not connected to Google Drive. Connect it in Settings, or set Reach the home server back to Automatically.')),
     'this laptop is not connected to Google Drive — connect it in Settings'

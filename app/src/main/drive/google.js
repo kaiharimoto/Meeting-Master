@@ -55,7 +55,8 @@ const PIECE_TIMEOUT_MS = 5 * 60 * 1000;
 const ROOT_TTL_MS = 5 * 60 * 1000;
 // Every other call to Google: how often a passing error (5xx, 429, 408, a
 // 403 rate limit, a lost connection) is tried again, with backoff, before it
-// counts — Google's handle-errors page asks for exactly this. One 503 on the
+// counts — Google's handle-errors page asks for this (408 is HTTP's own
+// "try again", not on that page). One 503 on the
 // small request file after a whole recording had gone up used to end the
 // upload and strand the recording in Drive.
 const CALL_TRIES = 6;
@@ -66,17 +67,21 @@ const CALL_TIMEOUT_MS = 5 * 60 * 1000;
 // A token refresh is a few hundred bytes: a minute is generous.
 const TOKEN_TIMEOUT_MS = 60 * 1000;
 
-/** Google's documented passing errors. */
+/** Passing errors: Google's documented ones (5xx, 429, a 403 whose reason is
+ *  a rate limit), and 408, which HTTP itself says may be sent again. */
 function passing(status, text = '') {
   return status >= 500 || status === 429 || status === 408 ||
     (status === 403 && /rateLimitExceeded|userRateLimitExceeded/i.test(text));
 }
 
 class DriveError extends Error {
-  constructor(message, status = 0) {
+  /** `reason` is Google's answer, as sent (its JSON names a 403's reason:
+   *  a rate limit passes, a refusal does not). */
+  constructor(message, status = 0, reason = '') {
     super(message);
     this.name = 'DriveError';
     this.status = status;
+    this.reason = reason;
   }
 }
 
@@ -279,8 +284,10 @@ class Drive {
         return this.access;
       }
       if (body.error === 'admin_policy_enforced') {
-        // Documented by Google: a Workspace admin has restricted this app. No
-        // retry helps, and neither does signing in alone.
+        // A Workspace admin has restricted this app. Google documents this
+        // code for the sign-in page; what a refresh answers then has not been
+        // observed, so it is matched by its code alone. No retry helps, and
+        // neither does signing in alone.
         this.authError = body.error;
         throw new DriveAuthError(
           `The Google Workspace admin has blocked this app's access to Drive (${String(body.error_description || body.error).replace(/\.+$/, '')}). ` +
@@ -363,10 +370,11 @@ class Drive {
           if (await again()) continue;
           throw new DriveError(
             `Google Drive kept failing (${res.status}: ${message}), ${CALL_TRIES} tries over about half a minute.`,
-            res.status
+            res.status,
+            text.slice(0, 2000)
           );
         }
-        throw new DriveError(`Google Drive returned ${res.status}: ${message}`, res.status);
+        throw new DriveError(`Google Drive returned ${res.status}: ${message}`, res.status, text.slice(0, 2000));
       }
       return res;
     }
@@ -654,6 +662,7 @@ module.exports = {
   Drive,
   DriveError,
   DriveAuthError,
+  passing,
   parseClient,
   pkcePair,
   authUrl,

@@ -21,6 +21,13 @@ function json(status, body, headers = {}) {
   });
 }
 
+/** The file fields a files.list field mask asks for (`files(a,b)`). */
+function masked(fields) {
+  const m = /files\(([^)]*)\)/.exec(fields || '');
+  if (!m) return ['kind', 'id', 'name', 'mimeType'];
+  return m[1].split(',').map((k) => k.trim()).filter(Boolean);
+}
+
 class FakeGoogle {
   constructor({ refreshToken = 'fake-refresh', email = 'owner@example.com' } = {}) {
     this.refreshTokens = new Set([refreshToken]);
@@ -102,10 +109,10 @@ class FakeGoogle {
     if (u.host === 'oauth2.googleapis.com' && u.pathname === '/token') {
       const form = new URLSearchParams(body.toString());
       if (form.get('grant_type') === 'refresh_token') {
-        if (this.refreshTokens.has(form.get('refresh_token'))) {
+        if (this.refreshTokens.has(form.get('refresh_token')) && !this.adminBlocked) {
           return json(200, { access_token: ACCESS, expires_in: 3599 });
         }
-        if (form.get('refresh_token') === 'admin-blocked') {
+        if (form.get('refresh_token') === 'admin-blocked' || this.adminBlocked) {
           // Google's documented code for a Workspace admin's restriction; its
           // wording on a refresh has not been observed (placeholder reason).
           return json(400, { error: 'admin_policy_enforced', error_description: 'Blocked by the admin.' });
@@ -207,8 +214,13 @@ class FakeGoogle {
     const size = Math.min(Number(params.get('pageSize') || 100), this.pageMax || Infinity);
     const page = hits.slice(from, from + size);
     const more = from + size < hits.length;
+    // Documented: a field mask filters the response to the fields asked for;
+    // without one, files.list gives each file's kind, id, name and mimeType.
+    // Found by review: returning every field, the fake could not catch a
+    // listing that forgot appProperties.
+    const keys = masked(params.get('fields') || '');
     return json(200, {
-      files: page.map(({ content, ...rest }) => rest), // eslint-disable-line no-unused-vars
+      files: page.map((f) => Object.fromEntries(keys.filter((k) => k in f).map((k) => [k, f[k]]))),
       ...(more && wantsPages ? { nextPageToken: String(from + size) } : {}),
     });
   }

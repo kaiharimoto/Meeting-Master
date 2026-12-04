@@ -17,6 +17,10 @@
 
 const SETTLED = new Set(['ready', 'pdf_received', 'emailed', 'failed']);
 const EVERY_MS = 60 * 1000;
+// The first look waits for the window to say which meeting it shows: that
+// one is announced by the window's own toast, and a notification as well
+// would say it twice.
+const FIRST_MS = 15 * 1000;
 
 /**
  * @param {object} deps
@@ -25,8 +29,9 @@ const EVERY_MS = 60 * 1000;
  * @param {(jobId: string, job: object) => void} deps.observe  the notifier
  * @param {() => boolean} deps.ready  is this laptop connected to Drive?
  */
-function createFollower({ jobs, getJob, observe, ready, everyMs = EVERY_MS }) {
+function createFollower({ jobs, getJob, observe, ready, everyMs = EVERY_MS, firstMs = FIRST_MS }) {
   let timer = null;
+  let first = null;
   let running = false;
 
   async function tick() {
@@ -58,13 +63,19 @@ function createFollower({ jobs, getJob, observe, ready, everyMs = EVERY_MS }) {
         tick().catch(() => {});
       }, everyMs);
       if (timer.unref) timer.unref();
-      tick().catch(() => {});
+      first = setTimeout(() => {
+        first = null;
+        tick().catch(() => {});
+      }, firstMs);
+      if (first.unref) first.unref();
     },
     stop() {
       if (timer) clearInterval(timer);
+      if (first) clearTimeout(first);
       timer = null;
+      first = null;
     },
   };
 }
 
-module.exports = { createFollower, SETTLED, EVERY_MS };
+module.exports = { createFollower, SETTLED, EVERY_MS, FIRST_MS };

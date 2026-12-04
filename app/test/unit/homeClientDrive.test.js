@@ -511,3 +511,43 @@ test('every wait through Drive allows the home PC a look, and none is shorter th
   assert.equal(driveTimeout(60000), 60000 + DRIVE_SLACK_MS);
   assert.equal(driveTimeout(undefined), 15 * 60 * 1000, 'a call with no time limit of its own still ends');
 });
+
+test('Retry summary on a Drive meeting follows it again in the background', async () => {
+  let state = 'ready';
+  const { fake, homeClient, jobs, dir } = load({
+    server: (req) => {
+      if (req.method === 'POST' && req.path === '/jobs/job-7/summarize') {
+        state = 'summarizing';
+        return { status: 202, body: { id: 'job-7', state } };
+      }
+      if (req.path === '/jobs/job-7') return { status: 200, body: { id: 'job-7', state } };
+      return null;
+    },
+  });
+  const id = await homeClient.uploadMeeting({ details: {} }, wav(dir));
+  fake.serve(() => ({ status: 202, body: { id: 'job-7' } }));
+  await homeClient.getJob(id);
+  const rid = id.slice('drive:'.length);
+  jobs.settled(rid, 'ready');
+  assert.deepEqual(jobs.following(), []);
+  await homeClient.retrySummary(id);
+  assert.deepEqual(jobs.following(), [id]);
+});
+
+test('a recording whose record was lost is still taken back after its week, dated by its id', async (t) => {
+  const { fake, homeClient, dir } = load();
+  const id = await homeClient.uploadMeeting({ details: {} }, wav(dir));
+  // The record is gone (it could not be saved, and the app restarted).
+  for (const name of ['jobs.json', 'jobs.json.bak']) fs.rmSync(path.join(dir, name), { force: true });
+  const { DRIVE_UPLOAD_DEADLINE_MS, DRIVE_LATE_SLACK_MS } = homeClient.__test;
+  const realNow = Date.now;
+  const later = realNow() + DRIVE_UPLOAD_DEADLINE_MS + DRIVE_LATE_SLACK_MS + 60000;
+  Date.now = () => later;
+  t.after(() => { Date.now = realNow; });
+  homeClient.__test.recentChecks.clear();
+  const job = await homeClient.getJob(id);
+  assert.equal(job.state, 'failed');
+  assert.match(job.error, /did not collect the recording within a week/);
+  assert.equal(fake.byKind('req').length, 0);
+  assert.equal(fake.byKind('blob').length, 0);
+});

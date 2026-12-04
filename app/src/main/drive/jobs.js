@@ -39,9 +39,25 @@ function readMap(name) {
   return data;
 }
 
+/** When a recording was sent, read from its rid (newRid: the time in base
+ *  36, then random hex), for one this laptop has no record of; else null. */
+function ridTime(rid) {
+  const m = /^([0-9a-z]{6,10})-[0-9a-f]+$/.exec(String(rid || ''));
+  if (!m) return null;
+  const at = parseInt(m[1], 36);
+  return Number.isFinite(at) && at > 0 ? at : null;
+}
+
 function createJobMap(file, now = () => Date.now()) {
   const backup = `${file}.bak`;
+  // The map as it should be when the disk would not take it (full, or the
+  // folder unwritable). Found by review: a record that could not be saved
+  // left its recording unfollowed — no notification — and never taken back
+  // after a week. Kept here it is followed for the rest of the session, and
+  // written out with the next save that works.
+  let unsaved = null;
   function load() {
+    if (unsaved) return JSON.parse(JSON.stringify(unsaved));
     for (const name of [file, backup]) {
       try {
         return readMap(name);
@@ -56,15 +72,26 @@ function createJobMap(file, now = () => Date.now()) {
     for (const [rid, entry] of Object.entries(data)) {
       if (!entry || entry.at < cutoff) delete data[rid];
     }
-    fs.mkdirSync(path.dirname(file), { recursive: true });
     const text = JSON.stringify(data, null, 1);
     const tmp = `${file}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, text);
-    fs.renameSync(tmp, file);
+    try {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(tmp, text);
+      fs.renameSync(tmp, file);
+    } catch (err) {
+      unsaved = JSON.parse(text);
+      throw err;
+    }
+    unsaved = null;
     // The copy, the same way: whichever of the two a crash catches, the
-    // other is whole.
-    fs.writeFileSync(tmp, text);
-    fs.renameSync(tmp, backup);
+    // other is whole. The file itself is saved by now: a copy that fails is
+    // only a copy.
+    try {
+      fs.writeFileSync(tmp, text);
+      fs.renameSync(tmp, backup);
+    } catch (err) {
+      console.warn(`[drive] could not copy ${file}: ${err.message}`);
+    }
   }
   return {
     /** A recording just left for Drive, with its meeting's title (for the
@@ -88,10 +115,12 @@ function createJobMap(file, now = () => Date.now()) {
     known(rid) {
       return Boolean(load()[rid]);
     },
-    /** When a recording still unanswered was sent (ms), or null. */
+    /** When a recording still unanswered was sent (ms), or null. One with
+     *  no record at all (lost with the app) is dated by its rid. */
     sentAt(rid) {
       const entry = load()[rid];
-      return entry && !entry.jobId && !entry.error ? entry.at : null;
+      if (!entry) return ridTime(rid);
+      return !entry.jobId && !entry.error ? entry.at : null;
     },
     resolved(rid, jobId) {
       const data = load();
@@ -119,6 +148,17 @@ function createJobMap(file, now = () => Date.now()) {
       data[rid].settled = String(state);
       save(data);
     },
+    /** The AI is running again on a job that had settled (Retry summary,
+     *  Start AI): follow it again, so the new notes are announced too. Found
+     *  by review: a re-run on a meeting the owner then moved on from was
+     *  never followed, and History said "working on it" until it was opened. */
+    rerun(rid) {
+      const data = load();
+      if (!data[rid] || data[rid].error) return;
+      delete data[rid].settled;
+      data[rid].at = now();
+      save(data);
+    },
     /** Every recording sent through Drive in the last `withinMs` that has not
      *  settled: the ones the app follows in the background, whichever meeting
      *  is open. Oldest first. */
@@ -132,4 +172,4 @@ function createJobMap(file, now = () => Date.now()) {
   };
 }
 
-module.exports = { createJobMap, isDriveId, ridOf, PREFIX, FOLLOW_MS };
+module.exports = { createJobMap, isDriveId, ridOf, ridTime, PREFIX, FOLLOW_MS };

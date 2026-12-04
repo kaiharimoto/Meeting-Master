@@ -87,12 +87,16 @@ function noteFor(job) {
  */
 function createJobNotifier({ show }) {
   const seen = new Map(); // jobId -> last state observed
-  return function observe(jobId, job, { focused }) {
+  return function observe(jobId, job, { focused, unseen } = {}) {
     if (!job || !job.state) return null;
-    const before = seen.get(jobId);
+    // The first look at a job is not a change — unless the caller knows where
+    // it stood (`unseen`). The background follower does: it lists only the
+    // Drive recordings that had not settled when last looked at, so one it
+    // first finds ready finished while the app was closed, and that is news.
+    // Found by review: notes finished overnight, for a meeting no longer on
+    // screen, gave no notice at all when the app next opened.
+    const before = seen.has(jobId) ? seen.get(jobId) : unseen;
     seen.set(jobId, job.state);
-    // The first look at a job is not a change: opening the app on a job that
-    // finished overnight shows it in the window, not as a notification.
     if (before === undefined || before === job.state) return null;
     if (READY.has(before) && READY.has(job.state)) return null;
     const plain = noteFor(job);

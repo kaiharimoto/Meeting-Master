@@ -201,12 +201,16 @@ test('only the job on screen, in a window in front, counts as watched', () => {
   // followed in the background must still notify while another is on screen.
   const ipc = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'main', 'ipc.js'), 'utf8');
   assert.match(ipc, /const watched = \(jobId\) => windowFocused\(\) && jobId === windowJob;/);
-  assert.match(ipc, /observe: \(jobId, job\) => observeJob\(jobId, job, \{ focused: watched\(jobId\) \}\)/);
+  // The follower also says where a job it has not looked at yet stood: it
+  // lists only recordings that had not settled, so finding one finished on
+  // its first look is news (found by review: notes finished while the app
+  // was closed gave no notice).
+  assert.match(ipc, /observe: \(jobId, job\) => observeJob\(jobId, job, \{ focused: watched\(jobId\), unseen: 'pending' \}\)/);
   // The window's own check too: a job that answered "ready" just after New
   // meeting was recorded as seen, and its notification never came. Found by
   // review.
   const focusedArgs = ipc.match(/focused: [^}]+\}/g) || [];
-  assert.deepEqual(focusedArgs, ['focused: watched(jobId) }', 'focused: watched(jobId) }']);
+  assert.deepEqual(focusedArgs, ['focused: watched(jobId) }', "focused: watched(jobId), unseen: 'pending' }", 'focused: true }']);
   // ...and "on screen" is what the window SHOWS, reported on every change,
   // never the job it last asked about: that stayed set after New meeting, so
   // the previous meeting's notification was held back. Found by review.
@@ -321,4 +325,125 @@ test('one meeting whose look keeps failing does not silence the ones after it, a
   assert.equal(looks, 1, 'the second tick did not ask while the first waits');
   release();
   await first;
+});
+
+test('a record the disk will not take is still followed and dated, and written with the next save that works', () => {
+  // Found by review: when jobs.json could not be saved, the recording was
+  // never followed in the background (no notification) and never taken
+  // back after a week.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'follow-'));
+  const blocker = path.join(dir, 'state');
+  fs.writeFileSync(blocker, 'a file where the folder should be');
+  const now = 5_000_000;
+  const jobs = createJobMap(path.join(blocker, 'jobs.json'), () => now);
+  assert.throws(() => jobs.sent('ra', 'Ops'));
+  assert.deepEqual(jobs.following(), ['drive:ra'], 'followed this session');
+  assert.equal(jobs.sentAt('ra'), now, 'and dated, for the week deadline');
+  assert.equal(jobs.title('ra'), 'Ops');
+  fs.unlinkSync(blocker); // the disk takes it again
+  jobs.resolved('ra', 'job-1');
+  const reread = createJobMap(path.join(blocker, 'jobs.json'));
+  assert.equal(reread.jobId('ra'), 'job-1');
+  assert.equal(reread.title('ra'), 'Ops', 'the unsaved record went out with the next save');
+});
+
+test('a recording with no record at all is dated by its rid', () => {
+  const { newRid } = require('../../src/main/drive/relay');
+  const { ridTime } = require('../../src/main/drive/jobs');
+  const before = Date.now();
+  const rid = newRid();
+  assert.ok(ridTime(rid) >= before && ridTime(rid) <= Date.now());
+  assert.equal(ridTime('not-a-rid!'), null);
+  const jobs = jobMap();
+  assert.equal(jobs.sentAt(rid), ridTime(rid), 'unknown: dated by its rid');
+  jobs.sent(rid);
+  jobs.resolved(rid, 'job-1');
+  assert.equal(jobs.sentAt(rid), null, 'answered: no longer waiting');
+});
+
+test('a re-run on a settled meeting is followed again, and its notes announced', async () => {
+  // Found by review: Retry summary on a meeting the owner then moved on from
+  // was never followed; no notification, and History said "working on it".
+  const jobs = jobMap();
+  const a = jobs.sent('ra');
+  jobs.resolved('ra', 'job-1');
+  let state = 'ready';
+  const shown = [];
+  const notify = createJobNotifier({ show: (n) => shown.push(n) });
+  const follower = createFollower({
+    jobs: () => jobs,
+    getJob: async (id) => ({ id, state, summary: { a: 1 } }),
+    observe: (id, job) => notify(id, job, { focused: false, unseen: 'pending' }),
+    ready: () => true,
+  });
+  await follower.tick();
+  assert.deepEqual(jobs.following(), []);
+  shown.length = 0;
+  // Retry summary (ipc.js tells the notifier the AI runs again; homeClient
+  // marks the record).
+  jobs.rerun('ra');
+  notify(a, { state: 'summarizing' }, { focused: true });
+  assert.deepEqual(jobs.following(), [a]);
+  await follower.tick(); // still ready a minute later, for all the follower can tell
+  assert.equal(shown.length, 1, 'ready after a re-run is news');
+  assert.deepEqual(jobs.following(), [], 'and settled again');
+  jobs.sent('rx');
+  jobs.failed('rx', 'refused');
+  jobs.rerun('rx');
+  assert.ok(!jobs.following().includes('drive:rx'), 'a refused recording has nothing to re-run');
+});
+
+test('notes finished while the app was closed are announced on the first look, unless on screen', async () => {
+  // Found by review: the first look was never news, so notes finished
+  // overnight for a meeting no longer on screen gave no notice at all.
+  const jobs = jobMap();
+  const a = jobs.sent('ra');
+  const b = jobs.sent('rb');
+  const shown = [];
+  const notify = createJobNotifier({ show: (n) => shown.push(n) });
+  const onScreen = b;
+  // The window's own look at the meeting it shows comes first (the
+  // follower's first look waits for it), and is not news.
+  assert.equal(notify(b, { id: b, state: 'ready', summary: { a: 1 } }, { focused: true }), null);
+  const follower = createFollower({
+    jobs: () => jobs,
+    getJob: async (id) => ({ id, state: 'ready', summary: { a: 1 } }),
+    observe: (id, job) => notify(id, job, { focused: id === onScreen, unseen: 'pending' }),
+    ready: () => true,
+  });
+  await follower.tick();
+  assert.deepEqual(shown.map((n) => n.jobId), [a]);
+  // A job first seen still running is not news either.
+  assert.equal(notify('drive:rc', { state: 'transcribing' }, { focused: false, unseen: 'pending' }), null);
+});
+
+test('the follower waits a moment before its first look, for the window to say what it shows', async () => {
+  const jobs = jobMap();
+  jobs.sent('ra');
+  const asked = [];
+  const follower = createFollower({
+    jobs: () => jobs,
+    getJob: async (id) => { asked.push(id); return { id, state: 'queued' }; },
+    observe: () => {},
+    ready: () => true,
+    everyMs: 60000,
+    firstMs: 30,
+  });
+  follower.start();
+  assert.deepEqual(asked, [], 'not at once');
+  await new Promise((r) => setTimeout(r, 80));
+  assert.deepEqual(asked, ['drive:ra']);
+  follower.stop();
+});
+
+test('an upload through Drive says it is waiting in Drive, and says when it is riding out trouble', () => {
+  // ipc.js runs under Electron, so its wiring is read: the first state after
+  // a Drive upload is "waiting in Drive", not "the home server is working on
+  // it", and a retry is shown instead of a frozen percentage — worded for an
+  // error answer as well as no answer (found by review: a 503 was "did not
+  // answer").
+  const ipc = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'main', 'ipc.js'), 'utf8');
+  assert.match(ipc, /state: jobId\.startsWith\('drive:'\) \? 'drive_waiting' : 'queued',/);
+  assert.match(ipc, /if \(info && info\.retrying\) \{[\s\S]{0,400}Google Drive is having trouble ` \+\s*`\(\$\{info\.retrying\}\); trying again — keep Notation open\.`/);
+  assert.doesNotMatch(ipc, /Google Drive did not answer ` \+/);
 });

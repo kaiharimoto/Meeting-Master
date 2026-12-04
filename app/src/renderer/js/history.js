@@ -14,7 +14,7 @@ const MAX_SNAPSHOTS = 60;
 const SNAPSHOT_FIELDS = [
   'meetingId', 'details', 'cards', 'recipients', 'options', 'summary',
   'questions', 'extractedQuestions', 'questionsReviewed', 'transcript',
-  'pdfPath', 'job', 'recording',
+  'pdfPath', 'job', 'recording', 'upload',
 ];
 
 let ctx = null;
@@ -314,6 +314,8 @@ function openSnapshot(snap) {
   // Legacy snapshots predate audio attachments — never leave another
   // meeting's recording attached to the one just opened.
   if (snap.recording === undefined) ctx.state.recording = null;
+  // Nor another meeting's unsent upload.
+  if (snap.upload === undefined) ctx.state.upload = null;
   ctx.persist();
   // Another meeting is on screen: the last one's cards go (generate.js).
   document.dispatchEvent(new CustomEvent('mm:meeting'));

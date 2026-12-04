@@ -74,6 +74,10 @@ function defaultState() {
     // Finished in-app recording attached to this meeting (see recorder.js):
     // {recId, filePath, durationMs, bytes, finishedAt, source} or null.
     recording: null,
+    // An upload not yet sent (generate.js): {filePath, message}, message null
+    // while it is on its way. Kept so an app that closed or crashed mid-upload
+    // reopens saying the recording was not sent, not as a fresh meeting.
+    upload: null,
     // Mid-meeting live suggestions (liveFlags.js), per meeting: pending
     // question rows and dismissed question keys (normQ strings).
     liveFlags: {

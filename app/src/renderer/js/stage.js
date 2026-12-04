@@ -169,6 +169,9 @@ function nextStep(stage) {
         // Nobody can tell from here what the home PC is doing.
         return ['This laptop is signed out of Google Drive, so it cannot follow this meeting — connect it again in Settings.', null];
       }
+      if (ctx.homeQuiet && s.job && String(s.job.id).startsWith('drive:')) {
+        return ['The home PC is not answering just now — it may be asleep. The job carries on when it wakes.', null];
+      }
       if (s.job && s.job.state === 'drive_waiting') {
         // Not working on it yet: it may be asleep until tonight.
         return ['The recording is in Google Drive, waiting for the home PC to collect it.', null];

@@ -10,7 +10,7 @@
 //   blob-<rid>-<field>  an attached file (the recording, the PDF), sent FIRST
 //   req-<rid>.json      {v, rid, method, path, query, auth, json | form,
 //                        files: {field: {id, name, type}}, deadline}
-//   res-<rid>.json      {v, rid, status, contentType, encoding, body}
+//   res-<rid>.json      {v, rid, status, contentType, encoding, body, relay?}
 //   server.json         the server's heartbeat: {v, version, at, ...}
 //
 // Each kind is found by its appProperties ({notation: kind, rid}), never by
@@ -18,7 +18,7 @@
 
 const crypto = require('node:crypto');
 const path = require('node:path');
-const { KIND, DriveError } = require('./google');
+const { KIND, DriveError, passing } = require('./google');
 
 const PROTOCOL = 1;
 
@@ -70,11 +70,15 @@ async function relayFailure(res) {
 }
 
 // A request file that could not be written for a passing reason (no
-// answer, or Google's 5xx/429) is looked for — after a moment, for Google's
-// listing to catch up — and made again, for this long: at least as long as
-// the recording's own pieces ride out a dropped link (about four minutes).
-// Found by review: three tries, about 35 seconds, ended an hour's upload on a
-// workplace link that blinked out just after its last piece.
+// answer, or one of Google's documented passing errors: 5xx, 429, 408, a 403
+// rate limit) is looked for — after a moment, for Google's listing to catch
+// up — and made again, for this long: at least as long as the recording's own
+// pieces ride out a dropped link (about four minutes). Found by review: three
+// tries, about 35 seconds, ended an hour's upload on a workplace link that
+// blinked out just after its last piece. Never past the request's own
+// deadline, though: a live ask (a map rebuild, about three minutes) written
+// after its caller had given up was then withdrawn unclaimed and blamed on a
+// home PC "asleep or off", while it was Google that had been failing.
 const SUBMIT_PATIENCE_MS = 10 * 60 * 1000;
 const SUBMIT_LOOK_MS = 5000;
 
@@ -138,7 +142,10 @@ class Relay {
     } else if (req.form) {
       doc.form = req.form;
     }
-    const giveUpAt = this.now() + SUBMIT_PATIENCE_MS;
+    const giveUpAt = Math.min(
+      this.now() + SUBMIT_PATIENCE_MS,
+      Number.isFinite(req.deadline) ? req.deadline : Infinity
+    );
     for (;;) {
       try {
         await this.drive.create(`req-${rid}.json`, JSON.stringify(doc), { [KIND]: 'req', rid });
@@ -152,10 +159,10 @@ class Relay {
         // request per id, should a lagging listing still make two.) A look
         // that fails is the same outage: wait on.
         const unanswered = err && err.name === 'DriveError' && !err.status;
-        const passing = err && err.name === 'DriveError' && (err.status >= 500 || err.status === 429);
-        if ((unanswered || passing) && this.now() < giveUpAt && !(signal && signal.aborted)) {
-          if (onProgress) onProgress(1, 1, { retrying: err.message });
-          await this.sleep(SUBMIT_LOOK_MS);
+        const passes = err && err.name === 'DriveError' && passing(err.status, err.reason || '');
+        if ((unanswered || passes) && this.now() < giveUpAt && !(signal && signal.aborted)) {
+          if (onProgress) onProgress(1, 1, { retrying: err.status ? `HTTP ${err.status}` : 'no answer' });
+          await this.sleep(Math.max(0, Math.min(SUBMIT_LOOK_MS, giveUpAt - this.now())));
           if (unanswered) {
             const found = await this.drive
               .find({ [KIND]: 'req', rid }, { fields: 'id', limit: 2 })
@@ -231,7 +238,20 @@ class Relay {
    */
   async send(req, { timeoutMs, signal, onProgress } = {}) {
     const deadline = this.now() + timeoutMs;
-    const rid = await this.submit({ ...req, deadline }, { signal, onProgress });
+    // What Google did while the request file went in: a request that went in
+    // only after minutes of 503s and was then not collected in the time left
+    // is Google's doing, not a home PC asleep.
+    let sendTrouble = null;
+    const rid = await this.submit(
+      { ...req, deadline },
+      {
+        signal,
+        onProgress: (sent, total, info) => {
+          if (info && info.retrying) sendTrouble = info.retrying;
+          if (onProgress) onProgress(sent, total, info);
+        },
+      }
+    );
     let lastLookError = null;
     for (;;) {
       if (signal && signal.aborted) {
@@ -271,15 +291,19 @@ class Relay {
           if (late.headers.get('x-notation-relay') && late.status >= 500) throw await relayFailure(late);
           return late;
         }
+        const googleFailed = (lastLookError && !withdrawn) || (withdrawn && sendTrouble);
         const err = new Error(
           lastLookError && !withdrawn
             ? `Google Drive kept failing while this laptop waited for the home server's answer (${lastLookError.message})`
-            : withdrawn
-              ? 'The home PC did not pick up this request from Google Drive in time — it may be asleep or off.'
-              : 'The home server took the request from Google Drive but did not answer in time.'
+            : withdrawn && sendTrouble
+              ? `Google Drive kept failing while this laptop sent the request (${sendTrouble}), ` +
+                'and the home PC did not pick it up in the time left.'
+              : withdrawn
+                ? 'The home PC did not pick up this request from Google Drive in time — it may be asleep or off.'
+                : 'The home server took the request from Google Drive but did not answer in time.'
         );
         err.name = 'TimeoutError';
-        err.relay = withdrawn ? 'uncollected' : lastLookError ? 'unreadable' : 'unanswered';
+        err.relay = googleFailed ? 'unreadable' : withdrawn ? 'uncollected' : 'unanswered';
         throw err;
       }
       await this.sleep(Math.min(this.pollMs, Math.max(0, deadline - this.now())));

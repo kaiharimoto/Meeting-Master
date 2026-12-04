@@ -33,6 +33,7 @@ let els = null;
 // resolve after polling stopped or a newer job took over, so a slow
 // out-of-order reply can never regress the persisted job state.
 let uploading = false;
+let uploadingFor = null; // the meeting the upload in flight belongs to
 let pollInFlight = false;
 let pollGeneration = 0;
 
@@ -118,6 +119,15 @@ export function initGenerate(context) {
   // Dev nicety: Ctrl+Shift+M loads the mock meeting fixture.
   document.addEventListener('keydown', onDevMockShortcut);
 
+  // An upload the app closed (or crashed) in the middle of says so again.
+  // The cards' host is set up after this module (app.js), so the card is
+  // shown once boot is done; the stage knows at once.
+  if (restoreUploadFailed()) {
+    queueMicrotask(() => {
+      showUploadFailed();
+      document.dispatchEvent(new CustomEvent('mm:stage'));
+    });
+  }
   // A renderer reload (or app restart) must not orphan a running job: the job
   // id is persisted, so resume polling if it never reached a terminal state.
   maybeResumePolling();
@@ -148,6 +158,13 @@ export function maybeResumePolling() {
     // itself at the answer, filling the meeting in, or showing the card for
     // a failure. Found by review: it opened empty, with nothing to load it.
     setStatus('Fetching the notes from the home server…', { busy: true });
+    startPolling();
+  } else if (ctx.api && job.id && (job.state === 'failed' || job.summaryError)) {
+    // A failure opened again (from History, or after a restart): its card
+    // and its reason are not kept with the meeting, so ask once more. Found
+    // by review: the strip said "what to do is under Generate" and nothing
+    // was there; History's row promised "open it to see why".
+    setStatus('Fetching what happened from the home server…', { busy: true });
     startPolling();
   } else {
     stopPolling();
@@ -294,6 +311,12 @@ async function uploadAudio(filePath) {
   clearProblem('email');
   clearProblem('upload');
   ctx.uploadFailed = null;
+  // Kept with the meeting until it is sent: an upload the app closed, or
+  // crashed, in the middle of is otherwise a fresh meeting when it reopens,
+  // with nothing to say the recording never left (found by review).
+  ctx.state.upload = { filePath, message: null };
+  uploadingFor = meetingId;
+  ctx.persist();
   // Neutral: through Drive it is not the home server it goes to (yet).
   setStatus('Sending the recording…', { busy: true });
   try {
@@ -321,6 +344,7 @@ async function uploadAudio(filePath) {
       return;
     }
     ctx.state.job = { id: jobId, state: afterUpload(jobId) };
+    delete ctx.state.upload;
     // A re-run on the same meeting (no "New meeting") must surface the NEW
     // recording's detected questions — clear the prior review so pollOnce's
     // `!questionsReviewed` capture guard doesn't drop them.
@@ -337,14 +361,34 @@ async function uploadAudio(filePath) {
     if (ctx.state.meetingId !== meetingId) throw err; // that meeting is gone
     const message = err && err.message ? err.message : String(err);
     ctx.uploadFailed = { meetingId, filePath, message };
+    ctx.state.upload = { filePath, message };
+    ctx.persist();
     showUploadFailed();
     setStatus('The recording was not sent — what to do is under Generate.');
     document.dispatchEvent(new CustomEvent('mm:stage'));
   } finally {
     uploading = false;
+    uploadingFor = null;
     updateButtons(ctx);
     document.dispatchEvent(new CustomEvent('mm:stage'));
   }
+}
+
+/** The failed-upload card's facts, for a meeting whose upload never finished
+ *  (failed, or the app closed in the middle of it) and that has no job: kept
+ *  with the meeting, so a restart or History brings the card back. True if
+ *  there is one to show. */
+function restoreUploadFailed() {
+  const up = ctx.state.upload;
+  if (!up || !up.filePath || (ctx.state.job && ctx.state.job.id)) return false;
+  if (uploading && uploadingFor === ctx.state.meetingId) return false; // still on its way
+  if (ctx.uploadFailed && ctx.uploadFailed.meetingId === ctx.state.meetingId) return true;
+  ctx.uploadFailed = {
+    meetingId: ctx.state.meetingId,
+    filePath: up.filePath,
+    message: up.message || 'The recording did not finish uploading, so it was not sent — upload it again.',
+  };
+  return true;
 }
 
 /** The failed-upload card, for the meeting on screen only. */
@@ -368,7 +412,7 @@ function showUploadFailed() {
         }
         await uploadAudio(failed.filePath);
       }),
-    }, ...(/signed this laptop out of Drive|not connected to Google Drive/i.test(failed.message || '')
+    }, ...(/signed this laptop out of Drive|not connected to Google Drive|Workspace admin has blocked/i.test(failed.message || '')
       // Sending it again cannot work until the laptop is connected again.
       ? [{ label: 'Open Settings', onClick: () => openSettings() }]
       : [])],
@@ -377,7 +421,9 @@ function showUploadFailed() {
 
 function onMeetingChanged() {
   clearAllProblems();
+  ctx.homeQuiet = false; // that was the last meeting's job not answering
   // A meeting whose upload failed, opened again, says so again.
+  restoreUploadFailed();
   showUploadFailed();
 }
 
@@ -435,19 +481,38 @@ async function pollOnce() {
     }
     // Signed out of Drive: polling goes on (the recording waits safely), but
     // this one will not heal by itself, so the fix gets a button.
-    if (/signed this laptop out of Drive/.test(err.message)) {
+    const blocked = /Workspace admin has blocked/.test(err.message);
+    if (blocked || /signed this laptop out of Drive/.test(err.message)) {
       if (!ctx.driveSignedOut) {
         ctx.driveSignedOut = true; // the banner must not say the home PC is on it
         document.dispatchEvent(new CustomEvent('mm:stage'));
       }
       showProblem({
         id: 'drive-signed-out',
-        title: 'This laptop is signed out of Google Drive',
+        title: blocked
+          ? "The Google Workspace admin has blocked this app's access to Drive"
+          : 'This laptop is signed out of Google Drive',
         detail: err.message,
         actions: [{ label: 'Open Settings', primary: true, onClick: () => openSettings() }],
       });
     } else {
       clearProblem('drive-signed-out');
+    }
+    // The home PC stopped collecting requests from Drive mid-job (asleep, or
+    // off): said plainly, on the strip too, which otherwise went on saying
+    // "the home server is working on it" (found by review).
+    const quiet = /did not pick up this request from Google Drive/.test(err.message);
+    if (quiet !== Boolean(ctx.homeQuiet)) {
+      ctx.homeQuiet = quiet;
+      document.dispatchEvent(new CustomEvent('mm:stage'));
+    }
+    if (quiet) {
+      setStatus(
+        'The home PC is not answering through Google Drive just now — it may be asleep or off. ' +
+          'Notation keeps checking; the job carries on when it wakes.',
+        { busy: true }
+      );
+      return;
     }
     // Transient network blips are expected over a home connection: keep
     // polling, but tell the operator what is happening.
@@ -460,6 +525,10 @@ async function pollOnce() {
   if (ctx.state.job !== jobRef) return; // meeting was replaced mid-flight
   clearProblem('drive-signed-out');
   ctx.driveSignedOut = false;
+  if (ctx.homeQuiet) {
+    ctx.homeQuiet = false;
+    document.dispatchEvent(new CustomEvent('mm:stage'));
+  }
 
   ctx.state.job.state = job.state;
   delete ctx.state.job.stale; // fetched: what it came to is here now
@@ -910,9 +979,13 @@ export async function startAi() {
     // The meeting on screen may have changed while it asked.
     if (!ctx.state.job || ctx.state.job.id !== jobId) return;
     ctx.state.job.state = 'summarizing';
+    ctx.state.job.summaryError = ''; // the strip: running again, not "the AI step failed"
     ctx.persist();
     clearProblem('pipeline'); // the failure it retries is not the news any more
     setStatus('Running the AI summary + question detection…', { busy: true });
+    // Found by review: the strip went on saying "the AI step failed" until
+    // the first check came back.
+    document.dispatchEvent(new CustomEvent('mm:stage'));
     maybeResumePolling();
   } catch (err) {
     setStatus('');

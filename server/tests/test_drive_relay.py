@@ -1277,3 +1277,39 @@ def test_an_upload_to_drive_that_never_gets_further_gives_up_after_six_tries(goo
     with pytest.raises(gdrive.DriveError, match="kept failing"):
         asyncio.run(_upload_answer(google, rid, big))
     assert len(pieces) == 6
+
+
+def test_a_listing_without_its_list_is_not_an_empty_folder(relay, google, client):
+    """Read as empty, the sweep would delete what it had not been shown."""
+    rid = ask(google, "GET", "/health")
+
+    async def look():
+        return await relay.drive.find({"notation": "req"})
+
+    google.broken_lists = 1
+    with pytest.raises(DriveError, match="without the list"):
+        client.portal.call(look)
+    assert [f["appProperties"]["rid"] for f in client.portal.call(look)] == [rid]
+
+
+def test_a_listing_gives_only_the_fields_it_asked_for(relay, google, client):
+    """As Google does: a cycle that forgot appProperties would read every
+    request as malformed, and the fake must be able to show it."""
+    ask(google, "GET", "/health")
+
+    async def look(fields):
+        return await relay.drive.find({"notation": "req"}, fields=fields)
+
+    assert list(client.portal.call(look, "id")[0]) == ["id"]
+    assert client.portal.call(look, "id,appProperties")[0]["appProperties"]["notation"] == "req"
+
+
+def test_a_request_that_cannot_be_read_at_all_gets_an_answer_kept_like_an_uploads(relay, google):
+    """Torn (not a passing error): nobody knows it was not an upload, whose
+    answer is the only record of its job."""
+    rid = laptop_rid()
+    google.add(f"req-{rid}.json", b'{"v": 1, "rid": "', {"notation": "req", "rid": rid})
+    relay.run()
+    res = next(f for f in google.by_kind("res") if f["appProperties"].get("rid") == rid)
+    assert res["appProperties"].get("keep") == "job"
+    assert not google.by_kind("req")

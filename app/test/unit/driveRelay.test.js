@@ -548,3 +548,92 @@ test('discarding an answer deletes every copy of it, not just the first', async 
   await got.discard();
   assert.deepEqual(fake.byKind('res'), []);
 });
+
+test('the request file waits out each of Google\'s passing errors, and not a refusal', async () => {
+  // Found by review: 5xx and 429 were waited out, but Google's documented
+  // 403 rate limits ended the upload at once and deleted the recording.
+  for (const [status, reason] of [[503, 'backendError'], [429, 'rateLimitExceeded'], [403, 'userRateLimitExceeded'], [403, 'rateLimitExceeded']]) {
+    const { fake, relay } = quick();
+    fake.fail('POST', /uploadType=multipart/, status, 2 * google.CALL_TRIES, reason);
+    const said = [];
+    const rid = await relay.submit(
+      { method: 'POST', path: '/jobs', files: { file: { path: wavFile() } }, deadline: 9e15 },
+      { onProgress: (sent, total, info) => { if (info && info.retrying) said.push(info.retrying); } }
+    );
+    assert.equal(fake.byKind('req').length, 1, `${status} ${reason}: the request went in`);
+    assert.equal(fake.byKind('req')[0].appProperties.rid, rid);
+    assert.equal(fake.byKind('blob').length, 1, `${status} ${reason}: the recording stays`);
+    assert.deepEqual(said, [`HTTP ${status}`, `HTTP ${status}`]);
+  }
+  const { fake, relay } = quick();
+  fake.fail('POST', /uploadType=multipart/, 403, 1, 'insufficientFilePermissions');
+  await assert.rejects(
+    relay.submit({ method: 'POST', path: '/jobs', files: { file: { path: wavFile() } }, deadline: 9e15 }),
+    /Google Drive returned 403/
+  );
+  assert.equal(fake.byKind('req').length, 0);
+  assert.equal(fake.byKind('blob').length, 0, 'a refusal is not waited out: the orphan recording is taken back');
+});
+
+test('a request file is not waited for past the request\'s own deadline', async () => {
+  // Found by review: a map rebuild (about three minutes) waited ten minutes
+  // on a Google outage, was written after its caller had given up, and was
+  // then blamed on the home PC being "asleep or off".
+  const { fake, relay } = quick();
+  let clock = 1_000_000;
+  relay.now = () => clock;
+  relay.sleep = async (ms) => { clock += ms; };
+  fake.fail('POST', /uploadType=multipart/, 503, 100000);
+  const started = clock;
+  await assert.rejects(
+    relay.send({ method: 'POST', path: '/live/map', json: {} }, { timeoutMs: 185000 }),
+    (err) => {
+      assert.match(err.message, /Google Drive kept failing \(503/);
+      assert.notEqual(err.relay, 'uncollected');
+      return true;
+    }
+  );
+  assert.ok(clock - started <= 185000, `gave up at +${clock - started} ms, past the 185 s deadline`);
+  assert.equal(fake.byKind('req').length, 0);
+});
+
+test('a request that went in late, after Google kept failing, is not blamed on the home PC', async () => {
+  const { fake, relay } = quick();
+  let clock = 1_000_000;
+  relay.now = () => clock;
+  relay.sleep = async (ms) => { clock += ms; };
+  fake.fail('POST', /uploadType=multipart/, 503, 30 * google.CALL_TRIES); // about 150 s of 503s
+  await assert.rejects(
+    relay.send({ method: 'POST', path: '/live/map', json: {} }, { timeoutMs: 185000 }),
+    (err) => {
+      assert.equal(err.name, 'TimeoutError');
+      assert.equal(err.relay, 'unreadable');
+      assert.match(err.message, /Google Drive kept failing while this laptop sent the request \(HTTP 503\)/);
+      assert.doesNotMatch(err.message, /asleep or off/);
+      return true;
+    }
+  );
+  assert.equal(fake.byKind('req').length, 0, 'withdrawn, unclaimed');
+});
+
+test('cancelling while the request file waits out an outage takes the recording back', async () => {
+  const { fake, drive } = quick();
+  const ac = new AbortController();
+  let clock = 1_000_000;
+  const relay = new Relay({ drive, now: () => clock, sleep: async (ms) => { clock += ms; ac.abort(); } });
+  fake.fail('POST', /uploadType=multipart/, 0, 100000);
+  await assert.rejects(
+    relay.submit({ method: 'POST', path: '/jobs', files: { file: { path: wavFile() } }, deadline: 9e15 }, { signal: ac.signal })
+  );
+  assert.ok(clock - 1_000_000 <= 5000, 'one wait, then the cancel is seen');
+  assert.equal(fake.byKind('req').length, 0);
+  assert.equal(fake.byKind('blob').length, 0);
+});
+
+test('a heartbeat that is there but cannot be read is an error, not "never checked"', async () => {
+  const { fake, relay } = quick();
+  fake.add('server.json', JSON.stringify({ v: 1, at: 1 }), { notation: 'heartbeat' });
+  fake.fail('GET', /alt=media/, 503, google.CALL_TRIES);
+  await assert.rejects(relay.heartbeat(), /Google Drive kept failing \(503/);
+  assert.deepEqual(await relay.heartbeat(), { v: 1, at: 1 });
+});

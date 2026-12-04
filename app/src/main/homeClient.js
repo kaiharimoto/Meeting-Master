@@ -269,7 +269,10 @@ async function uploadMeeting(meeting, wavFilePath, { onProgress } = {}) {
     // The request is live: the home PC WILL run it. A record that cannot be
     // saved here must not turn that into "the upload failed", which invited
     // Upload again and made the notes twice. The meeting follows the job by
-    // its id alone; the record is written again when the answer is read.
+    // its id alone; the record is kept in memory (drive/jobs.js), so it is
+    // still followed in the background this session, and written out with
+    // the next save that works. Past a restart, the week deadline dates it
+    // by its rid.
     try {
       return link.getJobs().sent(rid, title);
     } catch (err) {
@@ -362,7 +365,7 @@ async function followDriveJob(jobId) {
     // never comes back nobody says so at all: the meeting said "waiting" for
     // good. Take it back out of Drive and say so — unless the home PC has
     // just claimed it, which withdraw() will not undo.
-    const sent = typeof jobs.sentAt === 'function' ? jobs.sentAt(rid) : null;
+    const sent = jobs.sentAt(rid);
     if (state !== 'claimed' && state !== 'gone' && sent && Date.now() - sent > DRIVE_UPLOAD_DEADLINE_MS + DRIVE_LATE_SLACK_MS) {
       const withdrawn = await relay.withdraw(rid).catch(() => false);
       if (withdrawn) {
@@ -590,6 +593,14 @@ async function retrySummary(jobId) {
   });
   if (!res.ok) await throwHttpError(res, 'retrying the AI summary');
   recentChecks.delete(jobId); // the next check must see the new run, not a cached "ready"
+  if (isDriveId(jobId)) {
+    // Followed again in the background, whichever meeting is open next.
+    try {
+      link.getJobs().rerun(ridOf(jobId));
+    } catch (err) {
+      console.warn(`[drive] could not mark ${jobId} as running again: ${err.message}`);
+    }
+  }
   return res.json();
 }
 

@@ -129,11 +129,13 @@ Set it back to **Automatically** and press **Save** afterwards.
   not be written), if Notation is open but not the window in front. That
   holds for every meeting sent through Drive, not only the one on screen:
   starting a new meeting does not stop the app following the last one. It
-  names the meeting, and clicking it opens that meeting. **History** says
+  names the meeting, and clicking it opens that meeting. Running *Retry
+  summary* or *Start AI* again is followed the same way. **History** says
   where each one stands (waiting for the home PC, notes ready, could not
-  finish). If Notation was closed, nothing pops up; the meeting picks up
-  where it was the next time you open it. Open the meeting to adjust the
-  notes.
+  finish). If Notation was closed when the notes were finished, the
+  notification comes when you next open it (for the meeting on screen, the
+  app says so itself). Open the meeting to adjust the notes; a meeting that
+  could not finish shows why when you open it.
 - **Sending it again** while the home PC still has it asks first: the home
   PC would make the notes twice.
 - **Nothing piles up in your Drive.** Each request, recording and answer is
@@ -141,7 +143,8 @@ Set it back to **Automatically** and press **Save** afterwards.
   - An answer the laptop never collects is cleared after an hour. The
     exception is the short note that tells the laptop which job its
     recording became; that is kept for 30 days, in case the laptop stays
-    shut.
+    shut. So is the answer to a request the home PC could not read, since
+    it may have been a recording.
   - A recording waits for the home PC for up to a week. If the home PC has
     not collected it by then, the laptop takes it back out of Drive and the
     meeting says to upload it again. (Only while Notation is open on the

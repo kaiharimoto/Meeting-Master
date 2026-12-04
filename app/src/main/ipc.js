@@ -125,7 +125,8 @@ function registerIpcHandlers(getMainWindow, hooks = {}) {
             sendProgress({
               jobId: null,
               state: 'uploading',
-              message: `Uploading the recording to Google Drive — ${pct}%. Google Drive did not answer ` +
+              // "did not answer" was wrong for a 503: Google answered, badly.
+              message: `Uploading the recording to Google Drive — ${pct}%. Google Drive is having trouble ` +
                 `(${info.retrying}); trying again — keep Notation open.`,
             });
             return;
@@ -222,14 +223,20 @@ function registerIpcHandlers(getMainWindow, hooks = {}) {
   const follower = createFollower({
     jobs: () => driveLink.getJobs(),
     getJob: (jobId) => homeClient.getJob(jobId),
-    observe: (jobId, job) => observeJob(jobId, job, { focused: watched(jobId) }),
+    // Each one it follows had not settled when last looked at: finding it
+    // finished on the first look (it finished while the app was closed) is
+    // news, and is announced.
+    observe: (jobId, job) => observeJob(jobId, job, { focused: watched(jobId), unseen: 'pending' }),
     ready: () => config.get().mode !== 'server' && transport.driveReady(),
   });
   follower.start();
 
   handle(CHANNELS.JOB_SUMMARIZE_RETRY, async (jobId) => {
     if (!jobId) throw new Error('No job to re-summarize.');
-    return homeClient.retrySummary(jobId);
+    const out = await homeClient.retrySummary(jobId);
+    // The AI runs again: its "ready" is news again, not ready-to-ready.
+    notifier(jobId, { state: 'summarizing' }, { focused: true });
+    return out;
   });
 
   handle(CHANNELS.JOB_EMAIL_PREVIEW, async (jobId) => {

@@ -504,6 +504,9 @@ function driveFailureKind(err, text) {
   }
   if (err && err.relay === 'unanswered') return 'the home server was too slow';
   if (err && err.relay === 'unreadable') return 'Google Drive kept failing from this network';
+  if (/Workspace admin has blocked/i.test(text)) {
+    return "the Google Workspace admin has blocked this app's access to Drive — ask them to allow it";
+  }
   if (cause.name === 'DriveAuthError' || /signed this laptop out of Drive/i.test(text)) {
     return 'Google signed this laptop out of Drive — connect it again in Settings';
   }
@@ -521,6 +524,7 @@ function driveFailureKind(err, text) {
     }
     return 'the home server failed — see its log';
   }
+  if (/Google Drive kept failing/i.test(text)) return 'Google Drive kept failing from this network';
   if (/Google Drive/i.test(text)) return 'Google Drive refused the request — see the log';
   return '';
 }

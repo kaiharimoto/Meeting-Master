@@ -93,6 +93,8 @@ function createAccount({ dir, fetch: fetchImpl, openExternal, safeStorage }) {
       // or a week in "Testing"). The token file is still there, so without
       // this the laptop went on saying "Connected as …".
       lapsed: Boolean(token && drive && drive.authError),
+      // ...and the one case where connecting again does not help by itself.
+      blocked: Boolean(token && drive && drive.authError === 'admin_policy_enforced'),
     };
   }
 

@@ -65,8 +65,9 @@ class DriveError(Exception):
 
 
 def transient(exc: DriveError) -> bool:
-    """A failure Google documents as passing: no answer, a 5xx, a 429 or 408,
-    or a 403 that names a rate limit. Worth waiting out, not reporting."""
+    """A passing failure: no answer, or one Google's handle-errors page says
+    to retry (a 5xx, a 429, a 403 that names a rate limit), or a 408, which
+    HTTP itself says may be sent again. Worth waiting out, not reporting."""
     status = getattr(exc, "status", 0) or 0
     return (
         status == 0 or status >= 500 or status in (408, 429)
@@ -327,8 +328,10 @@ class Drive:
         body = _json_or_empty(res)
         if res.status_code != 200 or not body.get("access_token"):
             if body.get("error") == "admin_policy_enforced":
-                # Documented by Google: a Workspace admin has restricted this
-                # app. No retry helps, and neither does signing in alone.
+                # A Workspace admin has restricted this app. Google documents
+                # this code for the sign-in page; what a refresh answers then
+                # has not been observed, so it is matched by its code alone.
+                # No retry helps, and neither does signing in alone.
                 raise DriveAuthError(
                     "The Google Workspace admin has blocked this app's access to Drive "
                     f"({str(body.get('error_description') or body.get('error')).rstrip('.')}). "
