@@ -217,7 +217,12 @@ async function seedReadyMeeting(page) {
     localStorage.setItem(KEY, JSON.stringify(state));
   });
   await page.reload();
-  await page.locator('#generate-heading .panel-toggle').click().catch(() => {});
+  // A ready meeting is the review stage, where Generate is open by default.
+  // Wait for the stage rather than click the toggle: a click that landed
+  // after the stage had settled folded Generate away (it toggles), and the
+  // buttons inside it could not be clicked — the flake in this file.
+  await expect(page.locator('[data-stage]').first()).toHaveAttribute('data-stage', 'review');
+  await expect(page.locator('#panel-generate')).not.toHaveClass(/is-collapsed/);
 }
 
 test('blank answers are drafted from the transcript and applied only when approved', async ({
