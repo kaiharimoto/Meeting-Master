@@ -517,15 +517,23 @@ every answer against the previous map before it leaves, deterministically:
    "day porters" are two either way, and so are "Approve overtime for
    weekdays" and "Do not approve overtime for weekends". The one looser case
    is the model's own copy reworded as it carried it forward, dated to the
-   old one's minute (give or take the overlap), in the same ward or unit,
-   with the same figures and more than half the words: "Tom covers the Dec
-   25 night" back as "Tom takes the Dec 25 night shift", both at minute 3, is
-   one decision; said twenty minutes later, it is new speech, and two. So does one with a
+   old one's minute (give or take the overlap, either way: copies are often
+   dated a minute or two early), in the same ward or unit, with the same
+   figures, the same "not" and "on hold", and more than half the words: "Tom
+   covers the Dec 25 night" back as "Tom takes the Dec 25 night shift", both
+   at minute 3, is one decision; said twenty minutes later, it is new speech,
+   and two. So does one with a
    figure revised — a sum, a count, a percentage, or one date moved ("Q1
    budget capped at $2.1M" → "$2.3M" or "raised to $2.3M", "Badge go-live set
    for Jan 12" → "moved to Feb 2", "Minutes out by Friday" → "by Monday"),
    when every other word (bar the verb a figure is set with: capped, raised,
-   lowered…), the ward, unit or quarter, and the owner are the same. And so
+   lowered…), the ward, unit or quarter, and the owner are the same. A
+   qualifier the other lacks ("… 12 hours a week **for ICU**", "… 1 extra
+   nurse **on nights**") counts only when the new one says it changes the old
+   ("moved", "raised", "instead", "now"), and one that says it is **another**
+   ("Dev audits 2 **more** wards by Monday", "**Second** flu clinic opens
+   Thursday", "… for January **too**") is never a revision, nor the same
+   point: read as one, a second true decision deleted the first. And so
    does one **handed to someone else**, said as a change and naming who had
    it, with the same figures and half the longer one's words: "Ana covers Dec
    25 instead of Tom", "Ana takes Dec 25, not Tom" or "Dec 25 night moved from
@@ -536,8 +544,10 @@ every answer against the previous map before it leaves, deterministically:
    night" standing), nor for one about something else that names him ("Ana
    orders Dec 25 lunch, not Tom"). Never one said before it: a declared merge
    that carried an original decision in, while the model dropped its
-   overturn, does not undo the overturn. The prompt asks the model to keep
-   earlier decisions, so it often keeps the old one **beside** its
+   overturn, does not undo the overturn (the minute or two of slip is for the
+   model's copies only, never for a change). The prompt asks the model to
+   keep earlier decisions and replace one changed or called off; it often
+   keeps the old one **beside** its
    replacement: then a later decision or action from the same owner with a
    figure revised, one handed on, or a question asking it again or a point
    calling it off, in the same subject, takes over, and only the later one
@@ -548,17 +558,26 @@ every answer against the previous map before it leaves, deterministically:
    moved): "Per-diem pool covers Dec 24 nights" and "… Dec 31 nights" are two
    nights covered. Fixed-date holidays read as their dates ("Christmas Eve" is
    Dec 24). A decision also gives way to a question that asks it again ("Do
-   we still need two more night porters?") or a point that calls it off ("…
-   on hold"), when most of the words are its own. Not caught: a hold worded
-   with other words ("Porter hiring on hold" for "Hire two more night
-   porters" shares one word in five), which stays beside the decision. A subject with more
+   we still need night porters?"), an action to decide it again ("Revisit
+   night porter hiring in January"), or a point or a decision that calls it
+   off ("Night porter hiring on hold", "… cancelled", "Leave freeze
+   lifted"), in its own words: the figure may be left out but not changed,
+   the call-off may say less than the decision but nothing it does not ("Day
+   porter hiring on hold" is another hire), and at least two words are
+   shared ("hire"/"hiring" and "frozen"/"freeze" are one word). Not caught:
+   a change worded with none of the old one's words ("No more than 6 float
+   nurses per shift" → "Float pool cap raised to 8 nurses"), which stays
+   beside it. A subject with more
    than three keeps the newest three — as when two subjects merge and their
    decisions add up — and the oldest goes. An open question or a plain point
    may go, answered or superseded; a subject copied forward with no points at
    all keeps the ones it had, because nothing answered them.
 6. Reworded duplicates collapse to one, the more important kind winning — but
    never two whose numbers differ ("Dec 24" and "Dec 26" are two decisions),
-   nor one that says "not" and one that does not, nor two owners' decisions
+   nor one that says "not" and one that does not, nor one that says it is
+   off ("… on hold") and one that does not, nor — for decisions, actions and
+   questions — one that says it is another ("2 **more** night porters") and
+   one that does not, nor two owners' decisions
    or actions (unless one names the other's owner: "Ana covers the Dec 25
    night instead of Tom" is Tom's decision handed on). Decisions, actions and open questions are held to more than
    "mostly the same words": two that each have a significant word the other

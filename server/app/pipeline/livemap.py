@@ -132,8 +132,8 @@ MAP_SYSTEM_PROMPT = (
     "meeting has discussed, the minute it turned to each one, and the few "
     "points about each that matter most.\n\n"
     "You are given the map as it stood at an earlier minute, and a rough "
-    "machine transcript of what has been said since, with [mm] minute "
-    "markers. Return the WHOLE map as it should stand now.\n\n"
+    "machine transcript of what has been said since. Return the WHOLE map as "
+    "it should stand now.\n\n"
     "Subjects:\n"
     "- Keep every subject already on the map, with its id, title and visits. "
     "You may improve a title. If two subjects turn out to be the same one, "
@@ -155,8 +155,8 @@ MAP_SYSTEM_PROMPT = (
     "- action: something someone will do; put the person in \"who\".\n"
     "- open: a question still unanswered.\n"
     "- point: a fact or figure that matters.\n"
-    "When a question gets answered, replace it with what was decided or "
-    "found. Keep earlier decisions and actions.\n"
+    "Replace a question once answered, or a decision once changed or called "
+    "off, with what was said. Keep earlier decisions and actions.\n"
     "- \"text\": under 12 words, plain words. \"short\": the same in 4 words "
     "or fewer. \"link\": the id of ANOTHER subject this point ties to, or "
     "\"\". \"at\": the minute it was said.\n\n"
@@ -353,6 +353,14 @@ def _minute(value, hi: int, *, drop_future: bool = False):
 # Counts a meeting says in words, as the digits a model as often writes.
 _DIGITS = {w: str(i) for i, w in enumerate(
     "zero one two three four five six seven eight nine ten eleven twelve".split())}
+# Past forms no stem rule reaches: "Annual leave frozen for December" and
+# "December leave freeze on hold" are about one freeze.
+_IRREGULAR = {
+    "frozen": "freeze", "froze": "freeze", "chosen": "choose", "chose": "choose",
+    "bought": "buy", "paid": "pay", "kept": "keep", "taken": "take", "took": "take",
+    "given": "give", "gave": "give", "written": "write", "wrote": "write",
+    "sent": "send", "spent": "spend", "begun": "begin", "began": "begin",
+}
 
 
 def _words(text: str) -> set[str]:
@@ -367,6 +375,7 @@ def _words(text: str) -> set[str]:
     for token in _WORD_RE.findall(text):
         # "Two night porters" is "2 night porters": a figure either way.
         w = _DIGITS.get(token.casefold(), token.casefold())
+        w = _IRREGULAR.get(w, w)
         acronym = len(token) == 2 and token.isupper()
         has_digit = any(ch.isdigit() for ch in w)
         if not acronym and not has_digit and (w in _STOP or len(w) < 3):
@@ -454,6 +463,8 @@ def _same_stem(a: str, b: str) -> bool:
     end = long_[len(short):]
     if long_.startswith(short) and (end in _INFLECTIONS or (end == "d" and short.endswith("e"))):
         return True
+    if short.endswith("e") and long_ == f"{short[:-1]}ing":
+        return True  # "hire" / "hiring", "close" / "closing"
     shorter = len(short)
     common = 0
     for x, y in zip(a, b):
@@ -489,13 +500,30 @@ def _spell_dates(text: str) -> str:
     return text
 
 
+# Words that say a point is ANOTHER one beside an earlier one, not that one
+# again or revised: "Dev audits 2 MORE wards by Monday" after "Dev audits 3
+# wards by Friday", "SECOND flu clinic opens Thursday", "...for January TOO".
+# ("No more than 6 per shift" is a limit, not an addition. "2 extra nurses"
+# and "2 more nurses" say the same, so either both are additions or neither.)
+_ADDED_RE = re.compile(
+    r"\b(?:more(?!\s+than)|extra|another|additional|second|third|further|also|as well)\b"
+    r"|\btoo(?=\s*[.!;,]?\s*$)",
+    re.IGNORECASE,
+)
+
+
+def _adds_to(a: str, b: str) -> bool:
+    """Does one of the two say it is another one, and the other not?"""
+    return bool(_ADDED_RE.search(a)) != bool(_ADDED_RE.search(b))
+
+
 def _same_point(a: str, b: str, *, exacting: bool = False) -> bool:
     """Are two points the same point, reworded?
 
-    Never when their numbers differ ("covers Dec 24" and "covers Dec 26"), and
+    Never when their numbers differ ("covers Dec 24" and "covers Dec 26"),
     never when one says "not" and the other does not ("Approve overtime" and
-    "Do not approve overtime"): those are two decisions, however many other
-    words they share.
+    "Do not approve overtime"), and never when one says it is off ("...on
+    hold"): those are two, however many other words they share.
 
     ``exacting`` is for decisions, actions and open questions. One different
     significant word makes them two: "on weekdays" and "on weekends", "Tom
@@ -515,7 +543,11 @@ def _same_point(a: str, b: str, *, exacting: bool = False) -> bool:
         return False
     if _negated(a) != _negated(b):
         return False
+    if bool(_WITHDRAWN_RE.search(a)) != bool(_WITHDRAWN_RE.search(b)):
+        return False  # "Hire 2 night porters" / "Hiring 2 night porters on hold"
     if exacting:
+        if _adds_to(a, b):
+            return False  # "Hire 2 night porters", then "Hire 2 more night porters"
         only_a, only_b = _unmatched(wa, wb), _unmatched(wb, wa)
         if only_a and only_b:
             return False
@@ -735,11 +767,16 @@ def reconcile_map(
        and ward, a sum, count or one date changed): that is the old one
        reworded, overturned or revised, and the new one stands — as does one
        handed to someone else (_handed_on), or the model's own copy reworded
-       at the old one's minute, but never one said before it. Held to rule
-       6's line, a decision does not survive or vanish by whether the model
-       copied it ("weekdays" / "weekends" are two either way). A decision also gives way
-       to a question that asks it again ("still", "reconsider") or a point
-       that calls it off ("on hold"). Kept BESIDE its replacement (the
+       at the old one's minute (give or take two: _copied), but never a
+       change said before it. One that says it is ANOTHER ("2 more wards",
+       "second clinic") is never a revision, nor is one with a qualifier the
+       old lacks ("for ICU") unless it says it changes it ("moved", "now").
+       Held to rule 6's line, a decision does not survive or vanish by
+       whether the model copied it ("weekdays" / "weekends" are two either
+       way). A decision also gives way to a question or an action that asks
+       it again ("still", "revisit") or a point or a decision that calls it
+       off ("on hold", "cancelled"), in its own words, the figure perhaps
+       left out (_called_off). Kept BESIDE its replacement (the
        prompt asks the model to keep earlier decisions), a decision or action
        gives way to a later one revised by its owner or handed on, or asked
        again or called off (_taken_over). An open question or a plain point may go —
@@ -748,7 +785,9 @@ def reconcile_map(
        since the previous mark keeps the ones the model left out.
     6. Reworded duplicates collapse to one, the more important kind winning
        — never two whose numbers differ, nor one with "not" and one without,
-       nor two owners' decisions or actions (unless one names the other's
+       nor one "on hold" and one not, nor (decisions, actions, questions) one
+       that says it is another ("2 more") and one not, nor two owners'
+       decisions or actions (unless one names the other's
        owner: then it was handed on). Two decisions, actions or open
        questions that each have a word the other lacks are two ("weekdays" /
        "weekends", "Tom covers" / "Maria covers"); one that only adds detail
@@ -1222,8 +1261,19 @@ _REVISION_WORDS = frozenset(
     # The verbs a figure is set with: "capped at $2.1M" -> "raised to $2.3M"
     # is one cap, revised.
     "capped cap raised raise increased increase lowered lower reduced reduce "
-    "upped limited".split()
+    "upped limited shortened shorten lengthened lengthen trimmed trim expanded "
+    "expand".split()
 )
+# Said as a change of something said before, not as something new.
+_CHANGE_SAID_RE = re.compile(r"\b(?:now|instead|rather|no longer|any ?more)\b", re.IGNORECASE)
+
+
+def _said_as_change(a: str, b: str) -> bool:
+    """Does ``b`` say it changes ``a``: a revision word ``a`` lacks ("moved",
+    "raised", "instead"), or "now"?"""
+    if (_words(b) - _words(a)) & _REVISION_WORDS:
+        return True
+    return bool(_CHANGE_SAID_RE.search(b)) and not _CHANGE_SAID_RE.search(a)
 # What tells two wards, units or quarters apart, and so must NOT change in a
 # revision: "Ward 4B" and "Ward 5B", Q1 and Q2, ED and OR, "Room 12" and "Room
 # 14". A figure with a unit is not one ("$2.1M", "4bn", "3pm", "12th").
@@ -1287,9 +1337,16 @@ def _revised(a: str, b: str) -> bool:
     nights" → "Per diem staff cover Dec 23 nights instead"), not counting the
     words a revision is said with ("moved", "instead"). "Hire 2 night porters"
     and "Hire 3 day porters" are two decisions; so are "Cut agency spend by
-    10%" and "Cut overtime spend by 15%"."""
+    10%" and "Cut overtime spend by 15%".
+
+    Nor is it a revision when ``b`` says it is another one ("Dev audits 2 MORE
+    wards by Monday", "SECOND flu clinic opens Thursday"), or when either has
+    words the other lacks ("...12 hours a week FOR ICU", "...1 extra nurse ON
+    NIGHTS") and ``b`` does not say it changes ``a`` ("moved", "instead",
+    "now"): a model that kept both meant two, and reading the second as the
+    first revised deleted a true decision from the TV."""
     a, b = _spell_dates(a), _spell_dates(b)
-    if _codes(a) != _codes(b):
+    if _codes(a) != _codes(b) or _adds_to(a, b):
         return False
     wa, wb = _words(a), _words(b)
     fa = {w for w in wa if _is_figure(w)}
@@ -1307,6 +1364,8 @@ def _revised(a: str, b: str) -> bool:
     missing = _unmatched(short, other)
     if len(short) < 2:
         return not missing and not _unmatched(other, short)
+    if _unmatched(other, short) and not _said_as_change(a, b):
+        return False
     return not missing or (len(short) >= 4 and len(missing) <= 1)
 
 
@@ -1318,9 +1377,60 @@ _REOPENED_RE = re.compile(
 )
 _WITHDRAWN_RE = re.compile(
     r"\b(?:on hold|paused|postponed|deferred|withdrawn|cancell?ed|scrapped|shelved|"
-    r"suspended|reversed|overturned|rescinded|called off)\b",
+    r"suspended|reversed|overturned|rescinded|called off|lifted|no longer)\b",
     re.IGNORECASE,
 )
+# What a decision asked again is asked with ("Do we still NEED night
+# porters?"), and the when a postponement names ("on hold UNTIL April",
+# "deferred to NEXT QUARTER").
+_ASKED_WORDS = frozenset(
+    "need want worth ahead really until till notice pending later next week month "
+    "quarter year".split()
+)
+_WITHDRAWN_WORDS = frozenset(
+    "hold paused postponed deferred withdrawn cancelled canceled scrapped shelved "
+    "suspended reversed overturned rescinded called lifted longer".split()
+)
+
+
+def _takes_back(a: str, b: str, marker: re.Pattern) -> bool:
+    """Does ``b`` call ``a`` off or ask it again (``marker`` says which), in
+    ``a``'s words? The figure may be left out ("Hire 2 night porters" →
+    "Night porter hiring on hold"), never changed; ``b`` may say less than
+    ``a`` but nothing ``a`` does not ("Day porter hiring on hold" is another
+    hire), and must share at least two of its words."""
+    if not marker.search(b) or marker.search(a):
+        return False
+    a, b = _spell_dates(a), _spell_dates(b)
+    wa, wb = _words(a), _words(b)
+    if not _numbers(wb) <= _numbers(wa) or not _labels(b) <= _labels(a):
+        return False
+    ra = {w for w in wa - _numbers(wa) if w not in _CALENDAR}
+    rb = {w for w in wb - _numbers(wb) if w not in _CALENDAR}
+    rb -= _WITHDRAWN_WORDS | _ASKED_WORDS | {w for w in rb if _REOPENED_RE.fullmatch(w)}
+    if not ra or not rb or _unmatched(rb, ra):
+        return False
+    shared = len(rb - _unmatched(rb, ra))
+    return shared >= 2 and shared * 2 > min(len(ra), len(rb))
+
+
+def _called_off(old: MapPoint, new: MapPoint) -> bool:
+    """Is the decision ``old`` called off or asked again by ``new``: a point,
+    or a decision ("Night porter hiring cancelled"), that says it is off, or an
+    open question or an action that asks it again?"""
+    if old.kind != "decided":
+        return False
+    if new.kind in ("point", "decided"):
+        return _takes_back(old.text, new.text, _WITHDRAWN_RE) or (
+            new.kind == "point" and bool(_WITHDRAWN_RE.search(new.text))
+            and _about_same(old.text, new.text)
+        )
+    if new.kind == "open":
+        return _takes_back(old.text, new.text, _REOPENED_RE) or (
+            bool(_REOPENED_RE.search(new.text)) and _about_same(old.text, new.text)
+        )
+    # "Revisit night porter hiring in January": an action to decide it again.
+    return new.kind == "action" and _takes_back(old.text, new.text, _REOPENED_RE)
 
 
 def _same_owner(a: MapPoint, b: MapPoint) -> bool:
@@ -1330,42 +1440,52 @@ def _same_owner(a: MapPoint, b: MapPoint) -> bool:
 def _replaces(old: MapPoint, new: MapPoint) -> bool:
     """Does the model's ``new`` point stand in for the sticky ``old`` one it
     left out: the same kind about the same thing (reworded, overturned, or a
-    figure revised), or a decision asked again or called off? Never one said
-    before it: an older decision brought in by a merge does not undo a later
-    overturn."""
-    if new.at < old.at:
+    figure revised), or a decision asked again or called off? Never a change
+    said before it: an older decision brought in by a merge does not undo a
+    later overturn. The model's own copy of it, reworded, may be dated a
+    minute or two early, as copies are."""
+    earlier = new.at < old.at
+    if new.at < old.at - _SINCE_SLACK_MIN:
         return False
     if new.kind == old.kind:
         # Held to what makes two points ONE by rule 6, so a decision does not
         # survive or vanish by whether the model copied it: "on weekdays" and
         # "on weekends", Tom's and Maria's, ICU's and ED's are two either way.
-        if _handed_on(old, new):
+        if not earlier and _handed_on(old, new):
             return True
         if not _same_owner(old, new):
             return False
+        if _same_point(old.text, new.text, exacting=old.kind in _EXACTING):
+            return True
+        if earlier:
+            return _copied(old, new)
         if (
-            _same_point(old.text, new.text, exacting=old.kind in _EXACTING)
-            or _revised(old.text, new.text)
+            _revised(old.text, new.text)
             or _overturned(old.text, new.text)
+            or _called_off(old, new)
         ):
             return True
-        # The model's own copy of it, reworded as it was copied forward: dated
-        # to its minute, in the same ward or unit, with most of its words
-        # ("Tom covers the Dec 25 night" → "Tom takes the Dec 25 night shift",
-        # both at minute 3). Said later, it is new speech, held to the above.
-        return (
-            abs(new.at - old.at) <= _SINCE_SLACK_MIN
-            and _labels(old.text) == _labels(new.text)
-            and _codes(_spell_dates(old.text)) == _codes(_spell_dates(new.text))
-            and _about_same(old.text, new.text)
-        )
-    if old.kind != "decided":
-        return False
-    if new.kind == "open":
-        return bool(_REOPENED_RE.search(new.text)) and _about_same(old.text, new.text)
-    if new.kind == "point":
-        return bool(_WITHDRAWN_RE.search(new.text)) and _about_same(old.text, new.text)
-    return False
+        return _copied(old, new)
+    return not earlier and _called_off(old, new)
+
+
+def _copied(old: MapPoint, new: MapPoint) -> bool:
+    """Is ``new`` the model's own copy of ``old``, reworded as it was copied
+    forward: dated to its minute (give or take the slip copies have), in the
+    same ward or unit, with most of its words, and not another one ("Tom
+    covers the Dec 25 night" → "Tom takes the Dec 25 night shift", both at
+    minute 3)? Said later, it is new speech, held to _replaces' other tests."""
+    return (
+        abs(new.at - old.at) <= _SINCE_SLACK_MIN
+        and _labels(old.text) == _labels(new.text)
+        and _codes(_spell_dates(old.text)) == _codes(_spell_dates(new.text))
+        and not _adds_to(old.text, new.text)
+        # A copy keeps its "not" and its "on hold": _about_same counts
+        # neither, because it is also how an overturn is recognised.
+        and _negated(old.text) == _negated(new.text)
+        and bool(_WITHDRAWN_RE.search(old.text)) == bool(_WITHDRAWN_RE.search(new.text))
+        and _about_same(old.text, new.text)
+    )
 
 
 def _overturned(a: str, b: str) -> bool:
@@ -1425,15 +1545,11 @@ def _taken_over(old: MapPoint, new: MapPoint) -> bool:
     mean two ("covers the Dec 25 night" and "covers the Dec 25 day shift")."""
     if old.kind not in _STICKY or new.at <= old.at:
         return False
-    if new.kind == old.kind:
-        return (_same_owner(old, new) and _revised(old.text, new.text)) or _handed_on(old, new)
-    if old.kind != "decided":
-        return False
-    if new.kind == "open":
-        return bool(_REOPENED_RE.search(new.text)) and _about_same(old.text, new.text)
-    if new.kind == "point":
-        return bool(_WITHDRAWN_RE.search(new.text)) and _about_same(old.text, new.text)
-    return False
+    if new.kind == old.kind and (
+        (_same_owner(old, new) and _revised(old.text, new.text)) or _handed_on(old, new)
+    ):
+        return True
+    return _called_off(old, new)
 
 
 def _superseded_out(sticky: list[MapPoint], given: list[MapPoint], old_points: list[MapPoint]) -> list[MapPoint]:

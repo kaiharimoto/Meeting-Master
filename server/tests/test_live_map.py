@@ -1296,8 +1296,15 @@ def test_the_whole_rebuild_fits_a_small_window_whatever_the_script(monkeypatch):
         for i in range(16)
     ]
     prev = TimelineMap.model_validate({"subjects": subjects, "upTo": 100})
+    # Pinned, not read from whatever an earlier test saved: with this answer
+    # size, 3624 is the smallest NUM_CTX the setup page accepts.
+    from app.setup.routes import min_context
+
+    answer = 1600
+    assert min_context({"LIVE_MAP": "true", "LIVE_MAP_REBUILD_NUM_PREDICT": answer},
+                       Settings(BEARER_TOKEN="x")) == 3624
     for num_ctx in (3624, 4096, 8192):
-        settings = Settings(NUM_CTX=num_ctx, BEARER_TOKEN="x")
+        settings = Settings(NUM_CTX=num_ctx, LIVE_MAP_REBUILD_NUM_PREDICT=answer, BEARER_TOKEN="x")
         window = livemap.tail_within(("[99] " + "会" * 50 + " ") * 400, livemap.prompt_budget(settings)[0])
         names = [f"Attendee number {i} " + "名" * 10 for i in range(50)]
         asyncio.run(livemap.run_map(window, names, prev, 110, settings))
@@ -2505,3 +2512,105 @@ def test_rule5_a_copy_reworded_at_its_own_minute_is_the_same_decision(new_at, ke
     out = _reconcile(prev, [_subj("s1", "Holiday", [0, 22],
                                   _pt("decided", "Tom takes the Dec 25 night shift", new_at, who="Tom"))], up_to=30)
     assert [p.text for p in _by_id(out)["s1"].points] == kept
+
+
+# ---- Round 9: another one is not a revision; copies slip; things called off --
+
+@pytest.mark.parametrize("kind,old,new,who", [
+    ("action", "Dev audits 3 wards by Friday", "Dev audits 2 more wards by Monday", "Dev"),
+    ("decided", "Flu clinic opens Tuesday", "Second flu clinic opens Thursday", ""),
+    ("decided", "Open 4 step-down beds in January", "Open 6 more step-down beds in March", ""),
+    ("decided", "Hire 2 night porters", "Hire 2 more night porters next quarter", ""),
+    ("decided", "Ward 4B gets 2 extra nurses", "Ward 4B gets 1 extra nurse on nights", ""),
+    ("decided", "Overtime capped at 10 hours a week", "Overtime capped at 12 hours a week for ICU", ""),
+])
+@pytest.mark.parametrize("kept", [True, False], ids=["model-kept-both", "model-forgot-the-first"])
+def test_rule5_another_one_is_not_the_first_revised(kind, old, new, who, kept):
+    """Found by review: read as a revision of the first, a second, true
+    decision deleted it from the TV ("history on the TV is history"). "More",
+    "second", or a qualifier the first lacks ("for ICU", "on nights"), said
+    without "moved", "instead" or "now", is another one."""
+    prev = _map(_subj("s1", "Topic", [5], _pt(kind, old, 8, who=who)), up_to=20)
+    pts = ([_pt(kind, old, 8, who=who)] if kept else []) + [_pt(kind, new, 26, who=who)]
+    out = _reconcile(prev, [_subj("s1", "Topic", [5, 25], *pts)], up_to=30)
+    assert [p.text for p in _by_id(out)["s1"].points] == [old, new]
+
+
+@pytest.mark.parametrize("kind,old,new,who", [
+    ("action", "Omar reviews the CT backlog weekly", "Omar to review the CT backlog every week", "Omar"),
+    ("action", "Priya drafts the escalation policy", "Priya to write the escalation policy", "Priya"),
+    ("decided", "Maria covers Dec 26", "Maria takes the Dec 26 shift", "Maria"),
+    ("decided", "Ward 4B gets 2 extra nurses", "2 more nurses for Ward 4B", ""),
+])
+@pytest.mark.parametrize("slip", [-2, -1, 0, 1])
+def test_rule5_the_models_copy_dated_a_minute_early_is_still_its_copy(kind, old, new, who, slip):
+    """Found by review: a reworded copy dated a minute before the original was
+    read as said BEFORE it, so the original came back beside it and the
+    duplicate pushed a real point off the subject."""
+    prev = _map(_subj("s1", "Topic", [30], _pt(kind, old, 36, who=who)), up_to=40)
+    out = _reconcile(prev, [_subj("s1", "Topic", [30], _pt(kind, new, 36 + slip, who=who))], up_to=50)
+    assert [p.text for p in _by_id(out)["s1"].points] == [new]
+
+
+def test_rule5_a_minute_early_is_a_copy_never_an_older_decision_undoing_a_later_one():
+    """The slip is for copies only: "Approve overtime" brought back a minute
+    before the "not" that overturned it does not overturn the overturn."""
+    prev = _map(_subj("s1", "Overtime", [30], _pt("decided", "Do not approve weekend overtime", 36)), up_to=40)
+    out = _reconcile(prev, [_subj("s1", "Overtime", [30], _pt("decided", "Approve weekend overtime", 35))], up_to=50)
+    texts = [p.text for p in _by_id(out)["s1"].points]
+    assert "Do not approve weekend overtime" in texts
+
+
+@pytest.mark.parametrize("kind,new", [
+    ("point", "Night porter hiring on hold"),
+    ("point", "Night porter hires paused"),
+    ("point", "Porter hiring postponed to April"),
+    ("point", "Night porter hiring on hold until April"),
+    ("decided", "Night porter hiring cancelled"),
+    ("decided", "Night porter hiring on hold"),
+    ("open", "Do we still need night porters?"),
+    ("action", "Revisit night porter hiring in January"),
+])
+@pytest.mark.parametrize("kept", [True, False], ids=["model-kept-both", "model-dropped-it"])
+def test_rule5_a_decision_called_off_in_other_words_is_no_longer_decided(kind, new, kept):
+    """Found by review: only a withdrawal that repeated the figure ("Hiring 2
+    night porters on hold") was recognised, and only as a point. Kept beside
+    it, the TV still said "Decided: Hire 2 night porters"; and the subject's
+    3-point cap then pushed the hold itself off."""
+    old = "Hire 2 night porters"
+    prev = _map(_subj("s1", "Night porters", [24], _pt("decided", old, 27),
+                      _pt("action", "HR posts porter job ads", 29, who="HR")), up_to=40)
+    pts = ([_pt("decided", old, 27)] if kept else []) + [
+        _pt("action", "HR posts porter job ads", 29, who="HR"), _pt(kind, new, 47)]
+    out = _reconcile(prev, [_subj("s1", "Night porters", [24, 46], *pts)], up_to=50)
+    texts = [p.text for p in _by_id(out)["s1"].points]
+    assert old not in texts and new in texts
+
+
+@pytest.mark.parametrize("new", [
+    "December leave freeze on hold",
+    "December leave freeze cancelled",
+    "Leave freeze lifted",
+])
+def test_rule5_frozen_and_freeze_are_one_freeze(new):
+    prev = _map(_subj("s1", "Leave freeze", [38], _pt("decided", "Annual leave frozen for December", 40)), up_to=45)
+    out = _reconcile(prev, [_subj("s1", "Leave freeze", [38, 50], _pt("decided", new, 52))], up_to=55)
+    assert [p.text for p in _by_id(out)["s1"].points] == [new]
+
+
+@pytest.mark.parametrize("new", [
+    "Day porter hiring on hold",        # another hire
+    "2 day porters on hold",            # another figure's worth
+])
+def test_rule5_something_else_called_off_leaves_the_decision(new):
+    old = "Hire 2 night porters"
+    prev = _map(_subj("s1", "Porters", [24], _pt("decided", old, 27)), up_to=40)
+    out = _reconcile(prev, [_subj("s1", "Porters", [24, 46], _pt("decided", old, 27), _pt("point", new, 47))],
+                     up_to=50)
+    assert [p.text for p in _by_id(out)["s1"].points] == [old, new]
+
+
+def test_the_map_prompt_asks_for_a_changed_decision_to_be_replaced():
+    from app.pipeline import livemap
+
+    assert "a decision once changed or called off" in livemap.MAP_SYSTEM_PROMPT

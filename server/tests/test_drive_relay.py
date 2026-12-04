@@ -1255,3 +1255,25 @@ def test_a_restart_answer_to_an_upload_read_fine_keeps_its_30_days(relay, google
     assert answer(google, rid)[0] == 503
     res = next(f for f in google.by_kind("res") if f["appProperties"].get("rid") == rid)
     assert res["appProperties"].get("keep") == "job"
+
+
+def test_an_upload_to_drive_that_never_gets_further_gives_up_after_six_tries(google, client, small_parts, no_waiting):
+    """Six tries in a row with nothing more arriving, as on the laptop: then
+    the answer's upload fails, and the cycle after tries the answer again."""
+    big = {"detail": "y" * (600 * 1024)}
+    rid = laptop_rid()
+    real = google.handle
+    pieces = []
+
+    def refuse(request):
+        if request.method == "PUT" and "upload_id" in str(request.url):
+            if not request.headers.get("content-range", "").startswith("bytes */"):
+                pieces.append(1)
+            return httpx.Response(503, json={"error": {"code": 503, "message": "Backend Error",
+                                                       "errors": [{"reason": "backendError"}]}})
+        return real(request)
+
+    google.handle = refuse
+    with pytest.raises(gdrive.DriveError, match="kept failing"):
+        asyncio.run(_upload_answer(google, rid, big))
+    assert len(pieces) == 6
