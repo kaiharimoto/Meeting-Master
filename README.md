@@ -198,6 +198,12 @@ Import AI output** brings its JSON reply back for the PDF
 (see docs/TROUBLESHOOTING.md). Away from the home server (v0.23.0+)?
 **Load transcript…** takes a transcript you made yourself
 (.txt/.srt/.vtt/whisper .json) and the AI prompt is then built on the laptop.
+Where the laptop cannot reach the home PC at all (Tailscale blocked at work)
+but both can reach Google Drive (v0.24.0+), the recording can go **through
+Drive**: the laptop leaves it in a **Notation** folder, the home PC picks it
+up on its own, transcribes it and writes the notes, and the laptop tells you
+when they are ready — see docs/SETUP_DRIVE.md, including its note on patient
+information.
 
 **Updates are automatic** (v0.2.1+): the home server watches GitHub for new
 releases (add a read-only GitHub token on its dashboard while the repo is
