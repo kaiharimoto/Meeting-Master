@@ -393,8 +393,10 @@ still exists (`ipc.js` stops the map before the transcriber), and sends it as
 one more rebuild; the header reads *Map up to … · adding the last minutes*
 meanwhile. A rebuild in flight at Stop lands after all — it is this meeting's
 map — and the closing one goes on from where it stopped, or from the mark if
-it failed. It takes the GPU lock like any ask and never queues for it — but
-first it waits for any Now or questions ask that Stop walked away from to
+it failed. It takes the GPU lock like any ask and never queues for it — a
+busy GPU (409) is tried again up to three times, thirty seconds apart
+(`CLOSING_BUSY_TRIES`, `BUSY_RETRY_MS`), and a meeting started meanwhile
+ends the tries — but first it waits for any Now or questions ask that Stop walked away from to
 come back (`liveGpuLock.whenSettled`, bounded by that ask's own time limit —
 the home server's, with Google Drive's slack on top — never a fixed figure),
 so it is never sent beside one. Its
@@ -413,10 +415,11 @@ never mapped. `run_map` now reads `subjects` in any capitalisation, one object
 down (`{"map": {"subjects": [...]}}`) or as the whole answer, and answers 502
 *the AI's answer held no map* when there is none, or when it lists none while
 a map exists — or lists nothing usable: a subject with neither a title (read
-from "title", "name" or "topic") nor the id of one already on the map, such
-as `{"subjects": [{}]}`. The laptop's mark moves only when a rebuild lands, so the next
-rebuild reads the same speech again, and the window says so. (An empty first
-map is an answer: nothing worth mapping has been said yet.)
+from "title", "name", "topic" or "subject") nor the id of one already on the
+map, such as `{"subjects": [{}]}` — on the first rebuild as on any other.
+The laptop's mark moves only when a rebuild lands, so the next rebuild reads
+the same speech again, and the window says so. (An empty first LIST is an
+answer: nothing worth mapping has been said yet.)
 
 **The map is rebuilt whole, not patched.** v0.22.0 sent the model a digest and
 took back a list of changes. That kept ids stable, but a diff format can only
@@ -478,7 +481,8 @@ every answer against the previous map before it leaves, deterministically:
    markers, and a small model copies them loosely) with a previous subject the
    answer otherwise left out, **and** either a point it copied (dated before
    the previous mark, or to the old point's own minute give or take the slip
-   of a copy — a point said since is the new subject's own), or most
+   of a copy, two minutes early or one late — a point said since is the new
+   subject's own), or most
    of its title ("Contract labor costs" → "Agency and contract labor"): the
    model renamed it and handed it a new id too, and without this the TV showed
    it twice, the copy as a chapter at a minute nothing was said. With new
@@ -491,7 +495,9 @@ every answer against the previous map before it leaves, deterministically:
    took that subject over — "Pharmacy budget review" at, or a minute off,
    "Agency nurse spend"'s minute erased Agency's title and points and showed
    its decision under Pharmacy. The same holds under the old subject's own
-   id. One that lists the old minute AND a new one ("PTO approval backlog" at
+   id, and for a visit at exactly the old minute: a shared visit is a shared
+   past only if every point the proposal dates in that past is one the old
+   subject said. One that lists the old minute AND a new one ("PTO approval backlog" at
    11 and 20 for "Vacation requests" at 11) is the old subject renamed and
    come back; the words alone cannot tell that from a new subject that
    copied the old minute, and it is read as the rename. A subject the last rebuild caught as it began, with nothing said
@@ -530,7 +536,12 @@ every answer against the previous map before it leaves, deterministically:
    or that takes it back: "not" added or removed, the same ward, unit and
    figures, and all of its words still there, or all but one when it has four
    or more ("Tom will not cover Dec 25; Ana will" for "Tom covers the Dec 25
-   night"). Then the new one stands, one for one. Rule 5 holds the same line
+   night") — left out, never replaced by another: "Radiology budget not
+   approved for Q1" is another budget than "Pharmacy budget approved for
+   Q1", "… for night porters" other staff than "… for night nurses", and
+   "Maria will not cover the Dec 25 night" Maria's, not Tom's. (A new owner
+   named for it, "…; Ana will", is a hand-on, not another thing.) Then the
+   new one stands, one for one. Rule 5 holds the same line
    as rule 6, so a decision does not survive or vanish by whether the model
    copied it: "Approve overtime for weekdays" and "… for weekends", Tom's and
    Maria's night shifts, ICU's and ED's agency nurses, "night porters" and
@@ -539,7 +550,11 @@ every answer against the previous map before it leaves, deterministically:
    is the model's own copy reworded as it carried it forward, dated to the
    old one's minute (give or take the overlap, either way: copies are often
    dated a minute or two early), in the same ward or unit, with the same
-   figures, the same "not" and "on hold", and more than half the words: "Tom
+   figures, the same "not" ("no longer" is one), no "on hold" it did not
+   have, no "another" or "second", and more than half the words — a
+   quantity word is how either may be put ("Add a triage nurse in the ED" →
+   "ED gets a triage nurse"), and one already off may say so in other words
+   ("Visitor restrictions lifted" → "… restrictions end"): "Tom
    covers the Dec 25 night" back as "Tom takes the Dec 25 night shift", both
    at minute 3, is one decision; said twenty minutes later, it is new speech,
    and two. So does one with a
@@ -593,7 +608,12 @@ every answer against the previous map before it leaves, deterministically:
    we still need night porters?"), an action to decide it again ("Revisit
    night porter hiring in January"), or a point or a decision that calls it
    off ("Night porter hiring on hold", "… cancelled", "Leave freeze
-   lifted"), in its own words: the figure may be left out but not changed,
+   lifted"), in its own words: the figure may be left out but not changed —
+   nor its month or day ("January leave freeze lifted" is another freeze
+   than December's, "Sunday … opening on hold" only Sunday's; a month added
+   to a decision that named none is when it is looked at again, "Revisit
+   night porter hiring in January", and "on hold until April" says how
+   long) —
    the call-off may say less than the decision but nothing it does not ("Day
    porter hiring on hold" is another hire), and at least two words are
    shared ("hire"/"hiring" and "frozen"/"freeze" are one word). Not caught:

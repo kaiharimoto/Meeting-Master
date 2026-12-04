@@ -1288,3 +1288,20 @@ test('a point that already names its owner does not name them twice', async ({ p
   expect(texts).toContain('Prof. Okafor: Prof. Lee chairs the teaching round');
   expect(texts).toContain('Sister Okafor: Sister Mary runs the ward round');
 });
+
+test("only the owner's name, before a comma and capitalised, names them", async ({ page }) => {
+  // Found by review (round 10): neither rule was held by a test. "Ward"
+  // after the comma, or a lowercase "pharmacy", is no name, and reading
+  // either as one left the point with no owner at all.
+  const P = (kind, text, at, who) => ({ kind, text, at, short: '', who, link: '' });
+  await boot(page, state({
+    map: { upTo: 20, subjects: [{ id: 's1', title: 'Pharmacy stock', visits: [0], points: [
+      P('action', 'Post the Ward 5 rota', 3, 'Kim, Ward Manager'),
+      P('action', 'Check the pharmacy stock', 4, 'Raj from pharmacy'),
+    ] }] },
+    now: null,
+  }));
+  const texts = await page.locator('.ch .pt').evaluateAll((els) => els.map((e) => e.textContent.trim()));
+  expect(texts).toContain('Kim, Ward Manager: Post the Ward 5 rota');
+  expect(texts).toContain('Raj from pharmacy: Check the pharmacy stock');
+});

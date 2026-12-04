@@ -56,6 +56,15 @@ const DETAIL = {
   409: "The home server's GPU is busy processing another meeting (transcribing) — live suggestions resume when it finishes.",
   503: 'The meeting map is turned off on this server.',
 };
+// The route's 502 for an answer with no map in it (routes/live.py wraps
+// livemap's MapAnswerError as "Meeting map failed: …").
+const NO_MAP = "Meeting map failed: the AI's answer held no map (it listed no usable subjects)";
+const noMapError = () => {
+  const err = new Error(`Home server returned 502 while asking for the live map — ${JSON.stringify({ detail: NO_MAP })}`);
+  err.status = 502;
+  err.detail = NO_MAP;
+  return err;
+};
 const httpError = (status, what = 'asking for the meeting map') => {
   const detail = DETAIL[status] || 'Internal Server Error';
   const err = new Error(`Home server returned ${status} while ${what} — ${JSON.stringify({ detail })}`);
@@ -312,6 +321,31 @@ test('a retry keeps the busy or failed line up until it works: no blank line whi
   assert.equal(h.last().status.state, 'listening');
 });
 
+test('with nothing left to send at Stop, a meeting with no map still says why', async (t) => {
+  // Found by review (round 10): the no-closing branch's wording (busy, or the
+  // last failure's reason) was never reached by a test.
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  let h = load();
+  await startLoops(h);
+  h.say(900);
+  h.replies.map.push(new TypeError('fetch failed'));
+  await advance(t, 5 * MIN);
+  h.draft.active = false; // nothing to send: the transcriber had already gone
+  h.liveMap.stop();
+  await settle();
+  assert.equal(h.last().status.message, 'The meeting ended before a map could be built (home server not reachable).');
+
+  h = load();
+  await startLoops(h);
+  h.say(900);
+  h.replies.map.push(httpError(409));
+  await advance(t, 5 * MIN);
+  h.draft.active = false;
+  h.liveMap.stop();
+  await settle();
+  assert.equal(h.last().status.message, 'The meeting ended before a map could be built: the home server was busy with other work.');
+});
+
 test('a meeting that ends with no map says why, and never "turn on Live transcript"', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
   let h = load();
@@ -479,11 +513,24 @@ test('a closing rebuild whose AI answered without a map promises no next update'
   h.say(900);
   await advance(t, 5 * MIN);
   h.say(700);
-  h.replies.map.push(httpError(502, 'asking for the live map'));
+  h.replies.map.push(noMapError());
   h.liveMap.stop();
   await settle();
-  assert.match(h.last().status.message, /could not be added to the map \(the AI/);
+  // Found by review (round 10): this test used a generic 502, so it never
+  // reached the "held no map" wording it is named for.
+  assert.match(h.last().status.message, /\(the AI answered without a map\)/);
   assert.doesNotMatch(h.last().status.message, /next update/);
+});
+
+test('a rebuild whose AI answered without a map mid-meeting says the next update reads it again', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const h = load();
+  await startLoops(h);
+  h.say(900);
+  h.replies.map.push(noMapError());
+  await advance(t, 5 * MIN);
+  assert.match(h.last().status.message, /the AI answered without a map — the next update reads the same speech again/);
+  h.liveMap.stop();
 });
 
 test('a rebuild in flight at Stop lands, and the closing one goes on from where it stopped', async (t) => {
@@ -659,6 +706,15 @@ test('a closing rebuild waits no longer than any ask could still be out', async 
   assert.equal(h.calls.map.length, rebuilt + 1);
 });
 
+// The next meeting's transcriber: a fresh draft with nothing said yet, so
+// any map ask after this is the LAST meeting's.
+function nextMeeting(h) {
+  h.draft.text = '';
+  h.draft.marks = [];
+  h.draft.startedAt = Date.now();
+  h.draft.active = true;
+}
+
 test('a closing rebuild waiting out a busy GPU gives way to the next meeting', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
   const h = load();
@@ -670,12 +726,42 @@ test('a closing rebuild waiting out a busy GPU gives way to the next meeting', a
   h.liveMap.stop();
   await settle();
   const asked = h.calls.map.length;
+  nextMeeting(h);
   h.liveMap.start();
   await settle();
-  await advance(t, 30000);
-  assert.ok(h.calls.map.every((c, i) => i < asked || c.payload.previous === null),
-    'nothing more of the last meeting was asked about');
+  const shown = h.events.length;
+  await advance(t, 3 * 30000);
+  // Found by review (round 10): this checked only that later asks carried no
+  // map, which the closing's own retry also passed once start() had cleared
+  // it. The retry must not go out at all, nor say "ended" over the new one.
+  assert.equal(h.calls.map.length, asked, 'nothing more of the last meeting was asked about');
+  assert.ok(h.events.slice(shown).every((e) => e.status.state !== 'stopped'), 'nor did it say the meeting ended');
   assert.equal(h.liveMap.getState().map, null);
+  h.liveMap.stop();
+});
+
+test('a closing rebuild held for an abandoned ask gives way to a meeting started meanwhile', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const h = load();
+  await startLoops(h);
+  h.say(900);
+  await advance(t, 5 * MIN);
+  const rebuilt = h.calls.map.length;
+  h.say(700);
+  const questions = gpuLock.tryAcquire('questions');
+  gpuLock.abandon(questions);
+  h.liveMap.stop();
+  await settle();
+  assert.equal(h.calls.map.length, rebuilt, 'held for the questions ask');
+  nextMeeting(h);
+  h.liveMap.start();
+  await settle();
+  const shown = h.events.length;
+  gpuLock.release(questions);
+  await settle();
+  await advance(t, 30000);
+  assert.equal(h.calls.map.length, rebuilt, 'the last meeting is not asked about once the ask settles');
+  assert.ok(h.events.slice(shown).every((e) => e.status.state !== 'stopped'));
   h.liveMap.stop();
 });
 

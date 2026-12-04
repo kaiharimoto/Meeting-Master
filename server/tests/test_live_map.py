@@ -2251,6 +2251,52 @@ def test_a_first_answer_with_no_map_in_it_fails_too(client, monkeypatch):
     assert "held no map" in resp.json()["detail"]
 
 
+@pytest.mark.parametrize("answer", [
+    {"subjects": [{}]},
+    {"subjects": ["not a subject", 42]},
+    {"subjects": [{"points": [_pt("decided", "Tom takes Dec 25", 3)]}]},
+])
+def test_a_first_answer_listing_no_usable_subject_fails_too(client, monkeypatch, answer):
+    """Found by review (round 10): the usable-subject check ran only once a
+    map existed, so a first answer of {"subjects": [{}]} came back as an empty
+    map with its mark moved on, and the first minutes were never mapped. An
+    empty LIST is still an answer at the start: nothing worth mapping yet."""
+    from app.pipeline import extract
+
+    async def fake(client_, settings, system, user, **kw):
+        return answer
+
+    monkeypatch.setattr(extract._ollama, "chat_json", fake)
+    resp = client.post("/live/map", json=_payload(), headers=AUTH)
+    assert resp.status_code == 502, resp.text
+    assert "held no map" in resp.json()["detail"]
+
+
+@pytest.mark.parametrize("key", ["title", "name", "topic", "subject"])
+def test_a_first_answer_naming_its_title_another_way_is_a_map(client, monkeypatch, key):
+    from app.pipeline import extract
+
+    async def fake(client_, settings, system, user, **kw):
+        return {"subjects": [{"id": "s1", key: "Holiday cover", "visits": [1],
+                              "points": [_pt("decided", "Tom covers Dec 25", 2)]}]}
+
+    monkeypatch.setattr(extract._ollama, "chat_json", fake)
+    resp = client.post("/live/map", json=_payload(), headers=AUTH)
+    assert resp.status_code == 200, resp.text
+    assert [s["title"] for s in resp.json()["subjects"]] == ["Holiday cover"]
+
+
+def test_an_empty_first_list_is_an_answer(client, monkeypatch):
+    from app.pipeline import extract
+
+    async def fake(client_, settings, system, user, **kw):
+        return {"subjects": []}
+
+    monkeypatch.setattr(extract._ollama, "chat_json", fake)
+    resp = client.post("/live/map", json=_payload(), headers=AUTH)
+    assert resp.status_code == 200, resp.text
+
+
 def test_rule3_a_new_subject_with_no_visits_and_nothing_shared_is_not_a_rename():
     prev = _map(*_VAC_PREV, up_to=20)
     out = _reconcile(prev, [_subj("s3", "Parking garage", [], _pt("point", "Level 2 shut", 24)),
@@ -2876,3 +2922,153 @@ def test_rule5_a_bound_is_not_an_overturn_but_a_not_still_is():
     assert not _negated("Discharge letters out no later than noon")
     assert _negated("No float nurses on nights")
     assert _negated("Do not approve weekend overtime")
+
+
+# ---- Round 10 (facts): another thing in its place; copies; months; exact visits
+
+@pytest.mark.parametrize("old,ow,new", [
+    ("Tom covers the Dec 25 night", "", "Maria will not cover the Dec 25 night"),
+    ("Tom covers the Dec 25 night", "Tom", "Maria will not cover the Dec 25 night"),
+    ("Pharmacy budget approved for Q1", "", "Radiology budget not approved for Q1"),
+    ("Renew catering contract for one year", "", "Do not renew cleaning contract for one year"),
+    ("Approve overtime for night nurses", "", "Do not approve overtime for night porters"),
+    ("Book agency nurses for ICU nights", "", "Do not book agency porters for ICU nights"),
+    ("Hire two pharmacy technicians", "", "Do not hire two radiology technicians"),
+    ("Open the discharge lounge at 9am", "", "Do not open the staff lounge at 9am"),
+])
+@pytest.mark.parametrize("copied", [True, False], ids=["model-kept-it", "model-dropped-it"])
+def test_rule5_a_no_for_another_thing_in_its_place_leaves_the_decision(old, ow, new, copied):
+    """Found by review (round 10): rule 5 let an overturn leave out one word
+    of four, so "Radiology budget not approved" retired "Pharmacy budget
+    approved" — and, once overturns also acted on the keep path, even when
+    the model kept it. Decisions seldom carry a who, so the word is all that
+    tells them apart; rule 6 calls them two, and so does rule 5 now."""
+    prev = _map(_subj("s1", "Planning", [0], _pt("decided", old, 3, **({"who": ow} if ow else {}))), up_to=20)
+    pts = ([_pt("decided", old, 3, **({"who": ow} if ow else {}))] if copied else []) + [_pt("decided", new, 23)]
+    out = _reconcile(prev, [_subj("s1", "Planning", [0, 22], *pts)], up_to=30)
+    assert [p.text for p in out.subjects[0].points] == [old, new]
+
+
+@pytest.mark.parametrize("old,who,copy", [
+    ("Tom no longer covers Dec 25", "Tom", "Tom will not cover Dec 25"),
+    ("Tom will not cover Dec 25", "Tom", "Tom no longer covers Dec 25"),
+    ("Add a triage nurse in the ED", "", "Triage nurse for the ED approved"),
+    ("Add a triage nurse in the ED", "", "ED gets a triage nurse"),
+    ("Add two night nurses to Ward 4B", "", "Two night nurses for Ward 4B"),
+    ("Hire two more night porters", "", "Two night porters to be hired"),
+    ("Visitor restrictions lifted on Ward 4B", "", "Ward 4B visitor restrictions end"),
+    ("Night porter hiring paused", "", "Night porter hiring on hold"),
+])
+def test_rule5_the_models_copy_at_its_own_minute_shows_once(old, who, copy):
+    """Found by review (round 10): a copy at the decision's own minute had to
+    match its quantity words ("add", "more") and its "no longer", so ordinary
+    rewordings showed twice and, in a full subject, pushed a real decision
+    off the TV. A copy that names an earlier one ("another") or adds an "on
+    hold" is still not a copy."""
+    kw = {"who": who} if who else {}
+    prev = _map(_subj("s1", "Staffing", [0], _pt("decided", "Maria covers Dec 26", 1, who="Maria"),
+                      _pt("decided", old, 3, **kw), _pt("decided", "Staff parking moves to Lot C", 5)), up_to=20)
+    out = _reconcile(prev, [_subj("s1", "Staffing", [0], _pt("decided", "Maria covers Dec 26", 1, who="Maria"),
+                                  _pt("decided", copy, 3, **kw), _pt("decided", "Staff parking moves to Lot C", 5))],
+                     up_to=30)
+    assert [p.text for p in out.subjects[0].points] == ["Maria covers Dec 26", copy, "Staff parking moves to Lot C"]
+
+
+@pytest.mark.parametrize("old,new", [
+    ("Add a triage nurse in the ED", "Add another triage nurse in the ED"),
+    ("Add a triage nurse in the ED", "Also add a triage nurse in the ED"),
+    ("Hire 2 night porters", "Night porter hiring on hold"),
+])
+def test_rule5_another_or_an_on_hold_a_minute_early_is_no_copy(old, new):
+    """The two things a copy never does: name an earlier one, or call off
+    what it copies. Dated a minute before the decision, either is no copy,
+    and a change said before a decision never undoes it."""
+    prev = _map(_subj("s1", "Staffing", [0], _pt("decided", old, 6)), up_to=20)
+    out = _reconcile(prev, [_subj("s1", "Staffing", [0], _pt("decided", new, 5))], up_to=30)
+    assert sorted(p.text for p in out.subjects[0].points) == sorted([old, new])
+
+
+@pytest.mark.parametrize("old,kind,new", [
+    ("Annual leave frozen for December", "point", "January leave freeze lifted"),
+    ("Open the discharge lounge at 9am", "point", "Sunday discharge lounge opening on hold"),
+    ("Badge go-live set for Jan 12", "point", "Feb badge go-live on hold"),
+    ("Theatre lists cut on Friday", "point", "Monday theatre list cuts cancelled"),
+    ("Weekend discharges start in January", "open", "Do weekend discharges still start in March?"),
+])
+@pytest.mark.parametrize("copied", [True, False], ids=["model-kept-it", "model-dropped-it"])
+def test_rule5_a_call_off_for_another_month_or_day_leaves_the_decision(old, kind, new, copied):
+    """Found by review (round 10): call-offs ignored months and weekdays, so
+    January's freeze lifted retired December's. The figure may be left out,
+    never changed — and a month or day is a figure."""
+    prev = _map(_subj("s1", "Planning", [0], _pt("decided", old, 3)), up_to=20)
+    pts = ([_pt("decided", old, 3)] if copied else []) + [_pt(kind, new, 23)]
+    out = _reconcile(prev, [_subj("s1", "Planning", [0, 22], *pts)], up_to=30)
+    assert old in [p.text for p in out.subjects[0].points]
+
+
+@pytest.mark.parametrize("old,kind,new", [
+    ("Annual leave frozen for December", "point", "Leave freeze lifted"),
+    ("Annual leave frozen for December", "point", "December leave freeze lifted"),
+    ("Annual leave frozen for December", "point", "Dec leave freeze lifted"),
+    ("Hire 2 night porters", "point", "Night porter hiring on hold until April"),
+    ("Hire 2 night porters", "action", "Revisit night porter hiring in January"),
+])
+def test_rule5_a_call_off_may_leave_its_month_out_or_say_until_when(old, kind, new):
+    prev = _map(_subj("s1", "Planning", [0], _pt("decided", old, 3)), up_to=20)
+    out = _reconcile(prev, [_subj("s1", "Planning", [0, 22], _pt(kind, new, 23, **(
+        {"who": "Dev"} if kind == "action" else {})))], up_to=30)
+    assert [p.text for p in out.subjects[0].points] == [new]
+
+
+@pytest.mark.parametrize("sid", ["s1", "s3"])
+@pytest.mark.parametrize("first", [True, False], ids=["new-listed-first", "new-listed-second"])
+def test_rule3_an_exact_shared_visit_with_another_subjects_point_is_a_new_subject(sid, first):
+    """Found by review (round 10): rule 3's exception (a point dated in the
+    past that the old subject never said) held for a visit a minute off, but
+    not for the SAME minute under the old id, so "Pharmacy budget review"
+    took "Holiday cover" over and its decisions went to the wrong title."""
+    prev = _map(_subj("s1", "Holiday cover", [0], _pt("decided", "Tom covers the Dec 25 night", 2, who="Tom"),
+                      _pt("decided", "Maria covers Dec 26", 3, who="Maria")),
+                _subj("s2", "Agency nurse spend", [6], _pt("decided", "Cap agency at 10 shifts a week", 9)),
+                up_to=20)
+    new = _subj(sid, "Pharmacy budget review", [0], _pt("decided", "Pharmacy budget approved for Q1", 0))
+    agency = _subj("s2", "Agency nurse spend", [6], _pt("decided", "Cap agency at 10 shifts a week", 9))
+    out = _reconcile(prev, [new, agency] if first else [agency, new], up_to=30)
+    titles = {s.title: [p.text for p in s.points] for s in out.subjects}
+    assert titles["Holiday cover"] == ["Tom covers the Dec 25 night", "Maria covers Dec 26"]
+    assert titles["Pharmacy budget review"] == ["Pharmacy budget approved for Q1"]
+
+
+# ---- Round 10 (facts): documented rules no test held
+
+def test_rule5_a_hand_on_names_who_had_it_and_needs_no_who_of_its_own():
+    """A hand-on points away from the old owner by name ("instead of Tom");
+    the model leaving the new owner's who off does not make it Tom's own."""
+    prev = _map(_subj("s1", "Holiday coverage", [0], _pt("decided", "Tom takes the Dec 25 night shift", 3, who="Tom")),
+                up_to=20)
+    out = _reconcile(prev, [_subj("s1", "Holiday coverage", [0, 22],
+                                  _pt("decided", "Ana covers Dec 25 instead of Tom", 23))], up_to=30)
+    assert [p.text for p in out.subjects[0].points] == ["Ana covers Dec 25 instead of Tom"]
+    # Not naming him, it is Ana's own decision beside Tom's.
+    out = _reconcile(prev, [_subj("s1", "Holiday coverage", [0, 22],
+                                  _pt("decided", "Ana covers the Dec 25 night instead", 23, who="Ana"))], up_to=30)
+    assert [p.text for p in out.subjects[0].points] == ["Tom takes the Dec 25 night shift",
+                                                        "Ana covers the Dec 25 night instead"]
+
+
+def test_rule5_also_names_another_one():
+    prev = _map(_subj("s1", "Flu clinic", [0], _pt("decided", "Flu clinic opens Thursday", 3)), up_to=20)
+    out = _reconcile(prev, [_subj("s1", "Flu clinic", [0, 22], _pt("decided", "Flu clinic opens Thursday", 3),
+                                  _pt("decided", "Flu clinic also opens Saturday", 23))], up_to=30)
+    assert [p.text for p in out.subjects[0].points] == ["Flu clinic opens Thursday", "Flu clinic also opens Saturday"]
+
+
+def test_rule5_a_call_off_shares_two_words_and_takes_back_decisions_only():
+    """ARCH rule 5: a call-off shares at least two of the decision's words,
+    and it is a DECISION that gives way to one."""
+    prev = _map(_subj("s1", "Night porters", [0], _pt("decided", "Hire night porters", 3)), up_to=20)
+    out = _reconcile(prev, [_subj("s1", "Night porters", [0, 22], _pt("point", "Hiring on hold", 23))], up_to=30)
+    assert "Hire night porters" in [p.text for p in out.subjects[0].points]
+    prev = _map(_subj("s1", "Falls", [0], _pt("action", "Dev audits the bed alarms", 3, who="Dev")), up_to=20)
+    out = _reconcile(prev, [_subj("s1", "Falls", [0, 22], _pt("point", "Bed alarm audit on hold", 23))], up_to=30)
+    assert "Dev audits the bed alarms" in [p.text for p in out.subjects[0].points]

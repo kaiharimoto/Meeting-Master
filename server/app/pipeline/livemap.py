@@ -512,10 +512,9 @@ def _spell_dates(text: str) -> str:
 # Words that say a point is ANOTHER one beside an earlier one, not that one
 # again or revised: "Dev audits 2 MORE wards by Monday" after "Dev audits 3
 # wards by Friday", "SECOND flu clinic opens Thursday", "...for January TOO".
-# ("No more than 6 per shift" is a limit, not an addition. "2 extra nurses"
-# and "2 more nurses" say the same, so either both are additions or neither.)
-# Words that say a point is ANOTHER one: some name an earlier one ("another",
-# "a second", "also"), some only a quantity ("more", "extra", "add").
+# Some name an earlier one ("another", "a second", "also"), some only a
+# quantity ("more", "extra", "add"). ("No more than 6 per shift" is a limit,
+# not an addition; "2 extra nurses" and "2 more nurses" say the same.)
 _ANOTHER_RE = re.compile(
     r"\b(?:another|second|third|further|also|as well)\b|\btoo(?=\s*[.!;,]?\s*$)",
     re.IGNORECASE,
@@ -662,9 +661,10 @@ def _coerce_proposals(parsed, hi: int) -> list[dict]:
         out.append(
             {
                 "id": _clean_id(item.get("id")),
-                # A small model sometimes names the title "name" or "topic".
+                # A small model sometimes names the title "name", "topic" or
+                # "subject".
                 "title": _clean_text(
-                    next((item[k] for k in ("title", "name", "topic") if isinstance(item.get(k), str) and item[k].strip()), ""),
+                    next((item[k] for k in ("title", "name", "topic", "subject") if isinstance(item.get(k), str) and item[k].strip()), ""),
                     _TITLE_CHARS,
                 ),
                 "visits": visits,
@@ -1098,7 +1098,12 @@ def _same_subject(p: dict, old: MapSubject, floor: int, news: bool) -> bool:
     return bool(
         not title
         or _same_title(old.title, title, strict=news)
-        or set(old.visits) & set(p["visits"])
+        # A shared visit, unless a point dated in that past says something
+        # ``old`` never did: "Pharmacy budget review" at "Holiday cover"'s
+        # minute 0, with a budget decision at 0, is another subject, under
+        # the old id or not (rule 3's exception).
+        or (set(old.visits) & set(p["visits"])
+            and all(_shares_point([pt], old.points) for pt in p["points"] if pt.at < floor))
         or _shares_point(p["points"], old.points)
         or _claims_its_past(p, old, floor)
     )
@@ -1545,6 +1550,29 @@ _WITHDRAWN_WORDS = frozenset(
 )
 
 
+_HORIZON_RE = re.compile(
+    rf"\b(?:until|till|to|before|after|by|for)\s+(?:next\s+)?(?:{_CAL_ALT})\b\.?(?:\s+\d{{1,2}})?",
+    re.IGNORECASE,
+)
+
+
+_WEEKDAYS = frozenset("mon tue wed thu fri sat sun".split())
+
+
+def _calendar(text: str) -> set[str]:
+    """The months and days ``text`` names, abbreviations folded ("Dec" and
+    "December" are one month)."""
+    return {w[:3] for w in _words(text) if w in _CALENDAR}
+
+
+def _same_when(a: str, b: str) -> bool:
+    """Does the call-off or question ``b`` name no month or day that ``a``
+    does not (see _takes_back)?"""
+    a, b = _spell_dates(a), _spell_dates(b)
+    cal_a, cal_b = _calendar(a), _calendar(_HORIZON_RE.sub(" ", b))
+    return not (cal_b - cal_a and (cal_a or cal_b & _WEEKDAYS))
+
+
 def _takes_back(a: str, b: str, marker: re.Pattern) -> bool:
     """Does ``b`` call ``a`` off or ask it again (``marker`` says which), in
     ``a``'s words? The figure may be left out ("Hire 2 night porters" →
@@ -1559,6 +1587,14 @@ def _takes_back(a: str, b: str, marker: re.Pattern) -> bool:
     a, b = _spell_dates(a), _spell_dates(b)
     wa, wb = _words(a), _words(b)
     if not _numbers(wb) <= _numbers(wa) or not _labels(b) <= _labels(a):
+        return False
+    # Nor may it name another month or day: "January leave freeze lifted"
+    # is another freeze than December's, and "Sunday discharge lounge
+    # opening on hold" only Sunday's. A month added to a decision that named
+    # none is when it is looked at again ("Revisit night porter hiring in
+    # January"), and the when a postponement runs to is no part of it
+    # either ("on hold until April").
+    if not _same_when(a, b):
         return False
     ra = {w for w in wa - _numbers(wa) if w not in _CALENDAR}
     rb = {w for w in wb - _numbers(wb) if w not in _CALENDAR}
@@ -1578,11 +1614,12 @@ def _called_off(old: MapPoint, new: MapPoint) -> bool:
     if new.kind in ("point", "decided"):
         return _takes_back(old.text, new.text, _WITHDRAWN_RE) or (
             new.kind == "point" and bool(_WITHDRAWN_RE.search(new.text))
-            and _about_same(old.text, new.text)
+            and _about_same(old.text, new.text) and _same_when(old.text, new.text)
         )
     if new.kind == "open":
         return _takes_back(old.text, new.text, _REOPENED_RE) or (
             bool(_REOPENED_RE.search(new.text)) and _about_same(old.text, new.text)
+            and _same_when(old.text, new.text)
         )
     # "Revisit night porter hiring in January": an action to decide it again.
     return new.kind == "action" and _takes_back(old.text, new.text, _REOPENED_RE)
@@ -1636,13 +1673,27 @@ def _copied(old: MapPoint, new: MapPoint) -> bool:
         # New Year's Eve" name one night.
         and _labels(_spell_dates(old.text)) == _labels(_spell_dates(new.text))
         and _codes(_spell_dates(old.text)) == _codes(_spell_dates(new.text))
-        and not _adds_to(old.text, new.text)
-        # A copy keeps its "not" and its "on hold": _about_same counts
-        # neither, because it is also how an overturn is recognised.
+        # One that names an earlier one ("ANOTHER triage nurse", "a SECOND
+        # clinic") is not its copy. A quantity word is how either may be
+        # worded at the same minute: "Add a triage nurse in the ED" copied as
+        # "ED gets a triage nurse", "Hire two more night porters" as "Two
+        # night porters to be hired".
+        and bool(_ANOTHER_RE.search(old.text)) == bool(_ANOTHER_RE.search(new.text))
+        # A copy keeps its "not" (_about_same does not count it, because it
+        # is also how an overturn is recognised; "no longer" is a "not"),
+        # and it does not call off what it copies: "on hold" is never
+        # added in a copy. It may word one already off in other words
+        # ("Visitor restrictions lifted" → "... restrictions end").
         and _negated(old.text) == _negated(new.text)
-        and bool(_WITHDRAWN_RE.search(old.text)) == bool(_WITHDRAWN_RE.search(new.text))
+        and not (_withdrawn(new.text) and not _withdrawn(old.text))
         and _about_same(old.text, new.text)
     )
+
+
+def _withdrawn(text: str) -> bool:
+    """Does ``text`` say it is off ("on hold", "cancelled"), other than by a
+    plain "no longer", which is a "not"?"""
+    return bool(_WITHDRAWN_RE.search(re.sub(r"\bno longer\b", " ", text, flags=re.IGNORECASE)))
 
 
 def _overturned(a: str, b: str) -> bool:
@@ -1664,7 +1715,34 @@ def _overturned(a: str, b: str) -> bool:
     if not wa or not wb or _numbers(wa) != _numbers(wb):
         return False
     missing = _unmatched(wa, wb)
-    return not missing or (len(wa) >= 4 and len(missing) <= 1)
+    return not missing or (len(wa) >= 4 and len(missing) <= 1 and not _put_in_place(a, b, missing))
+
+
+# Words an overturn adds that name nothing: "Tom NO LONGER covers Dec 25",
+# "No agency nurses in ICU DURING holidays".
+_OVERTURN_FILLER = frozenset("longer anymore after during instead rather either".split())
+
+
+def _put_in_place(a: str, b: str, missing: set[str]) -> bool:
+    """Does ``b`` put another thing where ``a``'s one missing word was? Then
+    it is not ``a`` taken back but another decision: "Radiology budget not
+    approved for Q1" leaves "Pharmacy budget approved for Q1" standing, and
+    "Do not approve overtime for night porters" leaves the night nurses'.
+    A word left out with nothing in its place ("Tom will not cover Dec 25"
+    for "the Dec 25 night") is the same decision said shorter, and a new
+    owner named for it ("...; Ana will") is a hand-on, not another thing —
+    unless the word left out was a name too ("Maria will not cover the Dec
+    25 night" is Maria's, not Tom's)."""
+    extra = _unmatched(_words(b), _words(a)) - _OVERTURN_FILLER
+    if not extra:
+        return False
+    capital = re.compile(r"\b[A-Z][a-z]+\b")
+    named = set()
+    for m in capital.finditer(b):
+        if m.start() > 0:  # the first word of a sentence is capitalised anyway
+            named |= _words(m.group(0))
+    caps_a = set().union(*(_words(w) for w in capital.findall(a))) if capital.search(a) else set()
+    return not (extra <= named and not (missing & caps_a))
 
 
 # Words that say a point changes an earlier one rather than adding to it.
@@ -2031,7 +2109,8 @@ async def run_map(
     # come back as the previous map with its mark moved on: the laptop takes
     # the speech as read, and that stretch of the meeting is never mapped.
     # Failing it keeps the speech for the next try. (An empty FIRST map is an
-    # answer: nothing worth mapping has been said yet.)
+    # answer: nothing worth mapping has been said yet. A first map that
+    # lists subjects none of which is usable is not.)
     found = _subjects_list(parsed)
     if found is None:
         raise MapAnswerError("the AI's answer held no map (no list of subjects in it)")
@@ -2039,7 +2118,7 @@ async def run_map(
     # Usable: a subject with a title, or the id of one already on the map.
     # Neither ({"subjects": [{}]}) is no map, however long the list.
     known = {s.id for s in previous.subjects}
-    if previous.subjects and not any(
+    if (previous.subjects or found) and not any(
         p["title"] or p["id"] in known for p in _coerce_proposals(parsed, up_to)
     ):
         raise MapAnswerError("the AI's answer held no map (it listed no usable subjects)")
