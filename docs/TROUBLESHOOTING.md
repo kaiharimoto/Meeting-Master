@@ -231,7 +231,10 @@ server still in setup mode (no token saved yet) rejects every request by design
 
 ## PDF renders in the wrong font
 
-The PDF should be Neue Haas Grotesk; if it comes out as Arial (or a mix):
+From v0.26.0 the PDF is set in the bundled AHMC faces, and the render warns
+(on the status line) only if they failed to load, which points at a damaged
+install: reinstall. The steps below are for v0.25 and earlier, whose PDF used
+Neue Haas Grotesk; if it came out as Arial (or a mix):
 
 1. **Check the warning.** `renderPdf()` returns
    `{pdfPath, fontUsed, warning}` and the app prints the warning on the

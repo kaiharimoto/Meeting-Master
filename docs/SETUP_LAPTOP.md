@@ -43,16 +43,13 @@ secret, so there is nothing else to type. If the app later reports the code was
 rejected, regenerate it on the home PC's setup page and paste the new one
 ([TROUBLESHOOTING.md](TROUBLESHOOTING.md#connection-code-rejected)).
 
-## 4. Fonts (Neue Haas Grotesk)
+## 4. Fonts (optional)
 
-The PDF is rendered with your licensed **Neue Haas Grotesk** files. Open the
-app's fonts folder from **Settings → Open fonts folder** and drop them in
-using the exact filenames in [FONTS.md](FONTS.md)
-(`NeueHaasGrotesk-Roman.woff2`/`.otf`/`.ttf` and `NeueHaasGrotesk-Bold.*`).
-The folder survives app updates.
-
-Without them the app still works — PDFs fall back to Arial and the app shows a
-non-blocking warning.
+Nothing to install for the PDF: it is set in the AHMC faces, which ship with
+the app. Your licensed **Neue Haas Grotesk** files are optional and only change
+the full-screen transcript reader. To use them, open the app's fonts folder
+from **Settings → Open fonts folder** and drop them in as
+[FONTS.md](FONTS.md) describes. The folder survives app updates.
 
 ## 5. First-run check
 

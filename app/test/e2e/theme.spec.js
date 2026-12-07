@@ -78,5 +78,6 @@ test('the sidebar names the product and the organisation', async ({ page }) => {
   await page.goto(INDEX_URL);
   await expect(page).toHaveTitle('Notation');
   await expect(page.locator('.sidebar-brand .brand-name')).toContainText('Notation');
-  await expect(page.locator('.sidebar-brand .brand-org')).toHaveText('AHMC Healthcare');
+  await expect(page.locator('.sidebar-brand img.brand-lockup')).toHaveAttribute('src', 'brand/ahmc-horizontal-small.svg');
+  await expect(page.locator('.sidebar-brand .brand-org')).toHaveCount(0);
 });

@@ -101,11 +101,22 @@ Several tests read source files instead of running them. That is deliberate —
 they cover wiring that no functional test can reach — so when one fails, fix
 the code, not the test.
 
-- **`app/src/renderer/print/print.css` has no literal `font-size`.** Nine
-  `--fs-*` tokens on `:root`, each with one job, sized for large print (14pt
-  body, nothing under 10pt). It drifted to fourteen sizes once, five of them a
-  half-point apart. `print.spec.js` checks the stylesheet *and* the computed
-  sizes.
+- **`app/src/renderer/print/print.css` has no literal `font-size`.** Six
+  `--fs-*` tokens on `:root` from v0.26.0 (nine before), each with one job,
+  sized for large print (14pt body, nothing under 10pt). It drifted to
+  fourteen sizes once, five of them a half-point apart. `print.spec.js` checks
+  the stylesheet *and* the computed sizes.
+- **The PDF is the owner's settled design, built on a line grid** (from
+  v0.26.0; the decision is `docs/decisions/notation-pdf.md` in the design
+  repository). Layout A: the overview paragraph and Decided on page 1, the map
+  always on a page of its own. Spacing B: a 22pt line, headings hanging in the
+  left 150 px, and only 0, half a line, one line or two lines between things.
+  `print.html` builds the pages itself at real paper size (`printToPDF` margins
+  are 0), so every line starts on the grid. The template, the AHMC faces and
+  the lockup are loaded from inside the app archive, beside each other; a copy
+  outside it loses `../fonts` and `../brand`. The logo is the design
+  repository's own file, unchanged: never typed, redrawn or recoloured, and
+  never with a name in its place (`check_lockup.py` there, on the whole app).
 - **`app/src/renderer/css/app.css` has no literal `font-size` either** — every
   step is `calc(… * var(--fs-scale))` so the Text size setting works.
   (`textscale.spec.js`.)
@@ -135,7 +146,11 @@ the code, not the test.
   1. It never reaches `state.transcript`, the AI prompt, the PDF or the saved
      meeting. It is built from the live draft by a small model, so it lives on
      the draft's side of the line above and dies with the session — same rule,
-     different artefact.
+     different artefact. The map in the PDF (v0.26.0) is a different one:
+     `livemap.run_final_map` rebuilds it from the FINAL transcript during
+     Start AI, in the notes' own words, and it travels as `job.map` →
+     `state.notesMap` → the PDF. A failure there sets `mapError` and never
+     fails the job. Never let the live map stand in for it (`pdfWiring.test.js`).
   2. **Every rebuild is checked against the previous map before it leaves**
      (`livemap.reconcile_map`). From v0.24.0 the map is rebuilt WHOLE every ten
      minutes, because a list of changes can only add and could never rename,

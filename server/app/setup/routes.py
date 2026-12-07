@@ -325,7 +325,7 @@ def render_page(mount: str = "/setup") -> HTMLResponse:
     # Version-stamp the asset URLs so no cache layer (browser OR the app
     # window's Chromium) can ever pair an old dashboard.js with a new backend.
     html = (_STATIC_DIR / "setup.html").read_text(encoding="utf-8")
-    for asset in ("dashboard.css", "dashboard.js"):
+    for asset in ("dashboard.css", "dashboard.js", "ahmc-horizontal-small.svg"):
         html = html.replace(
             f"/setup/assets/{asset}", f"{mount}/assets/{asset}?v={config.APP_VERSION}"
         )
@@ -377,6 +377,8 @@ _ASSET_WHITELIST = {
     # mounts (/setup and the bearer-gated /admin) resolve their own copy.
     "AHMCSans.woff2": "font/woff2",
     "AHMCSerif.woff2": "font/woff2",
+    # The AHMC lockup, unchanged (logo/svg in the design repository).
+    "ahmc-horizontal-small.svg": "image/svg+xml",
 }
 
 

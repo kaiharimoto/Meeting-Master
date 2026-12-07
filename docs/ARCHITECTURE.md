@@ -1352,9 +1352,9 @@ Round trip 2:  laptop --rendered PDF--> home PC --SMTP--> recipients
 ```
 
 1. **The PDF is rendered on the laptop, not the server**, because that is
-   where the licensed Neue Haas Grotesk files live and where Electron's
+   where the app's bundled AHMC faces and brand files live and where Electron's
    `printToPDF` produces exactly what the print template shows — WYSIWYG. A
-   server-side renderer would need a second copy of the licensed fonts plus a
+   server-side renderer would need a second copy of the fonts plus a
    duplicate of the whole HTML/CSS print stack, and any drift between the two
    would produce PDFs that don't match what the user reviewed.
 2. **The email is sent from the home PC, not the laptop** (default

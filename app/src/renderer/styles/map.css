@@ -113,16 +113,22 @@
 .brand {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 18px;
   min-width: 0;
 }
 
-.brand svg {
-  width: 28px;
-  height: 28px;
+/* The AHMC lockup file, unchanged, then its clear space (0.87 x 20 px), a
+   hairline and the product name (logo/README.md in the design repository). */
+.brand .lockup {
+  height: 20px;
+  width: auto;
   flex: none;
   display: block;
-  fill: var(--tv-delft);
+}
+
+.brand b {
+  border-left: 1px solid var(--tv-hair);
+  padding-left: 18px;
 }
 
 .brand b {

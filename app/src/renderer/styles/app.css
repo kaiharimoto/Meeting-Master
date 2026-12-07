@@ -299,11 +299,6 @@ kbd {
   gap: var(--sp-2);
 }
 
-#titlebar .brand-mark {
-  width: 16px;
-  height: 16px;
-}
-
 /* ---------- App frame: sidebar + content ---------- */
 
 .app-frame {
@@ -324,11 +319,31 @@ kbd {
   overflow-y: auto;
 }
 
+/* The AHMC lockup on its own row, the product name under it (logo/README.md
+   in the design repository: the lockup file unchanged, a wordmark cap height
+   of clear space - 0.87 x its height - on every side, and the name never in
+   its place). Collapsed, there is no room for it: the cross alone, no name. */
 .sidebar-brand {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: var(--sp-2);
+  column-gap: 13px;
   padding: 4px 4px 14px 10px;
+}
+
+.brand-lockup {
+  display: block;
+  height: 15px;
+  width: auto;
+  flex: none;
+  margin: 2px 0;
+}
+
+.brand-cross {
+  display: none;
+  width: 22px;
+  height: 22px;
+  flex: none;
 }
 
 .sidebar-toggle {
@@ -359,8 +374,17 @@ kbd {
   padding-right: 6px;
 }
 
+:root[data-sidebar="collapsed"] .brand-lockup {
+  display: none;
+}
+
+:root[data-sidebar="collapsed"] .brand-cross {
+  display: block;
+}
+
 :root[data-sidebar="collapsed"] .sidebar-brand {
   flex-direction: column;
+  flex-wrap: nowrap;
   gap: var(--sp-2);
   padding: 4px 0 12px;
 }
@@ -403,13 +427,11 @@ kbd {
   white-space: nowrap;
 }
 
-.brand-mark {
-  /* The AHMC cross (the plain-cross monogram the lockup rules name for marks
-     under 32 px), in Delft on white — not a tile. */
-  width: 22px;
-  height: 22px;
-  color: var(--brand);
-  flex: none;
+/* Under the lockup, past its clear space. */
+.sidebar-brand .brand-name {
+  order: 3;
+  flex: 1 0 100%;
+  margin-top: 13px;
 }
 
 .brand-name {
@@ -424,16 +446,6 @@ kbd {
   color: var(--ink);
 }
 
-/* "AHMC Healthcare" under the product name: the organisation, quietly. */
-.brand-org {
-  display: block;
-  margin-top: 2px;
-  font-family: var(--font-sans);
-  font-size: var(--fs-2xs);
-  font-weight: var(--fw-medium);
-  letter-spacing: 0.02em;
-  color: var(--ink-soft);
-}
 
 .sidebar-nav {
   display: flex;

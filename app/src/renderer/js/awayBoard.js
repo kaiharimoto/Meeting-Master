@@ -14,7 +14,8 @@ import {
 } from './awayData.js';
 
 const PAGE_MS = 12000;
-const CROSS = '<svg viewBox="0 0 312 312" aria-hidden="true"><g><rect x="108" y="0" width="96" height="96"/><rect x="0" y="108" width="96" height="96"/><rect x="108" y="108" width="96" height="96"/><rect x="216" y="108" width="96" height="96"/><rect x="108" y="216" width="96" height="96"/></g></svg>';
+// The AHMC lockup file, unchanged (36 px tall, so the rose-monogram cut).
+const LOCKUP = '<img class="alockup" src="brand/ahmc-horizontal.svg" alt="AHMC Healthcare" />';
 
 const esc = (s) => String(s == null ? '' : s)
   .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -85,7 +86,7 @@ function render() {
   ].filter(Boolean).join(' · ');
 
   const head = `<header class="ah">
-      <div class="abrand">${CROSS}<b>AHMC Healthcare</b></div>
+      <div class="abrand">${LOCKUP}</div>
       <div class="adate"><b>${esc(fmtLong(today))}</b><span class="atime">${esc(now.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }))}</span></div>
     </header>`;
 

@@ -220,6 +220,20 @@ def test_both_mounts_serve_the_ahmc_faces(client, loopback):
         assert remote.content == local.content and local.content[:4] == b"wOF2"
 
 
+def test_both_mounts_show_the_ahmc_lockup_file(client, loopback):
+    """The masthead links the AHMC lockup file, unchanged; each mount's page
+    must point at its own copy of it, and both must serve it."""
+    for page, base, hdrs in ((loopback, "/setup", {}), (client, "/admin", AUTH)):
+        html = page.get(base, headers=hdrs).text
+        assert f'src="{base}/assets/ahmc-horizontal-small.svg?v=' in html
+        assert "<svg" not in html.split("<body", 1)[1].split("masthead-text", 1)[0]
+    remote = client.get("/admin/assets/ahmc-horizontal-small.svg", headers=AUTH)
+    local = loopback.get("/setup/assets/ahmc-horizontal-small.svg")
+    assert remote.status_code == 200 and local.status_code == 200
+    assert local.headers["content-type"].startswith("image/svg+xml")
+    assert remote.content == local.content and b'fill="#2349A0"' in local.content
+
+
 def test_the_connection_code_is_not_mirrored(client):
     """It returns the token. The absence is the point, so it gets a test."""
     assert client.get("/admin/connection-code", headers=AUTH).status_code == 404

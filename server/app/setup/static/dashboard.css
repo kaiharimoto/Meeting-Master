@@ -68,10 +68,11 @@ a { color: var(--accent); }
 
 /* ---- Masthead ---- */
 
-.masthead { display: flex; align-items: center; gap: 13px; margin-bottom: 20px; }
+.masthead { display: flex; align-items: center; gap: 18px; margin-bottom: 20px; }
 
-.brand-mark { width: 30px; height: 30px; flex: none; color: var(--brand); }
-
+/* The AHMC lockup file, unchanged; its clear space (0.87 x 20 px), a hairline, then the name. */
+.brand-lockup { display: block; height: 20px; width: auto; flex: none; }
+.masthead-text { border-left: 1px solid var(--border); padding-left: 18px; }
 
 .masthead-text h1 { font-family: var(--font-serif); font-weight: 400; font-size: 21px; margin: 0; }
 .masthead-text p { margin: 0; color: var(--ink-faint); font-size: 13px; }

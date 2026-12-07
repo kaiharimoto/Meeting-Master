@@ -109,16 +109,12 @@
   gap: 16px;
 }
 
-.abrand svg {
-  width: 36px;
-  height: 36px;
-  fill: var(--a-delft);
-}
-
-.abrand b {
-  font-family: "AHMC Serif", Georgia, serif;
-  font-size: var(--fs-tv-l);
-  font-weight: 400;
+/* The AHMC lockup, unchanged: 34 px tall (the rose-monogram file, 32 px and
+   up), so 30 px of clear space above and below inside the 96 px header. */
+.abrand .alockup {
+  display: block;
+  height: 34px;
+  width: auto;
 }
 
 .adate {

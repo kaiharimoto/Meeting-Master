@@ -1,8 +1,13 @@
-# Fonts — Neue Haas Grotesk
+# Fonts — Neue Haas Grotesk (the transcript reader only)
 
-The PDF's typography contract (24pt details and questions, 16pt summary) is
-set in **Neue Haas Grotesk**. The font files are licensed and therefore never
-committed — you supply them.
+> **From v0.26.0 the PDF does not use these files.** The meeting-notes PDF is
+> set in the AHMC faces (AHMC Sans, and AHMC Serif at Regular 400), which are
+> OFL-licensed and bundled with the app (`app/src/renderer/fonts/`). Nothing
+> needs installing for it, and its type scale is the six `--fs-*` tokens in
+> `print.css`. What follows applies only to the full-screen transcript reader,
+> which still uses your licensed Neue Haas Grotesk files when present.
+
+The font files are licensed and therefore never committed — you supply them.
 
 ## Drop each weight into its folder — any file name (v0.4.0+)
 

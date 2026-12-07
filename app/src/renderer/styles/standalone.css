@@ -23,10 +23,15 @@ body.standalone {
   margin-bottom: 28px;
 }
 
-.standalone-brand .brand-mark {
-  width: 30px;
-  height: 30px;
-  color: var(--brand);
+/* The lockup, its clear space (0.87 x 20 px), a hairline, then the name. */
+.standalone-brand .brand-lockup {
+  height: 20px;
+}
+
+.standalone-brand .brand-name {
+  border-left: 1px solid var(--border);
+  padding-left: 18px;
+  margin-left: 8px;
 }
 
 .standalone-brand .brand-name {

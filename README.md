@@ -43,7 +43,7 @@ sequenceDiagram
         L->>H: GET /jobs/{id}
         H-->>L: queued → normalizing → transcribing → summarizing → ready
     end
-    L->>L: Render PDF locally (Neue Haas Grotesk, printToPDF)
+    L->>L: Render PDF locally (AHMC faces, printToPDF)
     L->>H: POST /jobs/{id}/pdf (the rendered PDF)
     H->>G: Email PDF to preset recipients (App Password)
     H-->>L: { ok: true, emailed: true }
@@ -163,8 +163,8 @@ explained in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
    recipient list using the preset template. Done.
 
 **Reading the transcript.** `Ctrl`+`Shift`+`L` (or **Read transcript**, or
-**Read** in the live pane) opens it full screen in large type — the PDF's
-Neue Haas Grotesk rather than the log pane's 12px monospace — with per-segment
+**Read** in the live pane) opens it full screen in large type — your
+Neue Haas Grotesk if installed, rather than the log pane's 12px monospace — with per-segment
 timestamps, a search that jumps between matches, and A−/A+. It works on the
 live draft while a meeting runs and on the finished transcript afterwards.
 **Save transcript** writes the same timestamps to a `.txt`.
