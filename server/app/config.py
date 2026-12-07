@@ -223,6 +223,14 @@ class Settings(BaseSettings):
     # map every 90 seconds with a third of the output it needs, so they are
     # retired rather than reused (RETIRED_KEYS below).
     LIVE_MAP: bool = True
+    # The meeting map's own model (both its rebuild and its Now line). A
+    # 4-bit Gemma 3 12B by default: `gemma3:12b` in Ollama's library IS the
+    # Q4_K_M build. The map rebuild writes a whole map back every ten minutes,
+    # and on the summary-sized model that answer took long enough to feel
+    # broken; the map wants a quick, good-enough copyist, not the best writer.
+    # Blank means "use the live model" (LIVE_MODEL, then OLLAMA_MODEL).
+    # `ollama pull gemma3:12b` on the home PC before the first meeting.
+    MAP_MODEL: str = "gemma3:12b"
     # How often the whole map is rebuilt.
     LIVE_MAP_REBUILD_SEC: int = 600
     # How much of what was said since the last rebuild the laptop sends. Ten
@@ -296,6 +304,15 @@ class Settings(BaseSettings):
         return self.LIVE_MODEL.strip() or self.OLLAMA_MODEL
 
     @property
+    def map_model(self) -> str:
+        """The OLLAMA model the meeting map uses. Always read it here.
+
+        MAP_MODEL, then the live model. Ollama always, for the same reasons as
+        live_model: never a Claude model name, and never blank.
+        """
+        return self.MAP_MODEL.strip() or self.live_model
+
+    @property
     def live_keep_alive(self) -> str:
         """Ollama ``keep_alive`` for live calls, as a duration string."""
         return f"{max(0, int(self.LIVE_KEEP_ALIVE_MIN))}m"
@@ -328,6 +345,7 @@ WRITABLE_KEYS = (
     "LIVE_KEEP_ALIVE_MIN",
     "LIVE_EXTRACT_NUM_PREDICT",
     "LIVE_MAP",
+    "MAP_MODEL",
     "LIVE_MAP_REBUILD_SEC",
     "LIVE_MAP_EXCERPT_CHARS",
     "LIVE_MAP_REBUILD_NUM_PREDICT",

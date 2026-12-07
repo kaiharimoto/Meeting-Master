@@ -343,6 +343,10 @@ Four rules these features are built around, all learned from them not working:
   separate `LIVE_MODEL` they can thrash Ollama into unloading and reloading
   between every call, making both slow. (`normalizing` is brief CPU ffmpeg work
   and doesn't count.)
+- **The map has its own model** (`MAP_MODEL`, v0.25.0; a 4-bit `gemma3:12b` by
+  default, blank = the live model), used by both `/live/map` and `/live/now`.
+  The owner's call: a whole-map rebuild on the summary-sized model took long
+  enough to feel broken. `/live/warmup` loads it beside the live model.
 
 Asks also skip the network when there is nothing to ask about: fewer than ~200
 new characters of draft transcript since the last successful ask (~600 for a map

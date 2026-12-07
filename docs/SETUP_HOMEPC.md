@@ -88,6 +88,18 @@ suggestions arrive late or not at all:
 3. Leave **Keep the model loaded** at 30 minutes. A cold model load is the
    usual reason a mid-meeting ask runs out of time.
 
+The **meeting map** has a model of its own, **Meeting map model**, set to a
+4-bit Gemma 3 12B (`gemma3:12b`) out of the box because a whole-map rebuild on
+the summary model was too slow to be useful. Install it once on this PC:
+
+```
+ollama pull gemma3:12b
+```
+
+Then **Test the meeting map**. Blank the field to use the live model instead.
+Both models stay loaded during a meeting, so check they fit your GPU's memory
+together (the model list on the Settings tab shows sizes).
+
 Untick **Send live suggestions to the laptop during meetings** to switch the
 feature off; the laptop then says so in its rail instead of looking broken, and
 the post-meeting AI still finds everything.

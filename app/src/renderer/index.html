@@ -37,6 +37,10 @@
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
           <span class="nav-label">Activity</span>
         </button>
+        <button id="nav-tv" type="button" title="TV screen" class="nav-item">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="4" width="20" height="13" rx="1"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+          <span class="nav-label">TV screen</span>
+        </button>
         <button id="nav-dashboard" type="button" title="Dashboard" class="nav-item" hidden>
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="9"/><rect x="14" y="3" width="7" height="5"/><rect x="14" y="12" width="7" height="9"/><rect x="3" y="16" width="7" height="5"/></svg>
           <span class="nav-label">Dashboard</span>
@@ -370,6 +374,85 @@
             <button id="log-refresh-btn" type="button" class="btn btn-secondary btn-small">Refresh</button>
           </div>
           <div id="log-view" class="log-view"></div>
+        </section>
+      </section>
+
+      <!-- ============ TV screen ============ -->
+      <section id="screen-tv" class="screen screen-tv" hidden>
+        <div class="screen-head">
+          <h2 class="screen-title">TV screen</h2>
+        </div>
+
+        <section class="panel" aria-labelledby="tv-window-heading">
+          <h2 id="tv-window-heading"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="4" width="20" height="13" rx="1"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg> The TV window</h2>
+          <p id="tv-status" class="tv-status" role="status">The TV window is closed.</p>
+          <div class="button-row">
+            <button id="tv-open-btn" type="button" class="btn btn-primary">Open on the TV</button>
+            <button id="tv-close-btn" type="button" class="btn btn-secondary" hidden>Close the TV window</button>
+          </div>
+          <div class="field-grid">
+            <div class="field">
+              <label for="tv-display">Show it on</label>
+              <select id="tv-display" disabled></select>
+            </div>
+            <div class="field tv-checks">
+              <label class="settings-check" for="tv-fullscreen">
+                <input id="tv-fullscreen" type="checkbox" disabled />
+                Full screen
+              </label>
+              <label class="settings-check" for="tv-layout-away">
+                <input id="tv-layout-away" type="checkbox" />
+                Show who’s away beside the map
+              </label>
+            </div>
+          </div>
+          <p class="tv-hint">Text size and high contrast in Settings reach the TV too. On the TV, Esc leaves full screen.</p>
+        </section>
+
+        <section class="panel" aria-labelledby="away-heading">
+          <h2 id="away-heading">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
+            Who’s away
+          </h2>
+          <p class="tv-hint">Saved on this laptop and kept between meetings. Leave that has ended drops off the TV by itself.</p>
+          <div class="button-row">
+            <button id="away-add-btn" type="button" class="btn btn-secondary">Add a person</button>
+            <button id="away-paste-btn" type="button" class="btn btn-secondary">Paste from a spreadsheet</button>
+            <button id="away-import-btn" type="button" class="btn btn-secondary">Import JSON…</button>
+            <button id="away-export-btn" type="button" class="btn btn-secondary">Export JSON…</button>
+            <input id="away-import-file" type="file" accept=".json,application/json" hidden />
+          </div>
+
+          <form id="away-form" class="away-form" hidden>
+            <div class="field-grid">
+              <div class="field"><label for="away-name">Name</label><input id="away-name" type="text" autocomplete="off" required /></div>
+              <div class="field"><label for="away-position">Title</label><input id="away-position" type="text" autocomplete="off" /></div>
+              <div class="field"><label for="away-department">Department</label><input id="away-department" type="text" autocomplete="off" /></div>
+              <div class="field"><label for="away-approved">Date approved</label><input id="away-approved" type="date" /></div>
+              <div class="field"><label for="away-start">First day away</label><input id="away-start" type="date" required /></div>
+              <div class="field"><label for="away-end">Last day away</label><input id="away-end" type="date" required /></div>
+            </div>
+            <p id="away-form-error" class="tv-error" role="alert" hidden></p>
+            <div class="button-row">
+              <button id="away-save-btn" type="submit" class="btn btn-primary">Save</button>
+              <button id="away-cancel-btn" type="button" class="btn btn-secondary">Cancel</button>
+            </div>
+          </form>
+
+          <div id="away-paste" class="away-paste" hidden>
+            <div class="field field-wide">
+              <label for="away-paste-text">Copy the rows from your spreadsheet or database and paste them here</label>
+              <textarea id="away-paste-text" rows="6" spellcheck="false"
+                        placeholder="Name, title, department, start, end — any order; a header row helps"></textarea>
+            </div>
+            <div id="away-paste-preview" class="away-preview"></div>
+            <div class="button-row">
+              <button id="away-paste-add" type="button" class="btn btn-primary" disabled>Add these</button>
+              <button id="away-paste-cancel" type="button" class="btn btn-secondary">Cancel</button>
+            </div>
+          </div>
+
+          <div id="away-list" class="away-list"></div>
         </section>
       </section>
 

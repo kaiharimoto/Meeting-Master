@@ -1,0 +1,398 @@
+/* The room screen: who is away (left) beside the meeting map (right), on one
+ * 1920x1080 TV, read from the far end of a large conference room.
+ *
+ * Laid out at the TV's real size and scaled to the window by map.js, like the
+ * map column. Sizes follow the map's reading-distance scale: nothing under
+ * 24 px, names at 40 px, the title at 52 px. NO LITERAL font-size: every size
+ * is a --fs-tv-* token (map.css defines them on .tv; the ones only the room
+ * uses are defined here), each multiplied by the Text size setting, which can
+ * make the TV larger but never smaller. mapWiring.test.js fails on a literal.
+ *
+ * AHMC: ink and Delft on white, hairlines, no shadows, no amber. Away-now
+ * bars are solid Delft; coming-up bars are a Delft outline on a pale Delft
+ * fill, so the two read apart in greyscale too.
+ */
+
+/* ---- The room: one stage, two panels -------------------------------------- */
+
+/* Outside room mode the wrapper is invisible to layout: the map column is
+   exactly what it was. */
+.room-stage {
+  display: contents;
+}
+
+.away {
+  display: none;
+}
+
+.room .room-stage {
+  position: absolute;
+  left: 0;
+  top: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 576px;
+  transform-origin: 0 0;
+  background: #ffffff;
+}
+
+.room .map-stage {
+  position: relative;
+  width: 576px;
+  height: 100%;
+  transform: none;
+  border-left: 2px solid #d6d8dd;
+}
+
+.room .away {
+  --tv-scale: max(1, var(--fs-scale, 1));
+  --fs-tv-xs: calc(24px * var(--tv-scale));
+  --fs-tv-s: calc(28px * var(--tv-scale));
+  --fs-tv-m: calc(30px * var(--tv-scale));
+  --fs-tv-l: calc(34px * var(--tv-scale));
+  --fs-tv-xl: calc(40px * var(--tv-scale));
+  --fs-tv-2xl: calc(52px * var(--tv-scale));
+  --a-ink: #1a1a18;
+  --a-muted: #555a65;
+  --a-delft: #2349a0;
+  --a-delft-deep: #163682;
+  --a-pale: #e4edff;
+  --a-line: #d6d8dd;
+  --a-hair: #e9ebee;
+  --a-wash: #f3f4f7;
+  --a-who: 500px;
+
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  height: 100%;
+  overflow: hidden;
+  padding: 0 48px 32px;
+  background: #ffffff;
+  color: var(--a-ink);
+  font-family: "AHMC Sans", "Segoe UI", Arial, sans-serif;
+}
+
+:root[data-contrast="high"] .room .away {
+  --a-muted: #1a1a18;
+  --a-line: #555a65;
+}
+
+/* In the room the map's own header loses its brand: the screen says AHMC
+   Healthcare once, top left, and the headers share one height and one
+   hairline so the two panels read as one board. */
+.room .mh {
+  height: 96px;
+  padding-top: 0;
+  padding-bottom: 0;
+}
+
+.room .mh .brand {
+  display: none;
+}
+
+/* ---- Header ---------------------------------------------------------------- */
+
+.ah {
+  -webkit-app-region: drag;
+  flex: none;
+  height: 96px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+  border-bottom: 2px solid var(--a-hair);
+}
+
+.abrand {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+
+.abrand svg {
+  width: 36px;
+  height: 36px;
+  fill: var(--a-delft);
+}
+
+.abrand b {
+  font-family: "AHMC Serif", Georgia, serif;
+  font-size: var(--fs-tv-l);
+  font-weight: 400;
+}
+
+.adate {
+  display: flex;
+  align-items: baseline;
+  gap: 24px;
+  white-space: nowrap;
+}
+
+.adate b {
+  font-size: var(--fs-tv-l);
+  font-weight: 600;
+}
+
+.atime {
+  font-size: var(--fs-tv-l);
+  font-weight: 600;
+  color: var(--a-delft);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---- Title ----------------------------------------------------------------- */
+
+.atitle {
+  flex: none;
+  display: flex;
+  align-items: baseline;
+  gap: 28px;
+  padding: 28px 0 20px;
+}
+
+.atitle h2 {
+  margin: 0;
+  font-family: "AHMC Serif", Georgia, serif;
+  font-size: var(--fs-tv-2xl);
+  font-weight: 400;
+  line-height: 1.05;
+}
+
+.asum {
+  font-size: var(--fs-tv-m);
+  color: var(--a-muted);
+}
+
+.apage {
+  margin-left: auto;
+  font-size: var(--fs-tv-xs);
+  font-weight: 600;
+  color: var(--a-muted);
+}
+
+.aempty {
+  margin: 48px 0 0;
+  font-size: var(--fs-tv-xl);
+  color: var(--a-muted);
+}
+
+/* ---- The calendar grid -------------------------------------------------------- */
+
+.agrid {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.aaxis,
+.arow,
+.acal {
+  display: grid;
+  grid-template-columns: var(--a-who) minmax(0, 1fr);
+}
+
+.aaxis {
+  flex: none;
+  height: 48px;
+  border-bottom: 2px solid var(--a-line);
+}
+
+.ticks {
+  position: relative;
+}
+
+.tick,
+.today-k {
+  position: absolute;
+  bottom: 10px;
+  font-size: var(--fs-tv-xs);
+  white-space: nowrap;
+  color: var(--a-muted);
+  transform: translateX(6px);
+}
+
+.today-k {
+  bottom: auto;
+  top: -6px;
+  font-weight: 700;
+  color: var(--a-ink);
+  transform: translateX(-50%);
+  background: #ffffff;
+  padding: 0 6px;
+  /* "Today" sits over the tick labels; it wins. */
+  z-index: 1;
+}
+
+.abody {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.acal {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.cal {
+  position: relative;
+}
+
+.cal i {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: var(--a-wash);
+}
+
+.cal i.wk {
+  width: 2px;
+  background: var(--a-hair);
+}
+
+.cal i.today {
+  width: 4px;
+  margin-left: -2px;
+  background: var(--a-ink);
+  z-index: 2;
+}
+
+.arows {
+  position: relative;
+}
+
+.agroup {
+  padding: 20px 0 8px;
+  font-size: var(--fs-tv-xs);
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--a-muted);
+}
+
+.g-now {
+  color: var(--a-delft);
+}
+
+.arow {
+  min-height: 104px;
+  align-items: center;
+  border-bottom: 2px solid var(--a-hair);
+}
+
+.who {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-right: 24px;
+  min-width: 0;
+}
+
+.who b {
+  font-size: var(--fs-tv-xl);
+  font-weight: 600;
+  line-height: 1.1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.who span {
+  font-size: var(--fs-tv-xs);
+  color: var(--a-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.track {
+  position: relative;
+  height: 100%;
+  min-height: 56px;
+}
+
+.bar {
+  position: absolute;
+  top: 50%;
+  height: 44px;
+  margin-top: -22px;
+  min-width: 10px;
+  border-radius: 4px;
+  background: var(--a-pale);
+  border: 3px solid var(--a-delft);
+  z-index: 3;
+}
+
+.is-now .bar {
+  background: var(--a-delft);
+}
+
+/* Leave that runs past the right edge of the calendar: squared off there. */
+.bar.runs-on {
+  border-right: none;
+  border-radius: 4px 0 0 4px;
+}
+
+/* Leave that starts after the calendar ends: a stub at the edge. */
+.bar.is-later {
+  border-right: none;
+  border-radius: 4px 0 0 4px;
+}
+
+.lbl {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  display: flex;
+  align-items: baseline;
+  gap: 14px;
+  white-space: nowrap;
+  z-index: 3;
+  background: #ffffff;
+  padding: 2px 6px;
+}
+
+.lbl b {
+  font-size: var(--fs-tv-m);
+  font-weight: 600;
+}
+
+.lbl span {
+  font-size: var(--fs-tv-xs);
+  color: var(--a-muted);
+}
+
+.lbl.is-short span {
+  display: none;
+}
+
+.is-now .lbl b {
+  color: var(--a-delft-deep);
+}
+
+/* Tighter rows, once, before the board turns pages. */
+.away[data-tight] .arow {
+  min-height: 84px;
+}
+
+.away[data-tight] .who b {
+  font-size: var(--fs-tv-l);
+}
+
+.away[data-tight] .bar {
+  height: 36px;
+  margin-top: -18px;
+}
+
+.away[data-tight] .agroup {
+  padding-top: 12px;
+}
+
+/* ---- The room on the TV: controls stay out of sight --------------------------- */
+
+.room .map-ctl {
+  top: 16px;
+}

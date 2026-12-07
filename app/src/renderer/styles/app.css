@@ -3111,3 +3111,138 @@ button.checklist-row:hover {
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 30px;
   }
 }
+
+/* ---------- TV screen (the meeting-room TV, run from the laptop) ---------- */
+
+.tv-status {
+  margin: 0 0 var(--sp-4);
+  font-size: var(--fs-base);
+  color: var(--ink);
+}
+
+.tv-hint {
+  margin: var(--sp-3) 0 var(--sp-4);
+  font-size: var(--fs-sm);
+  color: var(--ink-soft);
+}
+
+.tv-error {
+  margin: var(--sp-3) 0 0;
+  font-size: var(--fs-sm);
+  color: var(--danger);
+}
+
+.tv-checks {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  gap: var(--sp-2);
+}
+
+.tv-empty {
+  margin: var(--sp-3) 0 0;
+  font-size: var(--fs-base);
+  color: var(--ink-soft);
+}
+
+.away-form,
+.away-paste {
+  margin: 0 0 var(--sp-4);
+  padding: var(--sp-4);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--surface-2);
+}
+
+.away-form .button-row,
+.away-paste .button-row {
+  margin-bottom: 0;
+}
+
+.away-paste textarea {
+  font-family: var(--font-mono, ui-monospace, monospace);
+}
+
+.away-roles {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2) var(--sp-3);
+  margin-bottom: var(--sp-3);
+}
+
+.away-role {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-semibold);
+  color: var(--ink-soft);
+}
+
+.away-role select {
+  font-size: var(--fs-sm);
+}
+
+.away-preview-list {
+  margin: 0 0 var(--sp-3);
+  padding-left: var(--sp-5);
+  font-size: var(--fs-sm);
+  color: var(--ink);
+}
+
+.away-preview-list .is-bad {
+  color: var(--danger);
+}
+
+.away-group {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  margin: var(--sp-5) 0 var(--sp-2);
+  font-family: var(--font-sans);
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-semibold);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ink-soft);
+}
+
+.away-group .btn {
+  margin-left: auto;
+  text-transform: none;
+  letter-spacing: 0;
+}
+
+.away-item {
+  display: grid;
+  grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--sp-4);
+  padding: var(--sp-3) 0;
+  border-top: 1px solid var(--border);
+}
+
+.away-who,
+.away-when {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.away-who b,
+.away-when b {
+  font-size: var(--fs-base);
+  font-weight: var(--fw-semibold);
+  color: var(--ink);
+}
+
+.away-who span,
+.away-when span {
+  font-size: var(--fs-sm);
+  color: var(--ink-soft);
+}
+
+.away-actions {
+  display: flex;
+  gap: var(--sp-2);
+}

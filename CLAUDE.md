@@ -147,7 +147,9 @@ the code, not the test.
      a fourth decision (or two subjects merging) does retire the oldest. Without rule 2
      (a reused id on an unrelated subject is a NEW subject), a new subject
      overwrites an old one, the map stops growing, and it looks like it is
-     working the whole time.
+     working the whole time. The map runs on its own Ollama model,
+     `MAP_MODEL` (from v0.25.0; a 4-bit `gemma3:12b` by default, blank = the
+     live model), still through `_ollama` and never `_provider`.
   3. The prompt is bounded by **subject count, not meeting length** — at most
      16 subjects and 24 chapters, with the previous map and the new speech on
      separate budgets. If that ever stops being true, the second hour of a

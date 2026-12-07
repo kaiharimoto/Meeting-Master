@@ -91,6 +91,12 @@ const CHANNELS = Object.freeze({
   MAP_OPEN: 'map:open',
   MAP_CLOSE: 'map:close',
   MAP_PIN: 'map:pin', // toggle always-on-top from inside the map window
+  MAP_ROOM: 'map:room', // the map's own TV button: full screen on the TV, or back
+  // The operator's TV panel: which display, full screen or not (from the
+  // laptop, beside an extended TV), and main -> operator pushes of the same.
+  MAP_SCREEN: 'map:screen',
+  MAP_SCREEN_GET: 'map:screenGet',
+  MAP_SCREEN_STATE: 'map:screenState',
   MAP_GET: 'map:get', // pull the current map — the window opens mid-meeting
   MAP_STATE: 'map:state', // main -> BOTH windows push (the whole map)
   // Recorder -> main: a recording started without live transcription, so the

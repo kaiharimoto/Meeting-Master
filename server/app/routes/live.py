@@ -187,6 +187,8 @@ async def live_config() -> dict:
             # Before that the map was a stream of small changes; a laptop that
             # does not know this word should not draw what comes back.
             "style": "rebuild",
+            # The map's own model (MAP_MODEL), which is not the questions one.
+            "model": settings.map_model,
             "intervalSec": max(60, settings.LIVE_MAP_REBUILD_SEC),
             # What fits the context window beside the previous map and the
             # answer, not just the setting (livemap.prompt_budget).
@@ -225,8 +227,21 @@ async def live_warmup(request: Request) -> dict:
     except Exception as exc:
         error = str(exc)
         log.warning("Live model warmup failed: %s", exc)
+    # The map's model too, when it is a different one: otherwise the first
+    # rebuild, ten minutes in, pays the cold load on top of a whole map.
+    map_error = None
+    if settings.LIVE_MAP and settings.map_model != settings.live_model:
+        try:
+            await extract.warm_live_model(
+                settings.model_copy(update={"LIVE_MODEL": settings.map_model})
+            )
+        except Exception as exc:
+            map_error = str(exc)
+            log.warning("Map model warmup failed: %s", exc)
     return {
         "ok": error is None,
+        "mapModel": settings.map_model,
+        "mapError": map_error,
         "model": settings.live_model,
         "latencyMs": int((time.monotonic() - start) * 1000),
         "error": error,

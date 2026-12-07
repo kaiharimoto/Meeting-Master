@@ -119,6 +119,17 @@ contextBridge.exposeInMainWorld('api', {
   mapOpen: () => call(CHANNELS.MAP_OPEN),
   mapClose: () => call(CHANNELS.MAP_CLOSE),
   mapPin: (pinned) => call(CHANNELS.MAP_PIN, pinned),
+  mapRoom: (on) => call(CHANNELS.MAP_ROOM, Boolean(on)),
+  mapScreen: (opts) => call(CHANNELS.MAP_SCREEN, {
+    displayId: opts && Number.isFinite(opts.displayId) ? opts.displayId : undefined,
+    fullscreen: opts && typeof opts.fullscreen === 'boolean' ? opts.fullscreen : undefined,
+  }),
+  mapScreenState: () => call(CHANNELS.MAP_SCREEN_GET),
+  onMapScreen: (cb) => {
+    const listener = (_e, payload) => cb(payload);
+    ipcRenderer.on(CHANNELS.MAP_SCREEN_STATE, listener);
+    return () => ipcRenderer.removeListener(CHANNELS.MAP_SCREEN_STATE, listener);
+  },
   getMap: () => call(CHANNELS.MAP_GET),
   mapNotice: (reason) => call(CHANNELS.MAP_NOTICE, reason),
   mapCapture: () => call(CHANNELS.MAP_CAPTURE),

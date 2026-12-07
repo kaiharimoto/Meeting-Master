@@ -9,6 +9,7 @@ import { closeModal } from './modalKit.js';
 const SCREENS = {
   meeting: 'screen-meeting',
   activity: 'screen-activity',
+  tv: 'screen-tv',
   dashboard: 'screen-dashboard', // server mode only (nav item hidden otherwise)
 };
 
@@ -41,6 +42,7 @@ function updateActive() {
   const states = {
     'nav-meeting': !sheetOpen && current === 'meeting',
     'nav-activity': !sheetOpen && current === 'activity',
+    'nav-tv': !sheetOpen && current === 'tv',
     'nav-dashboard': !sheetOpen && current === 'dashboard',
     'history-btn': sheetOpen === 'history-modal',
     'settings-btn': sheetOpen === 'settings-modal',
@@ -73,6 +75,13 @@ export function initNav() {
     closeSheets();
     showScreen('activity');
   });
+  const tvBtn = document.getElementById('nav-tv');
+  if (tvBtn) {
+    tvBtn.addEventListener('click', () => {
+      closeSheets();
+      showScreen('tv');
+    });
+  }
   const dashBtn = document.getElementById('nav-dashboard');
   if (dashBtn) {
     dashBtn.addEventListener('click', () => {

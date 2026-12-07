@@ -16,11 +16,18 @@
        contrast setting; map.css for the map itself. -->
   <link rel="stylesheet" href="styles/app.css" />
   <link rel="stylesheet" href="styles/map.css" />
+  <!-- The room screen (who is away, beside the map): hidden until room mode. -->
+  <link rel="stylesheet" href="styles/away.css" />
 </head>
 <body class="map-body">
   <!-- The column is laid out at the TV's real size — 576 CSS px wide, 30 % of
        a 1920 px screen — and scaled to whatever width the window has, so it
        reads the same on the TV as in a window on the laptop. -->
+  <!-- Room mode (map.js) turns this wrapper into one 1920x1080 TV stage: who
+       is away on the left 70 %, the map column on the right 30 %. Outside
+       room mode it takes no part in layout. -->
+  <div id="room-stage" class="room-stage">
+  <section id="away" class="away" aria-label="Who is away"></section>
   <div id="map-stage" class="map-stage">
     <div id="map-col" class="tv" data-now="on">
       <!-- Frameless: the header is the drag region. -->
@@ -56,10 +63,16 @@
       </section>
     </div>
   </div>
+  </div>
 
   <!-- Window controls. They stay out of sight on the TV and appear when the
        pointer is over the window or a control has focus. -->
   <div class="map-ctl" role="group" aria-label="Map window">
+    <button id="map-room" type="button" class="map-icon-btn"
+            aria-pressed="false" aria-label="Room screen"
+            title="Room screen: who is away beside the map, full screen on the TV">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="4" width="20" height="13" rx="1"/><line x1="15" y1="4" x2="15" y2="17"/><line x1="8" y1="21" x2="16" y2="21"/></svg>
+    </button>
     <button id="map-now-toggle" type="button" class="map-icon-btn is-on"
             aria-pressed="true" aria-label="Show the Now line"
             title="Show what the meeting is discussing now, between rebuilds">

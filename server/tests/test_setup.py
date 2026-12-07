@@ -328,10 +328,13 @@ def test_save_live_params_persists_and_clamps(client):
         "liveTimeoutSec": 120,
         "liveKeepAliveMin": 0,         # a real value, not "unset"
         "liveExtractNumPredict": 800,
+        "mapModel": "small-map-model",
     })
     assert resp.status_code == 200, resp.text
 
     settings = get_settings()
+    assert settings.MAP_MODEL == "small-map-model"
+    assert settings.map_model == "small-map-model"
     assert settings.LIVE_MODEL == "small-live-model"
     assert settings.live_model == "small-live-model"
     assert settings.LIVE_INTERVAL_SEC == 15
@@ -343,6 +346,7 @@ def test_save_live_params_persists_and_clamps(client):
     after = local.get("/setup/state").json()["liveParams"]
     assert after["liveModel"] == "small-live-model"
     assert after["liveModelEffective"] == "small-live-model"
+    assert after["mapModel"] == after["mapModelEffective"] == "small-map-model"
     assert after["liveIntervalSec"] == 15
 
     # What the laptop actually reads. The cache clear is an artifact of this

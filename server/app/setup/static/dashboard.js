@@ -43,7 +43,7 @@
                    "summaryTemperature", "extractNumPredict", "extractTemperature"];
   // Live-suggestion fields work the same way, off state.liveParams. The
   // checkbox is listed separately because it round-trips .checked, not .value.
-  var LIVE_FIELDS = ["liveModel", "liveIntervalSec", "liveWindowChars",
+  var LIVE_FIELDS = ["liveModel", "mapModel", "liveIntervalSec", "liveWindowChars",
                      "liveTimeoutSec", "liveKeepAliveMin", "liveExtractNumPredict",
                      "liveMapRebuildSec", "liveMapExcerptChars",
                      "liveMapRebuildNumPredict", "liveMapPreviousChars",
@@ -361,6 +361,8 @@
       liveKeepAliveMin: $("#liveKeepAliveMin").value === "" ? null : parseInt($("#liveKeepAliveMin").value, 10),
       liveExtractNumPredict: parseInt($("#liveExtractNumPredict").value, 10) || null,
       liveMap: $("#liveMap").checked,
+      // Blank falls back to the live model, so "" is sent, never null.
+      mapModel: $("#mapModel").value.trim(),
       liveMapRebuildSec: parseInt($("#liveMapRebuildSec").value, 10) || null,
       liveMapExcerptChars: parseInt($("#liveMapExcerptChars").value, 10) || null,
       liveMapRebuildNumPredict: parseInt($("#liveMapRebuildNumPredict").value, 10) || null,
@@ -603,6 +605,7 @@
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         liveModel: $("#liveModel").value.trim(),
+        mapModel: $("#mapModel").value.trim(),
         liveTimeoutSec: parseInt($("#liveTimeoutSec").value, 10) || null,
         liveMapRebuildNumPredict: parseInt($("#liveMapRebuildNumPredict").value, 10) || null,
       }),
@@ -748,6 +751,8 @@
         liveTimeoutSec: parseInt($("#liveTimeoutSec").value, 10) || null,
         liveExtractNumPredict: parseInt($("#liveExtractNumPredict").value, 10) || null,
       liveMap: $("#liveMap").checked,
+      // Blank falls back to the live model, so "" is sent, never null.
+      mapModel: $("#mapModel").value.trim(),
       liveMapRebuildSec: parseInt($("#liveMapRebuildSec").value, 10) || null,
       liveMapExcerptChars: parseInt($("#liveMapExcerptChars").value, 10) || null,
       liveMapRebuildNumPredict: parseInt($("#liveMapRebuildNumPredict").value, 10) || null,
@@ -891,8 +896,19 @@
           editedAi.liveModel = true;
           toast("Set as the live model — press Save to keep it");
         });
+        var mapBtn = document.createElement("button");
+        mapBtn.type = "button";
+        mapBtn.className = "ghost small";
+        mapBtn.textContent = "Use for the meeting map";
+        mapBtn.title = "Sets this as the meeting map's model.";
+        mapBtn.addEventListener("click", function () {
+          $("#mapModel").value = m.name;
+          editedAi.mapModel = true;
+          toast("Set as the meeting map model — press Save to keep it");
+        });
         actions.appendChild(use);
         actions.appendChild(live);
+        actions.appendChild(mapBtn);
         row.appendChild(actions);
       }
       host.appendChild(row);

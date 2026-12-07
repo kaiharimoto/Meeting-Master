@@ -2152,7 +2152,7 @@ async def run_map(
             client, settings, MAP_SYSTEM_PROMPT, user_prompt,
             num_predict=settings.LIVE_MAP_REBUILD_NUM_PREDICT,
             temperature=settings.EXTRACT_TEMPERATURE,
-            model=settings.live_model,
+            model=settings.map_model,
             keep_alive=settings.live_keep_alive,
         )
     # An answer with no map in it (a wrong key, an empty list, {}) would
@@ -2225,7 +2225,7 @@ async def run_now(
             client, settings, NOW_SYSTEM_PROMPT, user_prompt,
             num_predict=NOW_NUM_PREDICT,
             temperature=settings.EXTRACT_TEMPERATURE,
-            model=settings.live_model,
+            model=settings.map_model,
             keep_alive=settings.live_keep_alive,
         )
     return reconcile_now(parsed, subjects)

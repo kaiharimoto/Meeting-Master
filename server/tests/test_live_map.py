@@ -260,13 +260,14 @@ def test_the_rebuild_prompt_fits_a_small_context_window(client, monkeypatch):
         _clear_all_settings_caches()
 
 
-def test_the_map_runs_on_ollama_with_the_live_model(client, monkeypatch):
-    """Not _provider, and not a model of its own.
+def test_the_map_runs_on_ollama_with_its_own_model(client, monkeypatch):
+    """Not _provider, and on MAP_MODEL (both the rebuild and the Now line).
 
-    A separate map model would make Ollama unload and reload between the
-    questions ask and the map ask — the exact thrash the GPU-busy guard exists
-    to prevent. And a rebuild gets a longer budget than a questions ask,
-    because it answers with a whole map.
+    The owner's call, v0.25.0: the map rebuild on the summary-sized model took
+    long enough to feel broken, so the map gets its own, smaller model — a
+    4-bit Gemma 3 12B by default. The price is a second model in VRAM; the
+    GPU lock still keeps the two loops from asking at once. A rebuild gets a
+    longer budget than a questions ask, because it answers with a whole map.
     """
     from app.config import get_settings
     from app.pipeline import extract, livemap
@@ -283,20 +284,38 @@ def test_the_map_runs_on_ollama_with_the_live_model(client, monkeypatch):
 
     monkeypatch.setattr(extract._ollama, "chat_json", spy)
     monkeypatch.setenv("LIVE_MODEL", "tiny-live-model")
+    monkeypatch.setenv("MAP_MODEL", "tiny-map-model")
     get_settings.cache_clear()
     try:
         assert client.post("/live/map", json=_payload(), headers=AUTH).status_code == 200
-        assert seen["model"] == "tiny-live-model"
+        assert seen["model"] == "tiny-map-model"
         assert seen["keep_alive"]
         assert seen["num_predict"] == get_settings().LIVE_MAP_REBUILD_NUM_PREDICT
         assert seen["timeout"] >= livemap.MAP_TIMEOUT_FLOOR_SEC
 
         assert client.post("/live/now", json=_now_payload(), headers=AUTH).status_code == 200
         assert "NOW line" in seen["system"]
-        assert seen["model"] == "tiny-live-model"
+        assert seen["model"] == "tiny-map-model"
         assert seen["num_predict"] == livemap.NOW_NUM_PREDICT
+
+        cfg = client.get("/live/config", headers=AUTH).json()
+        assert cfg["model"] == "tiny-live-model"
+        assert cfg["map"]["model"] == "tiny-map-model"
+
+        # Blank falls back to the live model, never to nothing.
+        monkeypatch.setenv("MAP_MODEL", "")
+        get_settings.cache_clear()
+        assert client.post("/live/map", json=_payload(), headers=AUTH).status_code == 200
+        assert seen["model"] == "tiny-live-model"
     finally:
         get_settings.cache_clear()
+
+
+def test_the_map_model_defaults_to_a_4bit_gemma_12b():
+    """`gemma3:12b` is Ollama's Q4_K_M build of Gemma 3 12B."""
+    from app.config import Settings
+
+    assert Settings.model_fields["MAP_MODEL"].default == "gemma3:12b"
 
 
 def test_garbage_from_the_model_costs_one_subject_not_the_rebuild(client, monkeypatch):

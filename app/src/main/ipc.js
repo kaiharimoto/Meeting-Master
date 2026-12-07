@@ -519,6 +519,17 @@ function registerIpcHandlers(getMainWindow, hooks = {}) {
     return { ok: true };
   });
   handleLocal(CHANNELS.MAP_PIN, (pinned) => mapWindow.setPinned(pinned));
+  handleLocal(CHANNELS.MAP_ROOM, (on) => mapWindow.setRoom(on));
+  // The TV panel in the operator window: the laptop drives the TV beside it.
+  handleLocal(CHANNELS.MAP_SCREEN, (opts) => {
+    const o = opts && typeof opts === 'object' ? opts : {};
+    return mapWindow.setScreen({
+      displayId: Number.isFinite(o.displayId) ? o.displayId : undefined,
+      fullscreen: typeof o.fullscreen === 'boolean' ? o.fullscreen : undefined,
+    });
+  });
+  handleLocal(CHANNELS.MAP_SCREEN_GET, () => mapWindow.screenState());
+  mapWindow.setScreenListener(pushTo(CHANNELS.MAP_SCREEN_STATE));
   // A recording started without live transcription (switched off, or the
   // audio tap failed after the session began). The reason is the recorder's
   // own words, shown on the TV; it is length-capped there and here.

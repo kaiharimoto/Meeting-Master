@@ -26,6 +26,7 @@ import { initNav } from './nav.js';
 import { initTheme } from './theme.js';
 import { initServerStatus } from './serverStatus.js';
 import { initActivity } from './activity.js';
+import { initTv } from './tv.js';
 import { initAppUpdate } from './appUpdate.js';
 import { initCommandPalette } from './commandPalette.js';
 import { initSaveIndicator } from './saveIndicator.js';
@@ -222,6 +223,7 @@ function boot() {
   initTheme(ctx);
   initServerStatus(ctx);
   initActivity(ctx);
+  initTv(ctx);
   initSaveIndicator();
   initShell();
   initNav(); // last: emits the initial mm:screen event to ready listeners

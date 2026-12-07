@@ -230,6 +230,8 @@ async def build_state(*, redact: bool = False) -> dict:
             # The meeting map: a second live feature with its own switch, so
             # one can be off while the other runs.
             "liveMap": settings.LIVE_MAP,
+            "mapModel": settings.MAP_MODEL,
+            "mapModelEffective": settings.map_model,
             "liveMapRebuildSec": settings.LIVE_MAP_REBUILD_SEC,
             "liveMapExcerptChars": settings.LIVE_MAP_EXCERPT_CHARS,
             "liveMapRebuildNumPredict": settings.LIVE_MAP_REBUILD_NUM_PREDICT,
@@ -294,6 +296,8 @@ class SaveBody(BaseModel):
     liveExtractNumPredict: int | None = None
     # Meeting map — the second live feature, toggled independently.
     liveMap: bool | None = None
+    # "" falls back to the live model, so None (not sent) is the "leave" value.
+    mapModel: str | None = None
     liveMapRebuildSec: int | None = None
     liveMapExcerptChars: int | None = None
     liveMapRebuildNumPredict: int | None = None
@@ -484,6 +488,8 @@ async def apply_save(body: SaveBody, *, allow_token: bool = True, redact: bool =
         values["LIVE_SUGGESTIONS"] = "true" if body.liveSuggestions else "false"
     if body.liveModel is not None:
         values["LIVE_MODEL"] = body.liveModel.strip()
+    if body.mapModel is not None:
+        values["MAP_MODEL"] = body.mapModel.strip()
     if body.liveIntervalSec is not None:
         values["LIVE_INTERVAL_SEC"] = _clamp(int(body.liveIntervalSec), 15, 600)
     if body.liveWindowChars is not None:
@@ -751,6 +757,7 @@ async def setup_model_fit(vramGB: float = 24.0, kvCache: str = "f16") -> dict:
         "loaded": [],
         "currentModel": settings.OLLAMA_MODEL,
         "liveModel": settings.live_model,
+        "mapModel": settings.map_model,
         "numCtx": settings.NUM_CTX,
         # What Save accepts with the current settings, so no suggestion is
         # one Save then refuses (the meeting map's answer raises it).
@@ -900,6 +907,7 @@ class LiveMapTestBody(BaseModel):
     """Overrides for a meeting-map test run. None => use what is saved."""
 
     liveModel: str | None = None
+    mapModel: str | None = None
     liveTimeoutSec: int | None = None
     liveMapRebuildNumPredict: int | None = None
 
@@ -926,6 +934,8 @@ async def setup_live_map_test(body: LiveMapTestBody) -> dict:
     overrides: dict = {}
     if body.liveModel is not None:
         overrides["LIVE_MODEL"] = body.liveModel.strip()
+    if body.mapModel is not None:
+        overrides["MAP_MODEL"] = body.mapModel.strip()
     if body.liveTimeoutSec:
         overrides["LIVE_TIMEOUT_SEC"] = max(15, min(600, int(body.liveTimeoutSec)))
     if body.liveMapRebuildNumPredict:
@@ -958,7 +968,7 @@ async def setup_live_map_test(body: LiveMapTestBody) -> dict:
     return {
         "ok": error is None,
         "enabled": settings.LIVE_MAP,
-        "model": settings.live_model,
+        "model": settings.map_model,
         "latencyMs": latency_ms,
         "intervalSec": settings.LIVE_MAP_REBUILD_SEC,
         "slowerThanInterval": latency_ms > settings.LIVE_MAP_REBUILD_SEC * 1000,

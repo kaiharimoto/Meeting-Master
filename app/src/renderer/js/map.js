@@ -28,12 +28,17 @@
 // back, even if it would fit: an action shown where its decision is not says
 // nothing was decided there. What stays out is counted on a line of its own.
 
+import { startAwayBoard, relayout as relayoutAway } from './awayBoard.js';
+
 const api = window.api || {};
 
 const DESIGN_WIDTH = 576; // CSS px: the column on a 1920 px TV
 const DESIGN_HEIGHT = 1080; // …and its height
 const PIN_KEY = 'meetingmaster.map.pinned.v1';
 const NOW_KEY = 'meetingmaster.map.now.v1';
+// Room screen: who is away beside the map, as one 1920x1080 TV board.
+const ROOM_KEY = 'notation.room.v1';
+const ROOM_WIDTH = 1920;
 // A Now line older than this reads as "Last heard", muted.
 const STALE_NOW_MIN = 6;
 // The main window's Text size and contrast (themeBoot.js has the contract).
@@ -60,7 +65,12 @@ const els = {
   pin: document.getElementById('map-pin'),
   save: document.getElementById('map-save'),
   close: document.getElementById('map-close'),
+  room: document.getElementById('map-room'),
+  roomStage: document.getElementById('room-stage'),
+  away: document.getElementById('away'),
 };
+
+let roomOn = false;
 
 let current = { map: null, now: null, status: null, live: false, startedAt: 0, nextRebuildAt: 0 };
 let showNow = true;
@@ -777,6 +787,24 @@ function renderNow() {
  * the bigger it got.
  */
 function fitStage() {
+  if (roomOn) {
+    // The whole room is one stage at the TV's real size: the map column keeps
+    // its 576 px and the Away board takes the rest. A screen wider than 16:9
+    // gives the board longer rows; a narrower one, a shorter calendar.
+    const s = Math.min(window.innerWidth / ROOM_WIDTH, window.innerHeight / DESIGN_HEIGHT);
+    els.stage.style.transform = '';
+    els.stage.style.width = '';
+    els.stage.style.height = '';
+    els.roomStage.style.transform = `scale(${s})`;
+    els.roomStage.style.width = `${window.innerWidth / s}px`;
+    els.roomStage.style.height = `${window.innerHeight / s}px`;
+    return;
+  }
+  if (els.roomStage) {
+    els.roomStage.style.transform = '';
+    els.roomStage.style.width = '';
+    els.roomStage.style.height = '';
+  }
   const scale = Math.min(window.innerWidth / DESIGN_WIDTH, window.innerHeight / DESIGN_HEIGHT);
   els.stage.style.transform = `scale(${scale})`;
   els.stage.style.width = `${window.innerWidth / scale}px`;
@@ -846,6 +874,7 @@ function frameKey() {
     document.fonts ? document.fonts.status : '',
     showNow,
     current.startedAt,
+    roomOn,
   ]);
 }
 
@@ -869,6 +898,7 @@ function fitHeld(map) {
 
 function render() {
   fitStage();
+  if (roomOn) relayoutAway();
   renderHeader();
   renderStatus();
   renderNow();
@@ -966,6 +996,21 @@ function setNow(on, { persist = true } = {}) {
   if (persist) remember(NOW_KEY, on);
 }
 
+/** Room layout (who is away beside the map) on or off. With `screen`, the
+ *  map's own button, the main process also puts the window full screen on
+ *  the TV (the largest display), or brings it back. The operator's TV panel
+ *  sets the two separately. */
+function setRoom(on, { persist = true, screen = false } = {}) {
+  roomOn = Boolean(on);
+  document.body.classList.toggle('room', roomOn);
+  if (els.room) {
+    els.room.setAttribute('aria-pressed', roomOn ? 'true' : 'false');
+    els.room.classList.toggle('is-on', roomOn);
+  }
+  if (persist) remember(ROOM_KEY, roomOn);
+  if (screen && api.mapRoom) api.mapRoom(roomOn).catch(() => {});
+}
+
 /** The same reading of the two settings as themeBoot.js. */
 function applyAppearance() {
   const root = document.documentElement;
@@ -991,6 +1036,19 @@ function init() {
   els.pin.addEventListener('click', () => setPin(els.pin.getAttribute('aria-pressed') !== 'true'));
 
   setNow(stored(NOW_KEY, true), { persist: false });
+
+  if (els.away) startAwayBoard(els.away);
+  setRoom(stored(ROOM_KEY, false), { persist: false });
+  if (els.room) {
+    els.room.addEventListener('click', () => {
+      setRoom(!roomOn, { screen: true });
+      render();
+    });
+  }
+  // Esc leaves full screen, as it does anywhere; the layout stays as chosen.
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && api.mapScreen) api.mapScreen({ fullscreen: false }).catch(() => {});
+  });
   els.nowToggle.addEventListener('click', () => {
     setNow(!showNow);
     render();
@@ -1023,6 +1081,16 @@ function init() {
   // them before the first paint; a change made while this window is open
   // arrives as a storage event, and the TV follows it without reopening.
   window.addEventListener('storage', (e) => {
+    // The operator's TV panel turns the Who's-away layout on and off from
+    // the main window.
+    if (e.key === ROOM_KEY) {
+      const want = stored(ROOM_KEY, false);
+      if (want !== roomOn) {
+        setRoom(want, { persist: false });
+        render();
+      }
+      return;
+    }
     if (e.key !== null && e.key !== SCALE_KEY && e.key !== CONTRAST_KEY) return;
     applyAppearance();
     render();

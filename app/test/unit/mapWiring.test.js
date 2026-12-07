@@ -18,7 +18,10 @@ const read = (rel) => fs.readFileSync(path.join(APP, rel), 'utf8');
 
 const { CHANNELS } = require('../../src/shared/schema');
 
-const MAP_CHANNELS = ['MAP_OPEN', 'MAP_CLOSE', 'MAP_PIN', 'MAP_GET', 'MAP_NOTICE', 'MAP_CAPTURE', 'MAP_NOW_WANTED'];
+const MAP_CHANNELS = [
+  'MAP_OPEN', 'MAP_CLOSE', 'MAP_PIN', 'MAP_GET', 'MAP_NOTICE', 'MAP_CAPTURE', 'MAP_NOW_WANTED',
+  'MAP_ROOM', 'MAP_SCREEN', 'MAP_SCREEN_GET',
+];
 
 test('every map channel is declared, handled and exposed', () => {
   const ipc = read('src/main/ipc.js');
@@ -236,6 +239,25 @@ test('map.css carries no literal font-size', () => {
     'every size must be a --fs-* token so --fs-scale applies'
   );
   assert.match(stripped, /font-size:\s*var\(--fs-/, 'the tokens are actually used');
+});
+
+test('away.css (the TV room screen) carries no literal font-size either', () => {
+  // The Who's-away board beside the map is read from the back of the room:
+  // Text size has to reach it, and nothing on it goes under 24 px.
+  const stripped = read('src/renderer/styles/away.css').replace(/\/\*[\s\S]*?\*\//g, '');
+  assert.doesNotMatch(stripped, /font-size:\s*[0-9]/);
+  assert.match(stripped, /font-size:\s*var\(--fs-tv-/);
+  for (const m of stripped.matchAll(/--fs-tv-[a-z0-9]+:\s*calc\((\d+)px/g)) {
+    assert.ok(Number(m[1]) >= 24, `--fs-tv token at ${m[1]}px is under the 24 px floor`);
+  }
+});
+
+test('the operator drives the TV window: display and full screen', () => {
+  const mw = read('src/main/mapWindow.js');
+  assert.match(mw, /function setScreen\(/);
+  assert.match(mw, /setFullScreen\(true\)/);
+  assert.match(read('src/main/ipc.js'), /mapWindow\.setScreenListener\(pushTo\(CHANNELS\.MAP_SCREEN_STATE\)\)/);
+  assert.match(read('src/preload/preload.js'), /CHANNELS\.MAP_SCREEN_STATE/);
 });
 
 test('the map page links the real stylesheet and boots the theme', () => {

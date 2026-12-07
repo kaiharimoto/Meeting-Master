@@ -29,6 +29,14 @@ const path = require('path');
 const { BrowserWindow, screen } = require('electron');
 
 let mapWindow = null;
+// Full screen on the TV, and the bounds it comes back to where the operator
+// had it. Driven from the operator window (the laptop beside an extended TV),
+// or from the map's own button.
+let full = { on: false, restore: null };
+// Told whenever the window's screen changes (opened, closed, moved to another
+// display, in or out of full screen, a display plugged in): ipc.js sends it
+// on to the operator window so its TV panel never shows a stale state.
+let onScreenChange = null;
 
 function isOpen() {
   return Boolean(mapWindow && !mapWindow.isDestroyed());
@@ -99,19 +107,158 @@ function open({ loadBounds, saveBounds, onClosed } = {}) {
 
   mapWindow.loadFile(path.join(__dirname, '..', 'renderer', 'map.html'));
   if (typeof saveBounds === 'function') {
-    const remember = () => saveBounds('map', mapWindow);
+    // Full screen on the TV is not where the operator keeps the window.
+    const remember = () => {
+      if (!full.on && !mapWindow.isFullScreen()) saveBounds('map', mapWindow);
+    };
     mapWindow.on('resize', remember);
     mapWindow.on('move', remember);
   }
+  mapWindow.on('moved', notify);
+  mapWindow.on('enter-full-screen', notify);
+  mapWindow.on('leave-full-screen', () => {
+    // Left by the OS rather than by us (a shortcut, a display unplugged).
+    if (full.on) {
+      const back = full.restore;
+      full = { on: false, restore: null };
+      if (back && isOpen()) mapWindow.setBounds(back);
+    }
+    notify();
+  });
   mapWindow.on('closed', () => {
     mapWindow = null;
+    full = { on: false, restore: null };
+    notify();
     if (typeof onClosed === 'function') onClosed();
   });
+  mapWindow.on('ready-to-show', notify);
   return { ok: true };
 }
 
 function close() {
   if (isOpen()) mapWindow.close();
+}
+
+/**
+ * The display the TV screen belongs on when nobody chose one: the largest,
+ * which in a meeting room is the TV rather than the laptop's own panel. With
+ * one screen, that screen.
+ */
+function roomDisplay(scr) {
+  const all = scr.getAllDisplays();
+  if (!all.length) return scr.getPrimaryDisplay();
+  const area = (d) => d.size.width * d.size.height;
+  return all.reduce((best, d) => (area(d) > area(best) ? d : best), all[0]);
+}
+
+/**
+ * Every display, named the way the operator will recognise it: the name the
+ * OS gives the monitor when there is one, its size, and which is the laptop
+ * (the primary) and which the map is on now.
+ */
+function displays(scr, current) {
+  const all = scr.getAllDisplays();
+  const primary = scr.getPrimaryDisplay();
+  const largest = roomDisplay(scr);
+  return all.map((d, i) => {
+    const w = Math.round(d.size.width * (d.scaleFactor || 1));
+    const h = Math.round(d.size.height * (d.scaleFactor || 1));
+    return {
+      id: d.id,
+      name: (d.label && String(d.label).trim()) || `Screen ${i + 1}`,
+      size: `${w} × ${h}`,
+      primary: Boolean(primary && d.id === primary.id),
+      largest: Boolean(largest && d.id === largest.id && all.length > 1),
+      current: Boolean(current && d.id === current.id),
+    };
+  });
+}
+
+/** What the operator's TV panel shows. Safe to call with the window closed. */
+function screenState(scr = screen) {
+  const here = isOpen() ? scr.getDisplayMatching(full.on && full.at ? full.at : mapWindow.getBounds()) : null;
+  return {
+    open: isOpen(),
+    fullscreen: isOpen() && (full.on || mapWindow.isFullScreen()),
+    displayId: here ? here.id : null,
+    displays: displays(scr, here),
+  };
+}
+
+function notify() {
+  if (typeof onScreenChange === 'function') {
+    try {
+      onScreenChange(screenState());
+    } catch {
+      // The operator window is closing; nothing to tell.
+    }
+  }
+}
+
+let watching = false;
+function setScreenListener(fn, scr = screen) {
+  onScreenChange = typeof fn === 'function' ? fn : null;
+  // A TV plugged in or out changes the operator's list of displays.
+  if (!watching && scr && typeof scr.on === 'function') {
+    watching = true;
+    scr.on('display-added', notify);
+    scr.on('display-removed', notify);
+  }
+}
+
+/** Where a windowed map goes on `display`: its size, parked on the right. */
+function windowedOn(display, current) {
+  const wa = display.workArea;
+  const width = Math.min(current.width, wa.width);
+  const height = Math.min(current.height, wa.height);
+  return {
+    width,
+    height,
+    x: Math.round(wa.x + wa.width - width - Math.min(24, wa.width - width)),
+    y: Math.round(wa.y + Math.min(24, Math.max(0, wa.height - height))),
+  };
+}
+
+/**
+ * Put the map on a display, full screen or not. Either half may be left out:
+ * `{ fullscreen: true }` keeps the display it is on (or, with `tv`, picks the
+ * largest), `{ displayId }` keeps it full screen or windowed as it is.
+ */
+function setScreen({ displayId, fullscreen, tv } = {}, scr = screen) {
+  if (!isOpen()) return { ok: false, ...screenState(scr) };
+  const all = scr.getAllDisplays();
+  const wantFull = typeof fullscreen === 'boolean' ? fullscreen : (full.on || mapWindow.isFullScreen());
+  const here = scr.getDisplayMatching(mapWindow.getBounds());
+  let target = all.find((d) => d.id === displayId) || null;
+  if (!target) target = wantFull && tv && !full.on ? roomDisplay(scr) : here;
+
+  if (wantFull) {
+    if (!full.on) full = { on: true, restore: mapWindow.getBounds(), at: null };
+    // A window already full screen does not move: out, across, back in.
+    if (mapWindow.isFullScreen() && (!here || here.id !== target.id)) mapWindow.setFullScreen(false);
+    mapWindow.setBounds(target.bounds);
+    full.at = target.bounds;
+    mapWindow.setFullScreen(true);
+  } else {
+    const back = full.restore;
+    const was = full.on;
+    full = { on: false, restore: null };
+    if (mapWindow.isFullScreen()) mapWindow.setFullScreen(false);
+    if (was && back) {
+      // Back where the operator had it, unless they asked for another display.
+      const backOn = scr.getDisplayMatching(back);
+      mapWindow.setBounds(displayId != null && backOn && backOn.id !== target.id ? windowedOn(target, back) : back);
+    } else if (!here || here.id !== target.id) {
+      mapWindow.setBounds(windowedOn(target, mapWindow.getBounds()));
+    }
+  }
+  notify();
+  return { ok: true, ...screenState(scr) };
+}
+
+/** The map's own TV button: full screen on the TV, or back. */
+function setRoom(on) {
+  return setScreen({ fullscreen: Boolean(on), tv: true });
 }
 
 /** Always-on-top is a toggle, not a fact: it is in the way while you type into
@@ -141,4 +288,8 @@ async function capturePng() {
   return { ok: true, png: image.toPNG().toString('base64') };
 }
 
-module.exports = { open, close, isOpen, get, setPinned, isPinned, forwardState, capturePng, __test: { placement } };
+module.exports = {
+  open, close, isOpen, get, setPinned, isPinned, setRoom, setScreen, screenState,
+  setScreenListener, forwardState, capturePng,
+  __test: { placement, roomDisplay, displays, windowedOn },
+};
