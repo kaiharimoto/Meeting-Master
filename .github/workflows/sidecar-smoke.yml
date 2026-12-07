@@ -1,0 +1,50 @@
+# Diagnostic: start the home server exactly as a released installer ships it,
+# on Windows, and print what it says. Builds and publishes nothing.
+name: sidecar-smoke
+
+on:
+  push:
+    branches: ['claude/**']
+    paths: ['.github/workflows/sidecar-smoke.yml']
+
+jobs:
+  smoke:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ['0.25.0', '0.24.0']
+    steps:
+      - name: Download the released installer
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "v${{ matrix.version }}" -R "${{ github.repository }}" -p "MeetingMaster-Setup-${{ matrix.version }}.exe" -D dl
+          7z x "dl/MeetingMaster-Setup-${{ matrix.version }}.exe" -oinst -y | Out-Null
+          $pkg = Get-ChildItem inst -Recurse -Filter "app-64.7z" | Select-Object -First 1
+          7z x $pkg.FullName -oapp -y | Out-Null
+          Get-ChildItem app/resources/server -Name | Select-Object -First 40
+
+      - name: Start the server as the app does (MM_SIDECAR=1)
+        shell: pwsh
+        run: |
+          $home_ = Join-Path $env:RUNNER_TEMP "mmhome"
+          New-Item -ItemType Directory -Force $home_ | Out-Null
+          $env:MEETING_MASTER_HOME = $home_
+          $env:MM_SIDECAR = "1"
+          $p = Start-Process -FilePath "app/resources/server/MeetingMasterServer.exe" -PassThru -RedirectStandardOutput out.txt -RedirectStandardError err.txt
+          $ok = $false
+          for ($i = 0; $i -lt 40; $i++) {
+            Start-Sleep -Seconds 2
+            if ($p.HasExited) { Write-Host "EXITED with code $($p.ExitCode)"; break }
+            try { $r = Invoke-WebRequest -UseBasicParsing http://127.0.0.1:8080/health -TimeoutSec 3; Write-Host "HEALTH: $($r.Content)"; $ok = $true; break } catch {}
+          }
+          if ($ok) {
+            try { $s = Invoke-WebRequest -UseBasicParsing http://127.0.0.1:8080/setup -TimeoutSec 5; Write-Host "SETUP: $($s.StatusCode)" } catch { Write-Host "SETUP FAILED: $_" }
+          }
+          Write-Host "---- server.log"; Get-Content (Join-Path $home_ "server.log") -ErrorAction SilentlyContinue | Select-Object -Last 80
+          Write-Host "---- stdout"; Get-Content out.txt -ErrorAction SilentlyContinue | Select-Object -Last 40
+          Write-Host "---- stderr"; Get-Content err.txt -ErrorAction SilentlyContinue | Select-Object -Last 80
+          if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
+          if (-not $ok) { exit 1 }
