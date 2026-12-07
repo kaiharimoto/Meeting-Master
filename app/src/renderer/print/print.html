@@ -260,6 +260,13 @@
           host.pts.push(p);
         });
       });
+      // A point said before its subject's first visit is filed under that
+      // visit: the chapter starts when the point was said, so no time on the
+      // page runs backwards.
+      ch.forEach(function (c) {
+        c.pts.forEach(function (p) { if (p.at != null && p.at < c.at) c.at = p.at; });
+      });
+      ch.sort(function (a, b) { return a.at - b.at; });
       return ch;
     }
 
@@ -333,9 +340,9 @@
       }
       if (actions.length) {
         blocks.push({ head: H('Actions', actions.length), flow: true,
-          open: '<table class="acts"><thead><tr><th></th><th>What</th><th>Who</th><th>By</th></tr></thead><tbody data-items></tbody></table>',
+          open: '<table class="acts"><thead><tr><th class="mk"></th><th>What</th><th class="who">Who</th><th class="due">By</th></tr></thead><tbody data-items></tbody></table>',
           items: actions.map(function (a) {
-            return '<tr><td class="mk">' + mk('a') + '</td><td>' + em(a.task) +
+            return '<tr><td class="mk">' + mk('a') + '</td><td class="what">' + em(a.task) +
               (a.priority === 'high' ? '<span class="hi">Urgent</span>' : '') + '</td><td class="who">' +
               esc(a.owner || '—') + '</td><td class="due">' + esc(a.due || '—') + '</td></tr>';
           }) });
@@ -349,10 +356,11 @@
         map.subjects.forEach(function (sj) { if (sj.id) byId[sj.id] = sj; });
         var ptLine = function (p, own) {
           var a = p.act;
-          var body = a && a.owner ? '<b>' + esc(a.owner.split(/\s+/)[0]) + ':</b> ' + em(p.text) : em(p.text);
+          var who = a && a.owner ? '<b data-first>' + esc(a.owner.split(/\s+/)[0]) + ':</b> ' : '';
           var to = p.link && byId[p.link] && byId[p.link] !== own ? byId[p.link] : null;
-          return '<div class="pt">' + mk(KIND[p.kind], true) + '<div>' + body +
-            (to ? '<span class="lnk">' + LINK + 'links to ' + esc(to.title) + '</span>' : '') + '</div>' +
+          return '<div class="pt">' + mk(KIND[p.kind], true) + '<div>' + who +
+            '<span data-split data-text="' + esc(p.text) + '">' + em(p.text) + '</span>' +
+            (to ? '<span class="lnk" data-last>' + LINK + 'links to ' + esc(to.title) + '</span>' : '') + '</div>' +
             '<span class="at">' + (p.at == null ? '' : esc(clock(p.at))) + '</span></div>';
         };
         var range = start == null
@@ -361,19 +369,31 @@
         var count = map.subjects.length + ' ' + (map.subjects.length === 1 ? 'subject' : 'subjects');
         var src = 'Rebuilt after the meeting from the final transcript, with your spellings list, in the notes’ own words.';
         if (map.unplaced) {
-          src += ' ' + map.unplaced + (map.unplaced === 1 ? ' decision or action is' : ' decisions and actions are') +
-            ' on page 1 only: the map could not tell where ' + (map.unplaced === 1 ? 'it was' : 'they were') + ' said.';
+          src += ' ' + (map.unplaced === 1 ? 'One item from the notes is' : map.unplaced + ' items from the notes are') +
+            ' not on it: the map could not tell when ' + (map.unplaced === 1 ? 'it was' : 'they were') + ' said.';
         }
         blocks.push({ page: 'The meeting map' });
         blocks.push({
-          head: H('The meeting map', (range ? range + ' · ' : '') + count) + '<p class="src">' + esc(src) + '</p>',
+          head: H('The meeting map', (range ? range + ' · ' : '') + count).replace(esc(range + ' · '), esc(range) + '<br>') +
+            '<p class="src">' + esc(src) + '</p>',
           kicker: 'The meeting map',
           open: '<div class="map" data-items><div class="rail"></div></div>',
-          items: ch.map(function (c) {
-            return '<div class="ch"><span class="tm">' + esc(clock(c.at)) + '</span><span class="dot" aria-hidden="true"></span><div class="body"><div class="ttl">' +
-              (c.again ? BACK : '') + esc(c.s.title) + (c.again ? '<span class="again">again</span>' : '') + '</div>' +
-              c.pts.map(function (p) { return ptLine(p, c.s); }).join('') + '</div></div>';
-          }),
+          // A chapter is its title with its first point, then one item per
+          // further point, so a long chapter breaks between points rather than
+          // running off the page. A part that opens a page names its subject.
+          items: [].concat.apply([], ch.map(function (c) {
+            var words = c.s.title.split(/\s+/);
+            var ttl = !c.again ? esc(c.s.title)
+              : words.length < 2 ? '<span class="nb">' + BACK + esc(c.s.title) + ' <span class="again">again</span></span>'
+              : '<span class="nb">' + BACK + esc(words[0]) + '</span> ' + esc(words.slice(1, -1).join(' ')) + (words.length > 2 ? ' ' : '') +
+                '<span class="nb">' + esc(words[words.length - 1]) + ' <span class="again">again</span></span>';
+            var first = '<div class="ch"><span class="tm">' + esc(clock(c.at)) + '</span><span class="dot" aria-hidden="true"></span><div class="body"><div class="ttl">' +
+              ttl + '</div>' + (c.pts[0] ? ptLine(c.pts[0], c.s) : '') + '</div></div>';
+            return [first].concat(c.pts.slice(1).map(function (p) {
+              return '<div class="ch more"><span class="tm"></span><div class="body"><div class="ttl cont">' + esc(c.s.title) +
+                ' <span class="again">continued</span></div>' + ptLine(p, c.s) + '</div></div>';
+            }));
+          })),
           legend: '<div class="legend"><span>' + mk('d') + 'Decided</span><span>' + mk('q') + 'Open</span><span>' + mk('a') + 'Action</span><span>' +
             mk('p') + 'Point</span><span>' + BACK.replace('class="back"', '') + 'Came back to it</span><span style="color:var(--delft)">' + LINK +
             '<span style="color:var(--ink2)">Linked subject</span></span></div>',
@@ -526,6 +546,17 @@
         if (last) last.remove();
         var first = rest.querySelector('[data-first]');
         if (first) first.remove();
+        // A map chapter's carried-on part is a continuation, not a new visit.
+        if (rest.classList.contains('ch') && !rest.classList.contains('more')) {
+          rest.classList.add('more');
+          var rtm = rest.querySelector('.tm'), rdot = rest.querySelector('.dot'), rttl = rest.querySelector('.ttl');
+          if (rtm) rtm.textContent = '';
+          if (rdot) rdot.remove();
+          if (rttl) {
+            rttl.classList.add('cont');
+            rttl.innerHTML = esc(rttl.textContent.replace(/\s*again\s*$/, '').trim()) + ' <span class="again">continued</span>';
+          }
+        }
         var t2 = rest.querySelector('[data-split]');
         t2.setAttribute('data-text', pair[1]);
         t2.innerHTML = render(pair[1]);
@@ -673,9 +704,11 @@
         var lab = firstBlk && !lead && firstBlk.querySelector('.lab');
         var text;
         if (i === 0) text = 'Internal';
-        else if (lead) text = lead.cont ? lead.name + ', continued' : lead.name;
+        // The section's name only: the page's own heading says "continued",
+        // and the longer form wrapped beside the lockup.
+        else if (lead) text = lead.name;
         else if (lab) text = lab.textContent.trim();
-        else text = carry ? carry + ', continued' : 'Internal';
+        else text = carry || 'Internal';
         pg.querySelector('.kick').textContent = text;
         if (heads.length) carry = heads[heads.length - 1].name;
       });

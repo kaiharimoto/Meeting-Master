@@ -147,10 +147,18 @@ explained in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
    ones are flagged **check this one** and start unticked, every answer is
    editable before you accept it, and a question the transcript genuinely never
    answered is simply left blank.
-   Optionally click **Edit summary** to tweak the Key Takeaways, Key Insights,
-   Decisions, Action Items, Key Figures, and Topics before printing. (Key
-   Takeaways record what happened at the meeting; Key Insights are the lessons
-   to apply next time — they print as separate sections.) Click **Preview** to
+   Optionally click **Edit summary** to tweak the one-paragraph overview, Key
+   Takeaways, Key Insights, Decisions, Action Items, Key Figures, and Topics
+   before printing. (Key Takeaways record what happened at the meeting; Key
+   Insights are the lessons to apply next time — they print as separate
+   sections.) The PDF opens with the overview and the decisions on page 1, the
+   actions next, and the meeting map — rebuilt on the home PC from the final
+   transcript — on pages of its own. **Meetings summarized before v0.26.0** have
+   no overview: open Edit summary and click **Write it from these notes** to get
+   one without running Start AI again (it fills the box; read it, then Save).
+   They have no printed map either, and the only way to get one is to run Start
+   AI again, which writes the notes afresh and replaces any edits you made to
+   them. Click **Preview** to
    see the printed document in its own window — the same template, fonts, paper
    size and margins the PDF will use, so it is a proof rather than an
    impression; press Preview again after an edit and the same window refreshes.

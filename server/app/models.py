@@ -213,7 +213,7 @@ class MeetingSummary(BaseModel):
 
     # One paragraph that tells the whole meeting, first on the PDF's page 1
     # (v0.26.0). Empty for meetings summarized before it existed; the laptop
-    # offers "Add summary paragraph" for those.
+    # offers "Write it from these notes" for those.
     overview: str = ""
     keyTakeaways: list[str] = Field(default_factory=list)
     keyInsights: list[str] = Field(default_factory=list)

@@ -109,11 +109,13 @@
   gap: 16px;
 }
 
-/* The AHMC lockup, unchanged: 34 px tall (the rose-monogram file, 32 px and
-   up), so 30 px of clear space above and below inside the 96 px header. */
+/* The AHMC lockup, unchanged: 28 px tall at the TV's 1920 px (the plain-cross
+   file, under 32 px), so 34 px of clear space above and below inside the
+   96 px header against the 24.4 px it needs. The room scales as a whole, so
+   the ratio holds on any window. */
 .abrand .alockup {
   display: block;
-  height: 34px;
+  height: 28px;
   width: auto;
 }
 

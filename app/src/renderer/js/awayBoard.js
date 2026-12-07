@@ -14,8 +14,9 @@ import {
 } from './awayData.js';
 
 const PAGE_MS = 12000;
-// The AHMC lockup file, unchanged (36 px tall, so the rose-monogram cut).
-const LOCKUP = '<img class="alockup" src="brand/ahmc-horizontal.svg" alt="AHMC Healthcare" />';
+// The AHMC lockup file, unchanged. The plain-cross cut: the room is scaled to
+// the window, so on any screen under 1920 px the logo is under 32 px tall.
+const LOCKUP = '<img class="alockup" src="brand/ahmc-horizontal-small.svg" alt="AHMC Healthcare" />';
 
 const esc = (s) => String(s == null ? '' : s)
   .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');

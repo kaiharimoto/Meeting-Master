@@ -113,6 +113,26 @@ test('the PDF prints the map the home PC rebuilt from the final transcript, neve
   assert.doesNotMatch(build, /notesMap|\bmap:/);
 });
 
+test('another meeting\'s map never prints in this one', () => {
+  // Found by review: three ways a meeting comes onto the screen without a
+  // poll, each of which used to keep the last meeting's map.
+  const activity = read('src/renderer/js/activity.js');
+  const open = activity.slice(activity.indexOf('async function openJobInMeeting'));
+  assert.match(open.slice(0, open.indexOf('ctx.persist()')), /ctx\.state\.notesMap = job\.map && /);
+  assert.match(read('src/renderer/js/history.js'), /if \(snap\.notesMap === undefined\) ctx\.state\.notesMap = null;/);
+  const generate = read('src/renderer/js/generate.js');
+  const load = generate.slice(generate.indexOf('async function onLoadTranscript'));
+  assert.match(load.slice(0, load.indexOf('ctx.persist()')), /ctx\.state\.notesMap = null;/);
+  // And a map that could not be drawn is said when the PDF is saved.
+  assert.match(generate, /The meeting map is not in it: \$\{mapError\}/);
+});
+
+test('the overview is held to what fits page 1, on both sides', () => {
+  assert.match(read('src/renderer/index.html'), /<textarea id="sum-overview"[^>]*maxlength="700"/);
+  const py = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'server', 'app', 'pipeline', 'summarize.py'), 'utf8');
+  assert.match(py, /^_MAX_OVERVIEW_CHARS = 700$/m);
+});
+
 test('the print window needs no margins and no fonts of its own', () => {
   const pdf = read('src/main/pdf.js');
   const { MARGIN_IN } = require('../../src/main/printChrome');

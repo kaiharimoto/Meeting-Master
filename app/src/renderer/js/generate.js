@@ -914,10 +914,13 @@ async function onGeneratePdf() {
   // A generated PDF is a natural checkpoint — snapshot the meeting to history.
   saveCurrentToHistory();
 
+  // A map that could not be drawn is said, not silently missing.
+  const mapError = !ctx.state.notesMap && ctx.state.job && ctx.state.job.mapError;
+  const mapNote = mapError ? ` The meeting map is not in it: ${mapError}` : '';
   if (!fontUsed && warning) {
-    showError(`PDF saved to ${pdfPath} — but: ${warning}`);
+    showError(`PDF saved to ${pdfPath} — but: ${warning}${mapNote}`);
   } else {
-    setStatus(`PDF saved to ${pdfPath}${warning ? ` (${warning})` : ''}`);
+    setStatus(`PDF saved to ${pdfPath}${warning ? ` (${warning})` : ''}${mapNote}`);
     showToast({ kind: 'success', title: 'PDF saved', message: pdfPath });
   }
 }
@@ -1264,6 +1267,8 @@ async function onLoadTranscript() {
   stopPolling();
   ctx.state.job = { id: null, state: null };
   ctx.state.transcript = loaded; // from a transcript file the operator picked
+  // The map was drawn from the job's transcript, not this one.
+  ctx.state.notesMap = null;
   ctx.state.pdfPath = null;
   ctx.persist();
   ctx.renderAll();

@@ -160,8 +160,11 @@ def _string_list(data: dict, key: str, *aliases: str, limit: int) -> list[str]:
 
 
 # A paragraph, not an essay: a chatty model must not push the decisions off
-# page 1 (the PDF's page 1 holds the overview and the decisions).
-_MAX_OVERVIEW_CHARS = 1200
+# page 1 (the PDF's page 1 holds the overview and the decisions). 700 is the
+# prompt's 110 words; measured on the print template, a paragraph this long
+# stays on page 1 even under a three-line title and sixteen attendees. The
+# laptop's editor holds the same limit (index.html, #sum-overview).
+_MAX_OVERVIEW_CHARS = 700
 
 
 def _paragraph(value) -> str:

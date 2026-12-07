@@ -164,7 +164,7 @@ export function parseAiSummary(rawText) {
     })
     .filter(Boolean);
   const summary = {
-    overview: typeof data.overview === 'string' ? data.overview.replace(/\s+/g, ' ').trim() : '',
+    overview: typeof data.overview === 'string' ? data.overview.replace(/\s+/g, ' ').trim().slice(0, 700) : '',
     keyTakeaways: stringList(data, ['keyTakeaways', 'key_takeaways']),
     keyInsights: stringList(data, ['keyInsights', 'key_insights', 'insights']),
     decisions: stringList(data, ['decisions', 'decisionsMade']),
@@ -340,8 +340,12 @@ function save() {
 function showOverviewWrite() {
   if (!overviewWrite) return;
   const job = ctx.state.job || {};
-  overviewWrite.hidden = !(job.id && ctx.api && typeof ctx.api.writeOverview === 'function' &&
-    !overviewEl.value.trim());
+  const can = Boolean(job.id && ctx.api && typeof ctx.api.writeOverview === 'function');
+  const empty = !overviewEl.value.trim();
+  // The note stays in view after an answer; the button only while the box is
+  // empty, so clearing it offers the step again.
+  overviewWrite.hidden = !(can && (empty || overviewNote.textContent));
+  if (overviewBtn) overviewBtn.hidden = !empty;
 }
 
 function editedSummary() {
@@ -361,18 +365,20 @@ async function writeOverview() {
   overviewNote.textContent = 'Asking the home PC… this can take a minute.';
   try {
     const { overview } = await ctx.api.writeOverview(job.id, editedSummary());
-    if (!overviewEl.value.trim()) overviewEl.value = String(overview || '');
-    overviewNote.textContent = 'Written. Read it, change anything, then Save.';
-    overviewWrite.hidden = false;
+    if (!overviewEl.value.trim()) {
+      overviewEl.value = String(overview || '').slice(0, 700);
+      overviewNote.textContent = 'Written. Read it, change anything, then Save.';
+    } else {
+      overviewNote.textContent = 'You started your own while it was writing, so yours was kept. Clear the box to ask again.';
+    }
   } catch (err) {
     overviewNote.textContent = `Could not write it: ${err.message || err}`;
   } finally {
     overviewBtn.disabled = false;
-    if (overviewEl.value.trim() && /^Written/.test(overviewNote.textContent)) overviewBtn.hidden = true;
+    showOverviewWrite();
   }
 }
 
 function close() {
-  if (overviewBtn) overviewBtn.hidden = false;
   closeModal(backdrop);
 }

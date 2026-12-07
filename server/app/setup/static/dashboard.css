@@ -191,6 +191,11 @@ textarea.tpl { min-height: 150px; font-family: ui-monospace, "Cascadia Code", Co
 .note.quiet { color: var(--ink-faint); }
 .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
 @media (max-width: 560px) { .row2 { grid-template-columns: 1fr; } }
+/* On a phone the status pill takes its own row, clear of the lockup. */
+@media (max-width: 560px) {
+  .masthead { flex-wrap: wrap; row-gap: 18px; }
+  .masthead-side { margin-left: 0; flex-basis: 100%; flex-wrap: wrap; }
+}
 
 /* ---- Dependencies ---- */
 

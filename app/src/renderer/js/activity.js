@@ -239,6 +239,8 @@ async function openJobInMeeting(jobId) {
     ctx.state.options = meeting.options || ctx.state.options;
     ctx.state.transcript = job.transcript || null;
     ctx.state.summary = job.summary || null;
+    // This job's own map, or none: never the last meeting's.
+    ctx.state.notesMap = job.map && Array.isArray(job.map.subjects) && job.map.subjects.length ? job.map : null;
     ctx.state.extractedQuestions = Array.isArray(job.questions) ? job.questions : [];
     ctx.state.questionsReviewed = false;
     ctx.state.job = { id: job.id, state: job.state, progress: job.progress ?? null };

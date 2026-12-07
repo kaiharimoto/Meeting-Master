@@ -46,6 +46,7 @@ async function open(page, state, { write } = {}) {
       window.api.writeOverview = async (jobId, summary) => {
         window.__asked.push({ jobId, summary });
         if (write === 'fail') throw new Error('The home PC did not answer');
+        if (write === 'slow') await new Promise((r) => { window.__release = r; });
         return { overview: 'The plan was **approved**. Alice ships it by Friday.' };
       };
     }
@@ -112,4 +113,24 @@ test('an imported AI answer brings its paragraph', async ({ page }) => {
   await page.locator('#sum-import-btn').click();
   await expect(page.locator('#sum-overview')).toHaveValue('Imported paragraph.');
   await expect(page.locator('#sum-overview-write')).toBeHidden();
+});
+
+test('typing your own while it writes keeps yours, says so, and clearing the box offers it again', async ({ page }) => {
+  await open(page, seed(), { write: 'slow' });
+  await page.getByRole('button', { name: 'Write it from these notes' }).click();
+  await page.waitForFunction(() => typeof window.__release === 'function');
+  await page.locator('#sum-overview').fill('My own paragraph.');
+  await page.evaluate(() => window.__release());
+  await expect(page.locator('#sum-overview-note')).toHaveText(
+    'You started your own while it was writing, so yours was kept. Clear the box to ask again.');
+  await expect(page.locator('#sum-overview')).toHaveValue('My own paragraph.');
+  await expect(page.getByRole('button', { name: 'Write it from these notes' })).toBeHidden();
+  await page.locator('#sum-overview').fill('');
+  await expect(page.getByRole('button', { name: 'Write it from these notes' })).toBeVisible();
+});
+
+test('the box holds no more than page 1 does', async ({ page }) => {
+  await open(page, seed(), { write: true });
+  await page.locator('#sum-overview').fill('x'.repeat(900));
+  expect((await page.locator('#sum-overview').inputValue()).length).toBe(700);
 });

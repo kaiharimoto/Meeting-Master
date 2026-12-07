@@ -166,7 +166,8 @@ async def build_final_map(job, summary, settings):
     Runs before the job is ready, so the laptop receives it with the summary
     in the same answer it already waits for."""
     if not settings.LIVE_MAP:
-        return None, None
+        # Said, so the laptop can tell the operator why the PDF has no map.
+        return None, "the meeting map is turned off on the home PC (LIVE_MAP=false in server.env)"
     transcript = job.transcript
     if transcript is None:
         return None, None

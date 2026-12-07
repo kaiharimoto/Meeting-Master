@@ -199,6 +199,10 @@ body {
 }
 
 .kick {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   text-align: right;
   font: 600 var(--fs-label)/1.25 var(--sans);
   letter-spacing: 0.08em;
@@ -403,8 +407,11 @@ h2.h .n:first-of-type::before {
 
 /* ---- Actions: a table, read across --------------------------------------- */
 
+/* Fixed columns: a long owner or due date wraps inside its own column
+   instead of pushing the table past the type area. */
 .acts {
   width: 100%;
+  table-layout: fixed;
   border-collapse: collapse;
   font: 400 var(--fs-body) / var(--L) var(--sans);
   margin-bottom: calc(var(--h) / 2);
@@ -427,16 +434,31 @@ h2.h .n:first-of-type::before {
   background: linear-gradient(var(--hair), var(--hair)) bottom / 100% 1px no-repeat;
 }
 
+.acts th.who,
+.acts td.who {
+  width: 150px;
+}
+
+.acts th.due,
+.acts td.due {
+  width: 104px;
+}
+
 .acts td.who {
   font-weight: 600;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .acts td.due {
-  white-space: nowrap;
+  overflow-wrap: anywhere;
   font-variant-numeric: tabular-nums;
 }
 
+.acts td.what {
+  overflow-wrap: anywhere;
+}
+
+.acts th.mk,
 .acts td.mk {
   width: 22px;
   padding-right: 8px;
@@ -477,8 +499,19 @@ h2.h .n:first-of-type::before {
   padding-bottom: var(--L);
 }
 
-.map .ch:last-child {
+.map .ch:last-child,
+.map .ch:has(+ .more) {
   padding-bottom: 0;
+}
+
+/* A chapter's later points carry on under it; only a part that opens a page
+   names its subject again. */
+.map .ttl.cont {
+  display: none;
+}
+
+.map > .rail + .more .ttl.cont {
+  display: block;
 }
 
 /* The time sits on the subject's line, nudged 1 px to share its baseline
@@ -517,24 +550,29 @@ h2.h .n:first-of-type::before {
   background: var(--delft);
 }
 
+/* Plain text on the line grid: a wrapped title adds whole lines only. The
+   back mark stays with the first word and "again" with the last. */
 .map .ttl {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 8px;
+  display: block;
   font: 400 var(--fs-sub) / var(--L) var(--serif);
   color: var(--ink);
 }
 
+.map .ttl .nb {
+  white-space: nowrap;
+}
+
 .map .ttl .back {
+  display: inline-block;
   width: 18px;
   height: 18px;
-  flex: none;
-  align-self: center;
+  margin-right: 8px;
+  vertical-align: -2px;
   color: var(--delft);
 }
 
 .map .ttl .again {
+  margin-left: 2px;
   font: 400 var(--fs-meta) / 1 var(--sans);
   color: var(--ink3);
 }

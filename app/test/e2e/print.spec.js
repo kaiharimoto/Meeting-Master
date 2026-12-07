@@ -66,6 +66,7 @@ function measure(page) {
       const top0 = pin.getBoundingClientRect().top;
       pin.querySelectorAll(TEXT).forEach((e) => {
         if (e.closest('.mast')) return;
+        if (!e.getClientRects().length) return; // not displayed: no line
         const cs = getComputedStyle(e);
         const y = e.getBoundingClientRect().top +
           (cs.display === 'table-cell' ? parseFloat(cs.paddingTop) : 0) - top0;
@@ -131,12 +132,18 @@ test('brief first: the paragraph and the decisions on page 1, the actions next, 
 test('a continued page says what it continues', async ({ page }) => {
   await render(page, notes);
   const pages = await pagesOf(page);
-  const cont = pages.filter((p) => /, continued$/.test(p.kick));
+  const cont = await page.evaluate(() => Array.from(document.querySelectorAll('.page')).filter((pg) => {
+    const h = pg.querySelector('.pin > .blk h2.h');
+    return h && / continued$/.test(h.textContent.trim());
+  }).map((pg) => ({ kick: pg.querySelector('.kick').textContent, head: pg.querySelector('.pin > .blk h2.h').childNodes[0].textContent.trim() })));
   expect(cont.length).toBeGreaterThan(0);
   for (const p of cont) {
-    // The heading is repeated, marked "continued", and the running head names it.
-    expect(p.kick).toBe(`${p.heads[0]}, continued`);
+    // The heading is repeated and marked "continued"; the running head names
+    // the section, on one line (the longer form wrapped beside the lockup).
+    expect(p.kick).toBe(p.head);
   }
+  const kicks = await page.locator('.kick').evaluateAll((ks) => ks.map((k) => k.getBoundingClientRect().height));
+  expect(Math.max(...kicks)).toBeLessThan(20);
 });
 
 // ---- Spacing B: the grid ----------------------------------------------------
@@ -254,14 +261,14 @@ test('the map says the notes’ decisions and actions in the notes’ own words'
   await render(page, notes);
   const map = await page.evaluate(() => ({
     text: Array.from(document.querySelectorAll('.map')).map((m) => m.textContent).join(' '),
-    chapters: Array.from(document.querySelectorAll('.map .ch')).map((c) => c.querySelector('.ttl').textContent),
+    chapters: Array.from(document.querySelectorAll('.map .ch:not(.more)')).map((c) => c.querySelector('.ttl').textContent),
     src: document.querySelector('.sec .src').textContent,
     decided: document.querySelectorAll('.map .pt svg[aria-label="Decided"]').length,
   }));
   // Every visit is a chapter, in time order, with "again" on a return.
   expect(map.chapters).toEqual([
     'Holiday coverage', 'Vacation requests', 'Agency spend', 'Badge-in system',
-    'Holiday coverageagain', 'Patient transport', 'Agency spendagain', 'Vacation requestsagain', 'Next steps',
+    'Holiday coverage again', 'Patient transport', 'Agency spend again', 'Vacation requests again', 'Next steps',
   ]);
   // The notes' wording replaced the live wording…
   expect(map.text).toContain('Tom takes the December 25 night.');
@@ -272,7 +279,7 @@ test('the map says the notes’ decisions and actions in the notes’ own words'
   expect(map.decided).toBe(5);
   // …and one the map could not place is counted, not guessed.
   expect(map.text).not.toContain('holiday roster');
-  expect(map.src).toContain('1 decision or action is on page 1 only');
+  expect(map.src).toContain('One item from the notes is not on it: the map could not tell when it was said.');
   // Links name the subject they lead to.
   expect(map.text).toContain('links to Holiday coverage');
   // The map's open question is what is still open.
@@ -399,4 +406,76 @@ test('markup in the meeting is printed as text, never run', async ({ page }) => 
   expect(await page.evaluate(() => window.__ran)).toBeUndefined();
   expect(await page.locator('h1.t').textContent()).toBe(evil);
   expect(await page.locator('.pin img:not(.lockup)').count()).toBe(0);
+});
+
+// ---- Found by review, 2026-12-07 -----------------------------------------------
+
+const clone = (x) => JSON.parse(JSON.stringify(x));
+
+test('a long owner or due date wraps in its column; the actions table stays in the type area', async ({ page }) => {
+  const data = clone(notes);
+  data.summary.actionItems[0].owner = 'Bartholomew Featherstonehaugh-Smythe';
+  data.summary.actionItems[0].due = 'Wednesday December 16, 2026';
+  data.summary.actionItems[1].owner = 'Nursing leadership team';
+  await render(page, data);
+  const fit = await page.evaluate(() => {
+    const t = document.querySelector('.acts').getBoundingClientRect();
+    const pin = document.querySelector('.acts').closest('.pin').getBoundingClientRect();
+    return { right: t.right - pin.right, due: document.querySelector('.acts td.due').textContent };
+  });
+  expect(fit.right).toBeLessThanOrEqual(0.5);
+  expect(fit.due).toBe('Wednesday December 16, 2026');
+  for (const size of ['Letter', 'A4']) {
+    await render(page, Object.assign(clone(data), { pageSize: size }));
+    expect((await measure(page)).over).toEqual([]);
+  }
+});
+
+test('a chapter longer than a page breaks between its points, and the legend stays off the footer', async ({ page }) => {
+  const data = clone(notes);
+  // Fourteen decisions about holiday coverage, each one the map heard in its
+  // second visit: one chapter far taller than a page.
+  data.summary.decisions = Array.from({ length: 14 }, (_, i) =>
+    `Holiday coverage decision ${i + 1}: per-diem staff cover shift ${i + 1} on the unit for the holiday week.`);
+  data.map.subjects.find((x) => x.id === 'cov').points = data.summary.decisions.map((t, i) => ({ kind: 'decided', text: t, at: 39 + (i % 7) }));
+  for (const size of ['Letter', 'A4']) {
+    await render(page, Object.assign(clone(data), { pageSize: size }));
+    const m = await measure(page);
+    expect(m.over).toEqual([]);
+    expect(m.off).toEqual([]);
+    const clash = await page.evaluate(() => Array.from(document.querySelectorAll('.page')).filter((pg) => {
+      const leg = pg.querySelector('.legend');
+      return leg && leg.getBoundingClientRect().bottom > pg.querySelector('.foot').getBoundingClientRect().top;
+    }).length);
+    expect(clash).toBe(0);
+    // Every decision is printed, and a part that opens a page names its subject.
+    const text = await page.evaluate(() => Array.from(document.querySelectorAll('.map')).map((x) => x.textContent).join(' '));
+    for (let i = 1; i <= 14; i += 1) expect(text).toContain(`decision ${i}:`);
+    const opening = await page.evaluate(() => Array.from(document.querySelectorAll('.map > .rail + .ch.more .ttl.cont'))
+      .map((t) => getComputedStyle(t).display + ' ' + t.textContent));
+    expect(opening.length).toBeGreaterThan(0);
+    for (const o of opening) expect(o).toBe('block Holiday coverage continued');
+  }
+});
+
+test('map times never run backwards, and a long "again" title keeps its marks and the grid', async ({ page }) => {
+  const data = clone(notes);
+  const sub = data.map.subjects.find((s) => s.id === 'agy');
+  sub.title = 'Agency spend against the quarterly nursing budget and the overtime line';
+  // A point said a minute before the subject's first visit.
+  sub.points.push({ kind: 'point', text: 'Finance asked first', at: sub.visits[0] - 1 });
+  await render(page, data);
+  const times = await page.evaluate(() => Array.from(document.querySelectorAll('.map .ch:not(.more) .tm')).map((t) => t.textContent));
+  const mins = times.map((t) => { const [h, m] = t.split(':').map(Number); return h * 60 + m; });
+  expect(mins).toEqual(mins.slice().sort((a, b) => a - b));
+  const again = await page.evaluate(() => Array.from(document.querySelectorAll('.map .ttl')).filter((t) => /again$/.test(t.textContent))
+    .map((t) => ({ back: t.querySelector('.nb .back') !== null, end: t.querySelector('.nb:last-child .again') !== null })));
+  for (const a of again) expect(a).toEqual({ back: true, end: true });
+  expect((await measure(page)).off).toEqual([]);
+});
+
+test('the map heading puts its time span and subject count on lines of their own', async ({ page }) => {
+  await render(page, notes);
+  const n = await page.locator('h2.h:text-is("The meeting map") .n, h2.h:has-text("The meeting map") .n').first().innerHTML();
+  expect(n.replace(/&nbsp;/g, ' ')).toBe('9:00–10:30<br>6 subjects');
 });

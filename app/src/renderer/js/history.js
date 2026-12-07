@@ -363,6 +363,8 @@ function openSnapshot(snap) {
   if (snap.recording === undefined) ctx.state.recording = null;
   // Nor another meeting's unsent upload.
   if (snap.upload === undefined) ctx.state.upload = null;
+  // Nor another meeting's map: a meeting saved before v0.26.0 has none.
+  if (snap.notesMap === undefined) ctx.state.notesMap = null;
   ctx.persist();
   // Another meeting is on screen: the last one's cards go (generate.js).
   document.dispatchEvent(new CustomEvent('mm:meeting'));

@@ -380,6 +380,8 @@ kbd {
 
 :root[data-sidebar="collapsed"] .brand-cross {
   display: block;
+  /* The mark's clear space: 0.87 x its 22 px on every side. */
+  margin: 7px 0 19px;
 }
 
 :root[data-sidebar="collapsed"] .sidebar-brand {

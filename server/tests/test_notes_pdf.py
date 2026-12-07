@@ -204,6 +204,6 @@ def test_a_failed_map_never_fails_the_job(monkeypatch):
     monkeypatch.setattr(livemap, "run_final_map", boom)
     on = Settings(BEARER_TOKEN="x")
     assert asyncio.run(worker.build_final_map(Job, None, on)) == (None, "the map's model is downloading")
-    # Turned off: no map, and no complaint.
+    # Turned off: no map, and the reason, so the laptop can say why.
     off = Settings(BEARER_TOKEN="x", LIVE_MAP=False)
-    assert asyncio.run(worker.build_final_map(Job, None, off)) == (None, None)
+    assert asyncio.run(worker.build_final_map(Job, None, off)) == (None, "the meeting map is turned off on the home PC (LIVE_MAP=false in server.env)")

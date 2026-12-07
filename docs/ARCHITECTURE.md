@@ -14,7 +14,7 @@ flowchart LR
         R["Renderer UI<br/>details form / Q&A capture / generate"]
         P["Preload<br/>contextBridge → window.api"]
         M["Main process<br/>config · IPC · homeClient · pdf.js · emailer"]
-        F["assets/fonts<br/>Neue Haas Grotesk (licensed)"]
+        F["src/renderer/fonts + brand<br/>AHMC faces (OFL) and lockup, bundled"]
         R <--> P <--> M
         F --> M
     end
@@ -185,6 +185,7 @@ Job record shape:
     "warning": "str or null"
   },
   "summary": {
+    "overview": "str (one paragraph, at most 700 characters; empty before v0.26.0)",
     "keyTakeaways": ["str"],
     "keyInsights": ["str"],
     "decisions": ["str"],
@@ -195,14 +196,33 @@ Job record shape:
   "questions": [
     { "question": "str", "answer": "str", "answerer": "str", "directedTo": "str", "confidence": "high|low" }
   ],
+  "map": { "subjects": ["…TimelineMap, as the live map's"], "upTo": 90 },
+  "mapError": "str or null",
   "pdf": { "received": false, "emailed": false },
   "error": null
 }
 ```
 
+`map` is the meeting map the PDF prints (v0.26.0): rebuilt during the AI
+stages from the FINAL transcript, in the notes' own words
+(`livemap.run_final_map`), never the live map. It is `null` when there is
+none, and `mapError` then says why (the map step failed, or `LIVE_MAP` is
+off). A failed map never fails the job.
+
 `transcript` and `summary` are `null` until their pipeline stage completes;
 `error` is `null` unless `state` is `failed`. Segment `start`/`end` are
 **seconds** (float) — the server converts whisper.cpp's millisecond offsets.
+
+### `POST /jobs/{id}/overview`
+
+- Auth: Bearer token. Also on the Drive relay's allowlist.
+- Body: `{ "summary": { …the notes as they stand in the laptop's editor } }`.
+- Response: `200` `{ "overview": "str" }` — one paragraph written from those
+  notes (and the transcript, when it fits whole). It changes nothing on the
+  job: the laptop puts it in the editor for the operator to read and save.
+  `404` unknown job, `409` no transcript yet, `502` the AI step failed.
+- Used by **Write it from these notes** in Edit summary, for meetings
+  summarized before v0.26.0, so they need no second Start AI.
 
 ### `POST /jobs/{id}/answers`
 
