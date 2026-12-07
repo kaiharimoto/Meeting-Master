@@ -150,6 +150,12 @@ the code, not the test.
      working the whole time. The map runs on its own Ollama model,
      `MAP_MODEL` (from v0.25.0; a 4-bit Gemma 4 12B, `gemma4:12b-it-q4_K_M`, by
      default, blank = the live model), still through `_ollama` and never `_provider`.
+     The operator can correct the map (TV screen page → Fix the meeting map);
+     `liveMap.editMap` re-applies those edits to every later rebuild of the
+     same meeting. Misheard words they fix go to the home server's spellings
+     list (`pipeline/mapterms.py`, `map_terms.json`), which every later map is
+     both told in its prompt and corrected to after it answers — capped at
+     120 pairs, so the prompt stays bounded. Map only, like the map.
   3. The prompt is bounded by **subject count, not meeting length** — at most
      16 subjects and 24 chapters, with the previous map and the new speech on
      separate budgets. If that ever stops being true, the second hour of a
