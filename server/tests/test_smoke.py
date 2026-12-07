@@ -87,6 +87,12 @@ def test_full_pipeline(client):
     assert summary["decisions"] == CANNED_SUMMARY_SECTIONS["decisions"]
     assert summary["topics"] == CANNED_SUMMARY_SECTIONS["topics"]
     assert summary["keyFigures"] == CANNED_SUMMARY_SECTIONS["keyFigures"]
+    # The paragraph that opens the PDF's page 1 (v0.26.0).
+    assert summary["overview"] == CANNED_SUMMARY_SECTIONS["overview"]
+    # …and the meeting map printed in the notes, rebuilt from the final
+    # transcript before the job is ready, so it arrives with the summary.
+    assert record["mapError"] is None
+    assert [s["title"] for s in record["map"]["subjects"]] == ["Renewal quote"]
     # Action items keep their owner/due/priority structure.
     assert len(summary["actionItems"]) == 1
     assert summary["actionItems"][0]["owner"] == "Alice"

@@ -109,8 +109,10 @@ class TimelineMap(BaseModel):
     leaves (livemap.reconcile_map), so a small model that forgets a subject,
     or reuses an id for a new one, cannot take history off the map.
 
-    Nothing here is persisted server-side. The laptop holds the map, sends it
-    back with the next ask, and drops it when the meeting ends.
+    The LIVE map is never persisted server-side. The laptop holds it, sends it
+    back with the next ask, and drops it when the meeting ends. The same shape
+    is stored on a job as ``JobRecord.map``, but that one is rebuilt from the
+    final transcript after the meeting (livemap.run_final_map).
     """
 
     model_config = ConfigDict(extra="ignore")
@@ -209,6 +211,10 @@ class MeetingSummary(BaseModel):
 
     model_config = ConfigDict(extra="ignore")
 
+    # One paragraph that tells the whole meeting, first on the PDF's page 1
+    # (v0.26.0). Empty for meetings summarized before it existed; the laptop
+    # offers "Add summary paragraph" for those.
+    overview: str = ""
     keyTakeaways: list[str] = Field(default_factory=list)
     keyInsights: list[str] = Field(default_factory=list)
     decisions: list[str] = Field(default_factory=list)
@@ -297,3 +303,9 @@ class JobRecord(BaseModel):
     # shipping an empty summary. None = the stage succeeded (or hasn't run).
     summaryError: str | None = None
     questionsError: str | None = None
+    # The meeting map printed in the notes (v0.26.0), rebuilt from the final
+    # transcript after the summary (livemap.run_final_map). Not the live map:
+    # that is built from the rough draft and is never stored. None = not built
+    # (an older meeting, the map turned off, or it failed: mapError says why).
+    map: TimelineMap | None = None
+    mapError: str | None = None

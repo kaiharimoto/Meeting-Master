@@ -32,6 +32,7 @@ _VALID_PRIORITY = {"high", "normal", "low"}
 _SCHEMA_HINT = (
     'Respond with ONLY a JSON object of this exact shape:\n'
     '{\n'
+    '  "overview": "one paragraph that tells the whole meeting",\n'
     '  "keyTakeaways": ["short bullet", ...],\n'
     '  "keyInsights": ["a lesson to apply going forward", ...],\n'
     '  "decisions": ["a decision that was made", ...],\n'
@@ -50,6 +51,11 @@ SYSTEM_PROMPT = (
     "presentation-style handout. Use ONLY information present in the transcript "
     "— never invent names, numbers, decisions, dates, or owners.\n\n"
     "Populate these sections:\n"
+    "- overview: ONE paragraph of 3 to 6 plain sentences, at most 110 words, "
+    "that tells someone who missed the meeting what it settled, what is owed "
+    "and by whom, and what is still open. Lead with the outcome, not with "
+    "\"The meeting discussed\". Name people and dates exactly as said. It "
+    "opens the printed notes, so it must stand on its own.\n"
     "- keyTakeaways: the most important outcomes and conclusions, each a single "
     "crisp sentence. These RECORD THE MEETING — what was said, concluded or "
     "settled. Past tense, about this meeting.\n"
@@ -75,7 +81,8 @@ SYSTEM_PROMPT = (
     "sentences.\n\n"
     "String array elements carry no leading bullet character. Omit a section "
     "(empty array) only if the transcript truly has none.\n\n"
-    "EMPHASIS: in each keyTakeaway, keyInsight, decision, actionItem task, and "
+    "EMPHASIS: in the overview, wrap the two to four phrases a reader must "
+    "not miss in **double asterisks**. In each keyTakeaway, keyInsight, decision, actionItem task, and "
     "keyFigure, wrap the single most load-bearing phrase in **double "
     "asterisks** (markdown bold) — the words a reader skimming the printed "
     "page must not miss. At most one or two SHORT bold spans per item; never "
@@ -87,7 +94,9 @@ SYSTEM_PROMPT = (
 # transcripts (see run() below).
 _MERGE_SYSTEM_PROMPT = (
     "You merge several partial structured summaries of ONE meeting into a "
-    "single structured summary. Deduplicate overlapping points, keep the most "
+    "single structured summary. Write ONE overview paragraph for the whole "
+    "meeting from the partial overviews, within the same limits. Deduplicate "
+    "overlapping points, keep the most "
     "specific wording, and preserve every distinct takeaway, insight, decision, "
     "action item, figure, and topic. Keep keyTakeaways (what happened) and "
     "keyInsights (lessons to apply in future) strictly separate — never move a "
@@ -150,6 +159,28 @@ def _string_list(data: dict, key: str, *aliases: str, limit: int) -> list[str]:
     return [b for b in cleaned if b][:limit]
 
 
+# A paragraph, not an essay: a chatty model must not push the decisions off
+# page 1 (the PDF's page 1 holds the overview and the decisions).
+_MAX_OVERVIEW_CHARS = 1200
+
+
+def _paragraph(value) -> str:
+    """The overview as one paragraph: whitespace folded, cut at a sentence."""
+    if not isinstance(value, str):
+        return ""
+    text = " ".join(value.split())
+    if len(text) <= _MAX_OVERVIEW_CHARS:
+        return text
+    cut = text[:_MAX_OVERVIEW_CHARS]
+    end = max(cut.rfind(". "), cut.rfind("! "), cut.rfind("? "))
+    cut = cut[: end + 1] if end > 0 else cut.rsplit(" ", 1)[0]
+    # A cut inside a **bold** span would leave a stray marker on paper.
+    if cut.count("**") % 2:
+        at = cut.rfind("**")
+        cut = cut[:at] + cut[at + 2 :]
+    return cut
+
+
 def _action_items(data: dict) -> list[ActionItem]:
     raw = data.get("actionItems")
     if not raw:
@@ -189,6 +220,7 @@ def _coerce(parsed) -> MeetingSummary:
     """Turn the model's JSON into a MeetingSummary, defensively."""
     data = parsed if isinstance(parsed, dict) else {}
     return MeetingSummary(
+        overview=_paragraph(data.get("overview")),
         keyTakeaways=_string_list(data, "keyTakeaways", "key_takeaways", limit=_MAX_TAKEAWAYS),
         keyInsights=_string_list(
             data, "keyInsights", "key_insights", "insights", limit=_MAX_INSIGHTS
@@ -232,7 +264,52 @@ def _merge(summaries: list[MeetingSummary]) -> MeetingSummary:
             seen_tasks.add(key)
             actions.append(ai)
     merged.actionItems = actions[:_MAX_ACTIONS]
+    # Each portion's paragraph only tells its portion. The consolidation pass
+    # writes one for the whole meeting; if it fails, the portions' paragraphs
+    # in order are still true, if long.
+    merged.overview = _paragraph(" ".join(s.overview for s in summaries if s.overview))
     return merged
+
+
+OVERVIEW_SYSTEM_PROMPT = (
+    "You write the one paragraph that opens a meeting's printed notes. You are "
+    "given the notes as they stand (decisions, actions, takeaways and more, "
+    "already checked by the note-taker) and, when it fits, the transcript. The "
+    "notes are the authority: never contradict them, and add nothing that is "
+    "not in them or in the transcript.\n\n"
+    "Write ONE paragraph of 3 to 6 plain sentences, at most 110 words, that "
+    "tells someone who missed the meeting what it settled, what is owed and by "
+    "whom, and what is still open. Lead with the outcome, not with \"The "
+    "meeting discussed\". Name people and dates exactly as the notes do. Wrap "
+    "the two to four phrases a reader must not miss in **double asterisks**, "
+    "and use no other markdown.\n\n"
+    'Respond with ONLY a JSON object: {"overview": "the paragraph"}'
+)
+
+
+async def run_overview(
+    transcript_text: str, meeting: MeetingMeta, notes: MeetingSummary, settings: Settings
+) -> str:
+    """The overview paragraph alone, for a meeting summarized before it existed
+    (POST /jobs/{id}/overview). Written from the notes as they stand, so the
+    operator's edits are kept and the paragraph agrees with them; the
+    transcript goes in too when it fits, never in parts."""
+    context = _ollama.meeting_context(meeting)
+    num_predict = 600
+    notes_json = notes.model_dump_json(indent=1, exclude={"overview"})
+    prompt = f"{context}\nThe notes:\n{notes_json}\n"
+    budget = _provider.input_budget_tokens(settings, num_predict, "summary")
+    if _ollama.estimate_tokens(prompt + transcript_text) <= budget:
+        prompt += f"\nThe transcript:\n{transcript_text}\n"
+    async with httpx.AsyncClient(timeout=_ollama.DEFAULT_TIMEOUT) as client:
+        parsed = await _provider.chat_json(
+            client, settings, OVERVIEW_SYSTEM_PROMPT, prompt,
+            num_predict=num_predict, temperature=settings.SUMMARY_TEMPERATURE,
+        )
+    text = _paragraph(parsed.get("overview") if isinstance(parsed, dict) else None)
+    if not text:
+        raise ValueError("the AI's answer held no paragraph")
+    return text
 
 
 async def run(

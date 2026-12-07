@@ -20,7 +20,12 @@ CANNED_SUMMARY = "A concise test summary of the meeting."
 
 # The fake Ollama returns these structured payloads for the JSON-mode calls the
 # summarize/extract stages make (branched on a marker in the request body).
+CANNED_OVERVIEW = (
+    "The vendor renewal was **approved at 12%**. Alice sends the redlined "
+    "contract by **Nov 15**."
+)
 CANNED_SUMMARY_SECTIONS = {
+    "overview": CANNED_OVERVIEW,
     "keyTakeaways": ["A key decision was reached.", "Budget was approved."],
     # Distinct from keyTakeaways on purpose: takeaways record the meeting,
     # insights are the lessons to apply next time (see MeetingSummary).
@@ -203,6 +208,13 @@ class _FakeOllamaHandler(BaseHTTPRequestHandler):
             # The map's Now line. Checked BEFORE the two below: it also says
             # "STILL IN PROGRESS".
             content = json.dumps(CANNED_NOW)
+        elif "has ENDED" in request:
+            # The map printed in the notes, rebuilt from the final transcript
+            # after the summary (livemap.run_final_map). The same answer shape.
+            content = json.dumps(CANNED_MAP)
+        elif "one paragraph that opens" in request:
+            # The summary paragraph alone, for an older meeting.
+            content = json.dumps({"overview": CANNED_OVERVIEW})
         elif "live MAP" in request:
             # The meeting map rebuild. Checked BEFORE the live-suggestions
             # branch: this prompt also says "STILL IN PROGRESS", so the broader

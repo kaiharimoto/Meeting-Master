@@ -11,7 +11,7 @@ import logging
 
 from .config import get_settings
 from .models import JobState, MeetingSummary
-from .pipeline import _provider, extract, normalize, summarize, transcribe
+from .pipeline import _provider, extract, livemap, normalize, summarize, transcribe
 from .store import JobStore
 
 log = logging.getLogger(__name__)
@@ -144,15 +144,39 @@ async def run_ai_stages(store: JobStore, job, transcript_text: str) -> None:
         questions_error = str(exc)
         log.error("Job %s: question extraction failed: %s", job.id, questions_error)
 
+    meeting_map, map_error = await build_final_map(job, summary, settings)
+
     store.update(
         job,
         summary=summary if summary is not None else MeetingSummary(),
         questions=questions,
         summaryError=summary_error,
         questionsError=questions_error,
+        map=meeting_map,
+        mapError=map_error,
         state=JobState.ready,
         progress=None,
     )
+
+
+async def build_final_map(job, summary, settings):
+    """The map printed in the notes, or why there is none. Never fails the job:
+    the notes are whole without it, and the PDF simply leaves the map out.
+
+    Runs before the job is ready, so the laptop receives it with the summary
+    in the same answer it already waits for."""
+    if not settings.LIVE_MAP:
+        return None, None
+    transcript = job.transcript
+    if transcript is None:
+        return None, None
+    try:
+        attendees = list(job.meeting.details.attendees or [])
+        built = await livemap.run_final_map(transcript, attendees, summary, settings)
+        return (built if built.subjects else None), None
+    except Exception as exc:
+        log.warning("Job %s: the notes' meeting map failed: %s", job.id, exc)
+        return None, str(exc) or exc.__class__.__name__
 
 
 async def worker_loop(store: JobStore) -> None:

@@ -164,6 +164,31 @@ MAP_SYSTEM_PROMPT = (
     "subjects, points, names, figures or decisions. " + _MAP_SCHEMA_HINT
 )
 
+# The map printed in the notes (v0.26.0): the same rebuild, read over the FINAL
+# transcript after the meeting, a stretch at a time, so every rule that keeps
+# the live map honest (reconcile_map) keeps this one honest too. Only the
+# framing differs: the meeting is over, the transcript is the corrected one,
+# and the notes' own decisions and actions are given so the map says them in
+# the notes' words.
+FINAL_MAP_SYSTEM_PROMPT = (
+    "You are building the MAP of a meeting that has ENDED, for its printed "
+    "notes. The map is a timeline: the SUBJECTS the meeting discussed, the "
+    "minute it turned to each one, and the few points about each that matter "
+    "most.\n\n"
+    "You read the meeting's final transcript in order, a stretch at a time. "
+    "You are given the map as it stood at the end of the stretch before, and "
+    "the next stretch. Return the WHOLE map as it should stand now.\n\n"
+    "When the stretch says one of the decisions or actions listed under "
+    "NOTES, use that item's words for the point's text.\n\n"
+    + MAP_SYSTEM_PROMPT[MAP_SYSTEM_PROMPT.index("Subjects:\n"):]
+)
+# How much of the final transcript one rebuild reads. Larger than the live
+# excerpt (a meeting's worth of ten-minute rebuilds would be a long wait after
+# Start AI), and still within prompt_budget, which shrinks it to fit NUM_CTX.
+FINAL_EXCERPT_CHARS = 24000
+# The notes block: decisions and actions, one line each, within this many units.
+_NOTES_UNITS = 3000
+
 NOW_SYSTEM_PROMPT = (
     "You are writing the NOW line for a meeting that is STILL IN PROGRESS: one "
     "line on a TV in the room saying what is being discussed at this moment.\n\n"
@@ -2112,8 +2137,13 @@ async def run_map(
     settings: Settings,
     *,
     report: dict | None = None,
+    notes: list[str] | None = None,
 ) -> TimelineMap:
     """Rebuild the meeting map from the previous one and what was said since.
+
+    ``notes`` turns this into a rebuild of the printed map (run_final_map): the
+    meeting is over, the text is the final transcript, and these are the notes'
+    decisions and actions, one line each, to be used word for word.
 
     ``window_text`` carries ``[mm]`` minute markers (the laptop adds them).
     ``previous`` is sanitised here, and the answer is reconciled against it
@@ -2137,15 +2167,28 @@ async def run_map(
     else:
         map_block = "MAP SO FAR: (empty — this is the first build of the map)"
     terms = mapterms.load()
-    head = (
-        f"Attendees: {attendee_line}\n"
-        f"The meeting is now at minute {up_to}.\n\n"
-        f"{mapterms.prompt_block(terms)}"
-        f"{map_block}\n\n"
-        f"What has been said since minute {since}: a PARTIAL, ROUGH live "
-        "transcript, machine-transcribed, so names may be misspelled. [mm] "
-        "marks the minute.\n\n"
-    )
+    if notes is None:
+        system = MAP_SYSTEM_PROMPT
+        head = (
+            f"Attendees: {attendee_line}\n"
+            f"The meeting is now at minute {up_to}.\n\n"
+            f"{mapterms.prompt_block(terms)}"
+            f"{map_block}\n\n"
+            f"What has been said since minute {since}: a PARTIAL, ROUGH live "
+            "transcript, machine-transcribed, so names may be misspelled. [mm] "
+            "marks the minute.\n\n"
+        )
+    else:
+        system = FINAL_MAP_SYSTEM_PROMPT
+        head = (
+            f"Attendees: {attendee_line}\n"
+            f"This stretch runs to minute {up_to}.\n\n"
+            f"{mapterms.prompt_block(terms)}"
+            f"{_notes_block(notes)}"
+            f"{map_block}\n\n"
+            f"The final transcript from minute {since} to minute {up_to}. "
+            "[mm] marks the minute.\n\n"
+        )
     # The last word on fitting. prompt_budget sizes the parts for typical
     # maps, but every subject's title always goes in, and titles in another
     # script cost three times as much: at a small NUM_CTX that was enough to
@@ -2155,7 +2198,7 @@ async def run_map(
     room = (
         int(settings.NUM_CTX)
         - int(settings.LIVE_MAP_REBUILD_NUM_PREDICT)
-        - _ollama.estimate_tokens(MAP_SYSTEM_PROMPT)
+        - _ollama.estimate_tokens(system)
         - _ollama.estimate_tokens(head)
         - _FIT_MARGIN_TOKENS
     )
@@ -2170,7 +2213,7 @@ async def run_map(
     timeout = httpx.Timeout(float(map_timeout_sec(settings)), connect=5.0)
     async with httpx.AsyncClient(timeout=timeout) as client:
         parsed = await _map_chat(
-            client, settings, MAP_SYSTEM_PROMPT, user_prompt,
+            client, settings, system, user_prompt,
             num_predict=settings.LIVE_MAP_REBUILD_NUM_PREDICT,
             temperature=settings.EXTRACT_TEMPERATURE,
             model=settings.map_model,
@@ -2202,6 +2245,92 @@ async def run_map(
             report.get("restored"), report.get("renumbered"),
         )
     return result
+
+
+def _notes_block(notes: list[str]) -> str:
+    """The notes' decisions and actions for the final map's prompt."""
+    lines, used = [], 0
+    for line in notes:
+        line = _clean_text(line, 160)
+        if not line:
+            continue
+        if used + units(line) + 3 > _NOTES_UNITS:
+            break
+        lines.append(f"- {line}")
+        used += units(line) + 3
+    if not lines:
+        return ""
+    return "NOTES (the meeting's decisions and actions, as the notes word them):\n" + "\n".join(lines) + "\n\n"
+
+
+def notes_lines(summary) -> list[str]:
+    """``decided: ...`` and ``action (who): ...`` lines from a MeetingSummary."""
+    if summary is None or isinstance(summary, str):
+        return []
+    out = [f"decided: {d}" for d in summary.decisions]
+    for a in summary.actionItems:
+        out.append(f"action ({a.owner}): {a.task}" if a.owner else f"action: {a.task}")
+    return out
+
+
+def minute_marked(segments, *, start_index: int = 0) -> list[tuple[int, int, str]]:
+    """The transcript as (minute, end minute, text) pieces, with a [mm] marker
+    wherever the minute changes, as the laptop marks the live draft."""
+    out, last = [], None
+    for seg in segments[start_index:]:
+        text = " ".join(str(getattr(seg, "text", "") or "").split())
+        if not text:
+            continue
+        minute = max(0, int(float(getattr(seg, "start", 0) or 0) // 60))
+        end = max(minute, int(float(getattr(seg, "end", 0) or 0) // 60))
+        marker = f"[{minute:02d}] " if minute != last else ""
+        out.append((minute, end, marker + text))
+        last = minute
+    return out
+
+
+async def run_final_map(transcript, attendees: list[str], summary, settings: Settings) -> TimelineMap:
+    """The map printed in the notes: rebuilt from the FINAL transcript after the
+    meeting, a stretch at a time, each rebuild checked against the one before
+    (reconcile_map) exactly as the live map is.
+
+    The live map is never an input: it is built from the rough draft and dies
+    with the session. Nor are corrections made on the TV: they belong to that
+    session. The room's spellings list is (run_map reads it).
+    """
+    pieces = minute_marked(transcript.segments or [])
+    if not pieces:
+        text = " ".join(str(transcript.text or "").split())
+        if not text:
+            return TimelineMap()
+        pieces = [(0, 0, "[00] " + text)]
+    notes = notes_lines(summary)
+    budget, _ = prompt_budget(settings, FINAL_EXCERPT_CHARS)
+    budget = max(MIN_EXCERPT_CHARS, budget - min(_NOTES_UNITS, sum(units(n) + 3 for n in notes)))
+    current = TimelineMap()
+    window: list[str] = []
+    used = 0
+    up_to = 0
+
+    async def rebuild(previous: TimelineMap) -> TimelineMap:
+        return await run_map(
+            " ".join(window), attendees, previous, max(up_to, previous.upTo), settings, notes=notes,
+        )
+
+    for minute, end, text in pieces:
+        cost = units(text) + 1
+        if window and used + cost > budget:
+            current = await rebuild(current)
+            window, used = [], 0
+            if not text.startswith("["):
+                text = f"[{minute:02d}] {text}"
+                cost = units(text) + 1
+        window.append(text)
+        used += cost
+        up_to = max(up_to, end)
+    if window:
+        current = await rebuild(current)
+    return current
 
 
 def reconcile_now(parsed, subjects: list[dict]) -> NowLine:

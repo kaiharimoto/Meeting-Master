@@ -28,8 +28,9 @@ from ..models import (
     JobRecord,
     JobState,
     MeetingMeta,
+    MeetingSummary,
 )
-from ..pipeline import extract
+from ..pipeline import extract, summarize
 from ..store import JobStore
 
 log = logging.getLogger(__name__)
@@ -225,6 +226,37 @@ def _window_for(record: JobRecord, at_ms: float | None) -> str:
         # recording) — fall back to everything rather than answering nothing.
         return (transcript.text or "")[:_MAX_WINDOW_CHARS]
     return window[:_MAX_WINDOW_CHARS]
+
+
+class OverviewRequest(BaseModel):
+    # The notes as the laptop holds them, edits included: the paragraph is
+    # written to agree with them, not with the AI's first draft.
+    summary: MeetingSummary = Field(default_factory=MeetingSummary)
+
+
+@router.post("/jobs/{job_id}/overview")
+async def write_overview(request: Request, job_id: str, body: OverviewRequest) -> dict:
+    """The summary paragraph alone, for a meeting summarized before v0.26.0.
+
+    Nothing on the job changes: the laptop puts the paragraph in its summary
+    editor, where the operator reads it before it is saved."""
+    record = _store(request).get(job_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail=f"Unknown job id: {job_id}")
+    if record.transcript is None or not (record.transcript.text or "").strip():
+        raise HTTPException(
+            status_code=409,
+            detail="This job has no transcript yet, so there is nothing to write "
+            "the paragraph from.",
+        )
+    try:
+        overview = await summarize.run_overview(
+            record.transcript.text, record.meeting, body.summary, get_settings()
+        )
+    except Exception as exc:
+        log.warning("Overview for job %s failed: %s", job_id, exc)
+        raise HTTPException(status_code=502, detail=f"Writing the paragraph failed: {exc}") from exc
+    return {"overview": overview}
 
 
 @router.post("/jobs/{job_id}/answers", response_model=DraftAnswersResponse)
