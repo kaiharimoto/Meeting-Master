@@ -435,7 +435,7 @@ def test_server_update_install_is_reachable(client, monkeypatch):
         time.sleep(0.05)
     task = bootstrap.task_state("server-update")
     assert task["state"] == "failed"
-    assert "inside the Meeting Master app" in task["message"]
+    assert "inside the Notation app" in task["message"]
 
     # An unknown component is still a 404, not a silent no-op.
     assert local.post("/setup/install/not-a-component").status_code == 404

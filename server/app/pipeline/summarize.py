@@ -132,7 +132,7 @@ def external_prompt(transcript_text: str, meeting: MeetingMeta) -> str:
         f"{transcript_text}\n\n"
         "=== WHAT TO DO WITH THE REPLY "
         "=============================================\n\n"
-        "Copy the model's JSON reply. In Meeting Master, open Edit summary → "
+        "Copy the model's JSON reply. In Notation, open Edit summary → "
         "Import AI output, paste it, click Apply import, then Save. Detected "
         "questions appear in the Q&A panel's review prompt for approval, and "
         "the PDF generates as usual."

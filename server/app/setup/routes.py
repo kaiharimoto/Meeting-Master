@@ -343,8 +343,8 @@ async def setup_page() -> HTMLResponse:
 # intercepts the navigation before it ever reaches us; a plain browser lands
 # here and gets told where the real control is.
 _ACTION_EXPLANATIONS = {
-    "open-notes": "Meeting notes opens as a window of the Meeting Master app",
-    "app-update": "Updates are installed by the Meeting Master app",
+    "open-notes": "Meeting notes opens as a window of the Notation app",
+    "app-update": "Updates are installed by the Notation app",
 }
 
 
@@ -354,10 +354,10 @@ async def setup_action(name: str) -> HTMLResponse:
     if what is None:
         raise HTTPException(status_code=404, detail=f"Unknown action: {name}")
     return HTMLResponse(
-        "<!doctype html><meta charset='utf-8'><title>Meeting Master</title>"
+        "<!doctype html><meta charset='utf-8'><title>Notation</title>"
         "<body style='font-family:system-ui;max-width:34rem;margin:4rem auto;line-height:1.6'>"
-        f"<h2>Open this from the Meeting Master app</h2><p>{what} — this browser "
-        "tab can't do it. On the home PC, use the Meeting Master window (this "
+        f"<h2>Open this from the Notation app</h2><p>{what} — this browser "
+        "tab can't do it. On the home PC, use the Notation window (this "
         "same dashboard inside the app) or the tray icon by the clock.</p>"
         "<p><a href='/setup'>Back to the dashboard</a></p></body>",
         headers=_NO_CACHE,
@@ -369,6 +369,10 @@ async def setup_action(name: str) -> HTMLResponse:
 _ASSET_WHITELIST = {
     "dashboard.css": "text/css",
     "dashboard.js": "text/javascript",
+    # The AHMC faces (OFL), referenced relative to dashboard.css so both
+    # mounts (/setup and the bearer-gated /admin) resolve their own copy.
+    "AHMCSans.woff2": "font/woff2",
+    "AHMCSerif.woff2": "font/woff2",
 }
 
 

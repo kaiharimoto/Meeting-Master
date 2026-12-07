@@ -1,61 +1,55 @@
-/* Meeting Master — home-server dashboard.
+/* Notation (AHMC Healthcare) — home-server dashboard.
  * Token block mirrors the laptop app's design system (canonical source:
- * app/src/renderer/styles/app.css) so both UIs read as one product.
- * Theme: <html data-theme="light|dark">, set pre-paint in setup.html. */
+ * app/src/renderer/styles/app.css) so both UIs read as one product: light
+ * only, ink and Delft on white, hairlines not shadows, AHMC Sans for the
+ * interface and AHMC Serif at Regular for headings. The faces ship beside
+ * this file (OFL, licences beside them) and are served from the asset
+ * whitelist in routes.py, because this page runs in its own document (an
+ * iframe in the app, the admin window, or a browser) and cannot borrow the
+ * app's copy. */
 
-:root {
-  --bg: #eef1f6;
-  --surface: #ffffff;
-  --surface-2: #f6f8fb;
-  --surface-3: #edf1f7;
-  --ink: #1c222b;
-  --ink-soft: #57606d;
-  /* AA (4.5:1) for small text on every surface: --bg and --surface-3 are
-     the darkest it sits on. */
-  --ink-faint: #5f6876;
-  --brand: #1a2b4a;
-  --accent: #2563eb;
-  --accent-strong: #1d4ed8;
-  --accent-soft: #dbeafe;
-  --success: #15803d;
-  --success-soft: #dcfce7;
-  --warn-ink: #b45309;
-  --warn-bg: #fff7ed;
-  --warn-border: #fed7aa;
-  --danger: #b91c1c;
-  --danger-soft: #fee2e2;
-  --border: #d9dfe8;
-  --border-strong: #c3ccd8;
-  --shadow-2: 0 1px 3px rgba(26, 43, 74, 0.08), 0 4px 14px rgba(26, 43, 74, 0.06);
-  --r-sm: 7px;
-  --r-md: 10px;
-  --r-lg: 14px;
-  color-scheme: light;
+@font-face {
+  font-family: "AHMC Sans";
+  src: url("AHMCSans.woff2") format("woff2");
+  font-weight: 400 700;
+  font-display: swap;
+}
+@font-face {
+  font-family: "AHMC Serif";
+  src: url("AHMCSerif.woff2") format("woff2");
+  font-weight: 200 800;
+  font-display: swap;
 }
 
-:root[data-theme="dark"] {
-  --bg: #0f1117;
-  --surface: #171b24;
-  --surface-2: #1d232e;
-  --surface-3: #232b38;
-  --ink: #e7ebf2;
-  --ink-soft: #9aa4b2;
-  --ink-faint: #8b95a4; /* AA on --surface-3, the lightest dark surface */
-  --brand: #d5deed;
-  --accent: #6b9aff;
-  --accent-strong: #86acff;
-  --accent-soft: rgba(107, 154, 255, 0.18);
-  --success: #4ade80;
-  --success-soft: rgba(74, 222, 128, 0.14);
-  --warn-ink: #f0b667;
-  --warn-bg: rgba(240, 182, 103, 0.1);
-  --warn-border: rgba(240, 182, 103, 0.35);
-  --danger: #f87171;
-  --danger-soft: rgba(248, 113, 113, 0.14);
-  --border: #262d3a;
-  --border-strong: #35404f;
-  --shadow-2: 0 1px 3px rgba(0, 0, 0, 0.5), 0 6px 18px rgba(0, 0, 0, 0.38);
-  color-scheme: dark;
+:root {
+  --bg: #ffffff;
+  --surface: #ffffff;
+  --surface-2: #f3f4f7;
+  --surface-3: #e9ebee;
+  --ink: #1a1a18;
+  --ink-soft: #555a65;
+  /* AA (4.5:1) for small text on every surface, --surface-3 included. */
+  --ink-faint: #555a65;
+  --brand: #2349a0;
+  --accent: #2349a0;
+  --accent-strong: #163682;
+  --accent-soft: #e4edff;
+  --success: #276b44;
+  --success-soft: #e6f2ea;
+  --warn-ink: #8a5a00;
+  --warn-bg: #fbf0d9;
+  --warn-border: #d9b66a;
+  --danger: #b3261e;
+  --danger-soft: #fbe9e7;
+  --border: #bec1c8;
+  --border-strong: #979aa3;
+  --shadow-2: none;
+  --r-sm: 2px;
+  --r-md: 4px;
+  --r-lg: 4px;
+  --font-sans: "AHMC Sans", "Segoe UI", system-ui, Arial, sans-serif;
+  --font-serif: "AHMC Serif", Georgia, "Times New Roman", serif;
+  color-scheme: light;
 }
 
 * { box-sizing: border-box; }
@@ -64,7 +58,7 @@ body {
   margin: 0;
   background: var(--bg);
   color: var(--ink);
-  font: 15px/1.5 system-ui, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  font: 15px/1.5 var(--font-sans);
   transition: background 180ms ease, color 180ms ease;
 }
 
@@ -76,16 +70,10 @@ a { color: var(--accent); }
 
 .masthead { display: flex; align-items: center; gap: 13px; margin-bottom: 20px; }
 
-.brand-mark {
-  width: 38px; height: 38px; border-radius: 10px; flex: none;
-  background: var(--brand); color: #fff;
-  display: grid; place-content: center;
-  font-size: 17px; font-weight: 800;
-}
+.brand-mark { width: 30px; height: 30px; flex: none; color: var(--brand); }
 
-:root[data-theme="dark"] .brand-mark { background: var(--accent); color: #0f1117; }
 
-.masthead-text h1 { font-size: 19px; margin: 0; letter-spacing: -0.01em; }
+.masthead-text h1 { font-family: var(--font-serif); font-weight: 400; font-size: 21px; margin: 0; }
 .masthead-text p { margin: 0; color: var(--ink-faint); font-size: 13px; }
 
 .masthead-side { margin-left: auto; display: flex; align-items: center; gap: 10px; }
@@ -103,16 +91,12 @@ a { color: var(--accent); }
 .conn-pill[data-status="down"] .pill-dot { background: var(--danger); box-shadow: 0 0 0 3px var(--danger-soft); }
 
 .icon-btn {
-  width: 34px; height: 34px; border: 1px solid var(--border); border-radius: 9px;
+  width: 34px; height: 34px; border: 1px solid var(--border); border-radius: var(--r-sm);
   background: var(--surface); color: var(--ink-soft); cursor: pointer;
   display: grid; place-content: center; padding: 0;
 }
 .icon-btn:hover { background: var(--surface-3); color: var(--ink); }
 .icon-btn svg { width: 16px; height: 16px; }
-#theme-toggle .icon-sun { display: none; }
-#theme-toggle .icon-moon { display: block; }
-:root[data-theme="dark"] #theme-toggle .icon-sun { display: block; }
-:root[data-theme="dark"] #theme-toggle .icon-moon { display: none; }
 
 /* ---- Banners + tabs ---- */
 
@@ -148,7 +132,7 @@ a { color: var(--accent); }
   border-radius: var(--r-lg); box-shadow: var(--shadow-2);
   padding: 22px; margin-bottom: 18px;
 }
-.card h2 { font-size: 16px; margin: 0 0 4px; }
+.card h2 { font-family: var(--font-serif); font-weight: 400; font-size: 18px; margin: 0 0 4px; }
 .card .hint { color: var(--ink-faint); font-size: 13px; margin: 0 0 16px; }
 /* A parenthetical inside a <label>, for saying what blank means. */
 .hint-inline { color: var(--ink-faint); font-size: 12px; font-weight: 400; }
@@ -229,9 +213,6 @@ button {
   background: var(--accent); color: #fff; border: 0; border-radius: var(--r-sm);
   padding: 8px 14px; font: inherit; font-weight: 600; cursor: pointer;
 }
-/* Dark ink on the accent fill — but never on ghost/tab buttons, whose own
-   color rules would otherwise lose this specificity fight. */
-:root[data-theme="dark"] button:not(.ghost):not(.tab) { color: #0d1220; }
 button:hover { background: var(--accent-strong); }
 button.ghost { background: var(--surface-3); color: var(--ink); }
 button.ghost:hover { background: var(--border); }

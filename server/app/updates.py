@@ -292,7 +292,7 @@ async def apply_server_update() -> None:
     """The `server-update` task: silent-install the cached installer, restart."""
     if is_sidecar():
         bootstrap._set(APPLY_TASK, state="failed",
-                       message="This server runs inside the Meeting Master app — "
+                       message="This server runs inside the Notation app — "
                                "use the app's tray icon: 'Check for updates now', "
                                "then 'Restart to update' (updates also install "
                                "whenever the app restarts).")

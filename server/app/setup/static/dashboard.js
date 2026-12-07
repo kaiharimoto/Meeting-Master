@@ -1,4 +1,4 @@
-// Meeting Master — home-server dashboard logic.
+// Notation — home-server dashboard logic.
 //
 // This page is served at TWO mounts and the code is identical at both — see
 // server/app/routes/admin.py. window.MM_API_BASE tells it which one it is
@@ -69,19 +69,6 @@
     }
     return false;
   }
-
-  // ---- Theme ---------------------------------------------------------------
-  function applyTheme(pref) {
-    var dark = pref === "dark" ||
-      (pref !== "light" && window.matchMedia &&
-       window.matchMedia("(prefers-color-scheme: dark)").matches);
-    document.documentElement.dataset.theme = dark ? "dark" : "light";
-  }
-  $("#theme-toggle").addEventListener("click", function () {
-    var next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
-    try { localStorage.setItem("mmserver.theme.v1", next); } catch (e) {}
-    applyTheme(next);
-  });
 
   // ---- Tabs ----------------------------------------------------------------
   var TABS = ["overview", "jobs", "logs", "settings"];
@@ -298,7 +285,7 @@
     if (notesLink) notesLink.hidden = !up.sidecar;
     var upNotes = [];
     if (up.sidecar)
-      upNotes.push("This server runs inside the Meeting Master app — updates " +
+      upNotes.push("This server runs inside the Notation app — updates " +
                    "download in the background. Install one the moment it is " +
                    "ready with the button above, or just leave it: it also " +
                    "installs whenever the app next restarts.");
@@ -555,7 +542,7 @@
       try {
         var data = JSON.parse(e.data);
         serverVersion = data.version || serverVersion;
-        $("#foot-version").textContent = serverVersion ? "Meeting Master Home Server v" + serverVersion : "";
+        $("#foot-version").textContent = serverVersion ? "Notation Home Server v" + serverVersion : "";
         if (lastState) renderOverview(lastState);
         if (Array.isArray(data.jobs)) { jobs = data.jobs; renderJobs(); }
       } catch (err) { /* malformed hello — ignore */ }

@@ -3,27 +3,20 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>Meeting Master — Home Server</title>
+<title>Notation — Home Server</title>
 <script>
-  // Pre-paint theme boot (mirrors the laptop app's themeBoot.js contract).
-  (function () {
-    var pref = "system";
-    try { pref = localStorage.getItem("mmserver.theme.v1") || "system"; } catch (e) {}
-    var dark = pref === "dark" ||
-      (pref !== "light" && window.matchMedia &&
-       window.matchMedia("(prefers-color-scheme: dark)").matches);
-    document.documentElement.dataset.theme = dark ? "dark" : "light";
-  })();
+  // Notation is light only (AHMC brand), like the laptop app.
+  document.documentElement.dataset.theme = "light";
 </script>
 <link rel="stylesheet" href="/setup/assets/dashboard.css" />
 </head>
 <body>
 <div class="wrap">
   <header class="masthead">
-    <span class="brand-mark" aria-hidden="true">M</span>
+    <svg class="brand-mark" viewBox="0 0 312 312" aria-hidden="true" focusable="false"><g fill="currentColor"><rect x="108" y="0" width="96" height="96"/><rect x="0" y="108" width="96" height="96"/><rect x="108" y="108" width="96" height="96"/><rect x="216" y="108" width="96" height="96"/><rect x="108" y="216" width="96" height="96"/></g></svg>
     <div class="masthead-text">
-      <h1>Meeting Master</h1>
-      <p>Home server</p>
+      <h1>Notation</h1>
+      <p>AHMC Healthcare · Home server</p>
     </div>
     <div class="masthead-side">
       <span class="conn-pill" id="conn-pill" data-status="unknown">
@@ -31,10 +24,6 @@
       </span>
       <a id="open-notes-link" class="linkbtn" href="/setup/action/open-notes" hidden
          title="Open the full meeting UI on this machine — capture, upload a recording, make PDFs">Meeting notes</a>
-      <button id="theme-toggle" class="icon-btn" type="button" aria-label="Toggle theme">
-        <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>
-        <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
-      </button>
     </div>
   </header>
 
@@ -204,7 +193,7 @@
       </div>
       <div class="st" id="server-url"></div>
       <ol class="steps">
-        <li>Open <strong>Meeting Master</strong> on your laptop.</li>
+        <li>Open <strong>Notation</strong> on your laptop.</li>
         <li>Go to <strong>Settings</strong>.</li>
         <li>Paste this connection code and save.</li>
       </ol>

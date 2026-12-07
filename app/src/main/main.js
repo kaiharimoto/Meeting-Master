@@ -140,13 +140,11 @@ function saveBoundsDebounced() {
 
 const useOverlay = process.platform === 'win32' && process.env.MM_NATIVE_FRAME !== '1';
 
-const OVERLAY_COLORS = {
-  light: { color: '#f3f4f7', symbolColor: '#555a65', height: 40 },
-  dark: { color: '#0b0d13', symbolColor: '#9aa4b2', height: 40 },
-};
+// Notation is light only: one overlay, whatever the renderer asks for.
+const OVERLAY_LIGHT = { color: '#f3f4f7', symbolColor: '#555a65', height: 40 };
 
-function overlayForTheme(theme) {
-  return OVERLAY_COLORS[theme === 'dark' ? 'dark' : 'light'];
+function overlayForTheme() {
+  return OVERLAY_LIGHT;
 }
 
 /** Called from IPC when the renderer's theme changes. */

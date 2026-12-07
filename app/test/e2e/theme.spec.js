@@ -49,6 +49,7 @@ test('a laptop that had chosen dark before Notation opens light', async ({ brows
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
   // The command palette no longer offers a dark mode either.
   await page.keyboard.press('Control+k');
+  await expect(page.locator('#palette-modal')).toBeVisible();
   await page.keyboard.type('dark mode');
   await expect(page.getByText('Toggle dark mode')).toHaveCount(0);
 

@@ -232,7 +232,7 @@ machines, and pick the machine's role on first launch — do the home PC first
 
 1. **Home PC** — install, launch, choose **Home server** mode. The bundled AI
    server starts and the app shows the **dashboard** (Overview · Jobs · Logs ·
-   Settings, light/dark). On first run, enter your Gmail App Password +
+   Settings). On first run, enter your Gmail App Password +
    recipients under **Settings**, click **Install** for Ollama / Tailscale /
    the AI models on **Overview** (wait for green checks), sign in to
    Tailscale, then **Save & Finish** and copy the **Connection Code**. The app

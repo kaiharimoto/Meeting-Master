@@ -164,7 +164,7 @@ def test_apply_refuses_in_sidecar_mode(tmp_path, monkeypatch):
 
     task = bootstrap.task_state(updates.APPLY_TASK)
     assert task["state"] == "failed"
-    assert "Meeting Master app" in task["message"]
+    assert "Notation app" in task["message"]
 
 
 def test_snapshot_reports_sidecar_flag(monkeypatch):

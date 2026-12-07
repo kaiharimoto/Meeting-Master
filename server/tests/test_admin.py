@@ -209,6 +209,17 @@ def test_both_mounts_serve_the_same_script(client, loopback):
     assert remote.text == local.text
 
 
+def test_both_mounts_serve_the_ahmc_faces(client, loopback):
+    """dashboard.css names its fonts relative to itself, so each mount must
+    serve its own copy; a missing one quietly falls back to a system face."""
+    for name in ("AHMCSans.woff2", "AHMCSerif.woff2"):
+        remote = client.get(f"/admin/assets/{name}", headers=AUTH)
+        local = loopback.get(f"/setup/assets/{name}")
+        assert remote.status_code == 200 and local.status_code == 200
+        assert local.headers["content-type"] == "font/woff2"
+        assert remote.content == local.content and local.content[:4] == b"wOF2"
+
+
 def test_the_connection_code_is_not_mirrored(client):
     """It returns the token. The absence is the point, so it gets a test."""
     assert client.get("/admin/connection-code", headers=AUTH).status_code == 404
