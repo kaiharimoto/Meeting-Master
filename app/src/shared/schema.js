@@ -53,6 +53,7 @@ const CHANNELS = Object.freeze({
   JOB_NAMES_GET: 'job:namesGet',
   JOB_NAMES_APPLY: 'job:namesApply',
   JOB_DRAFT_ANSWERS: 'job:draftAnswers',
+  JOB_WRITE_OVERVIEW: 'job:writeOverview',
   FILE_SAVE_TEXT: 'file:saveText',
   // In-app recording (v0.8.0)
   REC_START: 'rec:start',

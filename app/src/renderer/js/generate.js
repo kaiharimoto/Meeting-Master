@@ -244,6 +244,16 @@ function buildMeetingJson() {
   };
 }
 
+// What the PDF is made from: the meeting, plus the map the notes print. The
+// map rides on the meeting object, never in buildMeetingJson(): that one is
+// also the upload, and the home PC is where the map came from.
+function pdfMeetingJson() {
+  const map = ctx.state.notesMap;
+  return Object.assign(buildMeetingJson(), {
+    map: map && Array.isArray(map.subjects) && map.subjects.length ? map : null,
+  });
+}
+
 // Wrap handlers so any thrown/rejected error becomes a status-line message.
 async function guarded(fn) {
   try {
@@ -679,6 +689,13 @@ async function pollOnce() {
   if (job.summary !== null && job.summary !== undefined && !keepOwn) {
     ctx.state.summary = job.summary;
   }
+  // The map the notes print, rebuilt on the home PC from the final transcript.
+  // It comes with the summary, so it follows the same rule: a failed AI step
+  // keeps what is here. A server from before v0.26.0 sends no map at all.
+  if (job.map !== undefined && !keepOwn && READY_STATES.includes(job.state)) {
+    ctx.state.notesMap = job.map && Array.isArray(job.map.subjects) && job.map.subjects.length ? job.map : null;
+  }
+  ctx.state.job.mapError = job.mapError ? String(job.mapError) : '';
   // Capture AI-detected Q&A candidates once (they are approved, not auto-added),
   // dropping any that duplicate a card the operator already typed. Guard on
   // !reviewed so a late poll can't resurrect a list the user culled.
@@ -886,7 +903,7 @@ async function onGeneratePdf() {
   // Works even before/without AI results: the print template shows a
   // placeholder when summary is null.
   const { pdfPath, fontUsed, warning } = await api.renderPdf(
-    buildMeetingJson(),
+    pdfMeetingJson(),
     ctx.state.summary,
     transcriptForPdf()
   );
@@ -916,7 +933,7 @@ async function onPreviewPdf() {
   }
   setStatus('Opening the preview…', { busy: true });
   const { warning } = await api.previewPdf(
-    buildMeetingJson(),
+    pdfMeetingJson(),
     ctx.state.summary,
     transcriptForPdf()
   );

@@ -1,652 +1,668 @@
-/* Meeting Master — print template (v3, from the user's design mock)
+/* Notation — the meeting notes PDF (v0.26.0)
  *
- * High-contrast Swiss document: near-black ink structure (heavy rules, ruled
- * Q&A table) with a single calm medical-blue accent for labels, the question
- * index, and the summary rule. No background washes — color lives in rules
- * and type. Layout follows the user's designv3.pdf mock:
- *   topbar (MEETING NOTES · INTERNAL) / heavy rule / large title /
- *   boxed 3-column details band / "Q&A n" / ruled rows Qn|question|answer /
- *   page-broken GENERAL SUMMARY with 2-column body / end colophon.
+ * Settled by the owner on 2026-12-07 over two review boards, recorded in the
+ * design repo (docs/decisions/notation-pdf.md):
  *
- * TYPE SCALE — nine steps, each with one job, each a --fs-* custom property
- * on :root so the whole document tunes from one place. This list is the
- * contract; anything not on it is a bug, and a literal font-size anywhere in
- * this file is a bug too (print.spec.js enforces both). It grew to fourteen
- * sizes, five of them separated by half a point, before it was written down
- * honestly.
+ *   Layout A, brief first. Page 1 is the meeting in one paragraph and what was
+ *   decided; the actions follow. The meeting map always opens a page of its
+ *   own. Then what is still open, takeaways, insights, figures, topics, and
+ *   the questions and answers.
  *
- * Sized for LARGE PRINT: 14pt body, nothing below 10pt, per APH large-print
- * guidance. The bottom half of the scale moved up a step and the display
- * sizes stayed put — small text is the accessibility bottleneck, not the
- * title, and raising the headings too would just cost pages.
+ *   Spacing B, hanging heads, after Müller-Brockmann's grid systems. One unit:
+ *   the text's line interval, 22 pt (--L) for 14 pt type. Every vertical
+ *   distance is a whole number of half-lines (--h, 11 pt), so every line of
+ *   text starts on the same grid down the page. Eight columns across the
+ *   7-inch measure: headings hang in the left two (150 px), the content takes
+ *   the other six (from 174 px). Steps: nothing within an item, half a line
+ *   between items, a line between multi-line units (map visits, questions),
+ *   two lines between sections, half a line from a heading to its content.
+ *   No rules between list items; a table's rules are drawn inside its rows so
+ *   they add no height.
  *
- *   --fs-title     42pt    document title
- *   --fs-index     22pt    Q&A index numeral (Q1, Q2 …)
- *   --fs-section   20pt    section headers — "Q&A", "Meeting Summary",
- *                          "Transcript"
- *   --fs-subindex  18pt    key-takeaway index numeral
- *   --fs-body      14pt    Q&A question + answer — the body of the document
- *   --fs-body-sm   13pt    detail values, takeaway / insight / decision text
- *   --fs-small     12pt    action-item task, key figures, transcript
- *                          utterances, colophon, legacy prose, placeholder
- *   --fs-meta    11.5pt    contents rows, action-item owner + due
- *   --fs-micro   10.5pt    EVERY uppercase micro-label: topbar, detail
- *                          labels, contents head, section kickers, table
- *                          head, legend, participant, topic chips, timecodes
+ * The pages are built by print.html at real paper size, each with its running
+ * head and page number, so printToPDF prints them with no margins of its own.
+ * Fonts are the bundled AHMC faces (../fonts, OFL), declared here.
  *
- * The summary is a structured "deck": Key Takeaways (accent-numbered), Key
- * Insights (arrow markers — lessons to apply in future, as opposed to the
- * takeaways' record of what happened), then Decisions (filled accent markers),
- * Action Items (ruled table with priority dots), and a lower band of Key
- * Figures beside Topics Discussed (outline accent chips). A legacy
- * plain-string summary falls back to 2-column prose via
- * #summary-body.is-prose. The e2e print spec asserts .question at 14pt, the
- * accent .sum-heading kicker, and the takeaway/insight/decision/action/figure/
- * topic counts.
+ * TYPE SCALE — six steps, each with one job, each a --fs-* token on :root.
+ * A literal font-size anywhere in this file is a bug (print.spec.js). Large
+ * print: 14 pt body and nothing under 10 pt.
  *
- * NOTE: no @font-face here — src/main/pdf.js injects Neue Haas Grotesk at
- * runtime (Roman 400 + Bold 700; Medium 500 optional).
- * NOTE: no @page margins — src/main/pdf.js passes margins to printToPDF.
+ *   --fs-title    30pt   the meeting's name
+ *   --fs-section  20pt   section headings
+ *   --fs-sub      16pt   the paragraph on page 1, map subjects
+ *   --fs-body     14pt   everything you read
+ *   --fs-meta     12pt   owners, dates, times, the transcript
+ *   --fs-label    10pt   small-capital labels, the running head, the footer
  */
 
-/* The `hidden` attribute has to actually hide. Several elements here set an
-   explicit display (the colophon is a flex row, sections are blocks), and any
-   such rule outranks the UA stylesheet's [hidden] { display: none } — so a
-   hidden colophon printed anyway. app.css carries the same rule for the app
-   window; this is the print template's copy. */
+@font-face {
+  font-family: "AHMC Sans";
+  src: url("../fonts/AHMCSans.woff2") format("woff2");
+  font-weight: 400 700;
+  font-style: normal;
+}
+
+@font-face {
+  font-family: "AHMC Serif";
+  src: url("../fonts/AHMCSerif.woff2") format("woff2");
+  font-weight: 200 800;
+  font-style: normal;
+}
+
+@page {
+  margin: 0;
+}
+
+/* The `hidden` attribute has to actually hide, whatever display a rule sets. */
 [hidden] {
   display: none !important;
 }
 
 :root {
-  --fs-title: 42pt;      /* document title */
-  --fs-index: 22pt;      /* Q&A index numeral */
-  --fs-section: 20pt;    /* section headers — all of them are the same rank */
-  --fs-subindex: 18pt;   /* key-takeaway index numeral */
-  --fs-body: 14pt;       /* Q&A question + answer */
-  --fs-body-sm: 13pt;    /* detail values, takeaway/insight/decision text */
-  --fs-small: 12pt;      /* tasks, figures, utterances, colophon, prose */
-  --fs-meta: 11.5pt;     /* contents rows, action-item owner + due */
-  --fs-micro: 10.5pt;    /* every uppercase micro-label, and timecodes */
+  --fs-title: 30pt;
+  --fs-section: 20pt;
+  --fs-sub: 16pt;
+  --fs-body: 14pt;
+  --fs-meta: 12pt;
+  --fs-label: 10pt;
 
-  --ink: #16191d;        /* near-black, slightly cool */
-  --ink-soft: #23282e;   /* answers, summary body */
-  --muted: #6a7076;      /* placeholders, colophon date */
-  --accent: #3e7ca6;     /* calm medical blue */
-  --accent-mid: #94b6cc; /* lighter blue — normal-priority dot (same hue) */
-  --rule-soft: #b9bec4;  /* hairline under the Q&A header */
+  /* The line and the half-line, in multiples of 1/64 px so that 28 lines add
+     up to the same length in every engine. */
+  --L: 29.34375px;
+  --h: 14.671875px;
+  /* The hanging column (two of eight) and the gutter after it. */
+  --hang: 150px;
+  --gut: 24px;
+  --col: calc(var(--hang) + var(--gut));
+
+  --ink: #1a1a18;
+  --ink2: #3f4450;
+  --ink3: #555a65;
+  --delft: #2349a0;
+  --delft-dk: #163682;
+  --soft: #e4edff;
+  --line: #bec1c8;
+  --hair: #d6d8dd;
+  --rail: #6f8ccc;
+
+  --sans: "AHMC Sans", Arial, sans-serif;
+  --serif: "AHMC Serif", Georgia, serif;
 }
 
-* { margin: 0; padding: 0; box-sizing: border-box; }
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background: #fff;
+}
 
 body {
-  font-family: 'Neue Haas Grotesk', 'Helvetica Neue', Arial, sans-serif;
+  font-family: var(--sans);
   color: var(--ink);
-  background: #ffffff;
-  font-size: var(--fs-body-sm);
-  /* Never strand a single line of a paragraph on either side of a page break.
-     break-inside:avoid already protects the blocks that must stay whole; this
-     covers the ones that are allowed to split. */
-  orphans: 2;
-  widows: 2;
   -webkit-print-color-adjust: exact;
   print-color-adjust: exact;
 }
 
-/* ---- Topbar + masthead --------------------------------------------------- */
+/* ---- The page ------------------------------------------------------------ */
 
-.topbar {
+/* Letter by default; print.html sets A4's size and line count when asked. */
+.page {
+  --page-w: 8.5in;
+  --page-h: 11in;
+  --lines: 28;
+  width: var(--page-w);
+  height: var(--page-h);
+  position: relative;
+  overflow: hidden;
+  background: #fff;
+  break-after: page;
+}
+
+.page:last-child {
+  break-after: auto;
+}
+
+/* The type area: 0.75 in at the sides, 1.33 in at the top, a whole number of
+   lines deep. The running head sits in the top margin, outside it. */
+.pin {
+  position: absolute;
+  left: 72px;
+  right: 72px;
+  top: 128px;
+  height: calc(var(--lines) * var(--L));
+  display: flex;
+  flex-direction: column;
+}
+
+/* On screen (the preview window): the sheets on grey, one under the other. */
+@media screen {
+  html {
+    background: #55595f;
+  }
+
+  body {
+    padding: 24px 0 48px;
+    background: #55595f;
+  }
+
+  .page {
+    margin: 0 auto 24px;
+    outline: 1px solid var(--line);
+  }
+}
+
+/* ---- Running head and footer --------------------------------------------- */
+
+/* logo/README.md: the lockup file, unchanged, 20 px tall (the plain-cross
+   cut, under 32 px); its clear space (0.87 x 20 = 17.4 px) on every side; a
+   1 px hairline; then the document's name in AHMC Sans. */
+.mast {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: -88px;
+  height: calc(2 * var(--L));
   display: flex;
   justify-content: space-between;
-  align-items: baseline;
+  align-items: center;
+  gap: 24px;
+  border-bottom: 2px solid var(--ink);
 }
 
-.topbar-label,
-.topbar-tag {
-  font-size: var(--fs-micro);
-  font-weight: 700;
-  letter-spacing: 0.14em;
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  flex: none;
+  white-space: nowrap;
+  font: 600 var(--fs-label)/1 var(--sans);
+  letter-spacing: 0.08em;
   text-transform: uppercase;
+  color: var(--ink);
 }
 
-.topbar-tag { color: var(--accent); }
-
-.heavy-rule {
-  margin-top: 8pt;
-  height: 3.5pt;
-  background: var(--ink);
+.brand .lockup {
+  height: 20px;
+  width: auto;
+  display: block;
+  flex: none;
 }
 
-#detail-title {
-  margin-top: 26pt;
-  font-size: var(--fs-title);
-  line-height: 1.02;
-  font-weight: 700;
-  letter-spacing: -0.02em;
+.brand .doc {
+  border-left: 1px solid var(--line);
+  padding-left: 18px;
+  line-height: 20px;
+}
+
+.kick {
+  text-align: right;
+  font: 600 var(--fs-label)/1.25 var(--sans);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink3);
+}
+
+/* One line below the type area. */
+.foot {
+  position: absolute;
+  left: 72px;
+  right: 72px;
+  top: calc(128px + (var(--lines) + 1) * var(--L));
+  display: flex;
+  justify-content: space-between;
+  gap: 24px;
+  font: 400 var(--fs-label) / var(--L) var(--sans);
+  color: var(--ink3);
+  font-variant-numeric: tabular-nums;
+}
+
+.foot span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.foot span:last-child {
+  flex: none;
+}
+
+/* ---- Page 1: the meeting ------------------------------------------------- */
+
+h1.t {
+  font: 400 var(--fs-title) / calc(2 * var(--L)) var(--serif);
+  letter-spacing: -0.01em;
+  margin: 0;
+  color: var(--ink);
   text-wrap: balance;
 }
 
-/* ---- Details band (ruled 3-column table) ---------------------------------- */
-
-.detail-band {
-  margin-top: 26pt;
-  display: grid;
-  grid-template-columns: 1.55in 1.55in 1fr;
-  border-top: 1.25pt solid var(--ink);
-  border-bottom: 1.25pt solid var(--ink);
+.when {
+  font: 400 var(--fs-meta) / var(--L) var(--sans);
+  color: var(--ink2);
+  font-variant-numeric: tabular-nums;
 }
 
-.detail-cell {
-  padding: 9pt 14pt 11pt 0;
-}
-
-.detail-cell + .detail-cell {
-  border-left: 1.25pt solid var(--ink);
-  padding-left: 14pt;
-}
-
-.detail-label {
-  font-size: var(--fs-micro);
-  font-weight: 700;
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
-  color: var(--accent);
-}
-
-.detail-value {
-  margin-top: 4pt;
-  font-size: var(--fs-body-sm);
-  line-height: 1.35;
-  font-weight: 400;
+.when b {
+  font-weight: 600;
   color: var(--ink);
+}
+
+/* ---- Sections: headings hang in the left two columns --------------------- */
+
+.sec {
+  margin-top: calc(2 * var(--L));
+  padding-left: var(--col);
+  display: flow-root;
+}
+
+.sec.ov {
+  margin-top: var(--L);
+}
+
+/* A continued list under no heading of its own sits half a line down. */
+.sec:not(:has(> h2.h, > .lab)) {
+  margin-top: var(--h);
+}
+
+.pin > .mast + .blk > .sec,
+.sec.first {
+  margin-top: 0;
+}
+
+h2.h {
+  float: left;
+  width: var(--hang);
+  margin: 0 0 0 calc(-1 * var(--col));
+  font: 400 var(--fs-section) / var(--L) var(--serif);
+  letter-spacing: -0.005em;
+  color: var(--ink);
+}
+
+/* The count and "continued" share one line under the hanging head; line
+   height 1, so the smaller type never makes that line taller. */
+h2.h .n {
+  display: inline;
+  margin: 0 8px 0 0;
+  font: 400 var(--fs-meta) / 1 var(--sans);
+  color: var(--ink3);
   font-variant-numeric: tabular-nums;
 }
 
-/* ---- Contents index (page 1) --------------------------------------------- */
+h2.h .n:first-of-type::before {
+  content: "\A";
+  white-space: pre;
+}
 
-section#contents { margin-top: 26pt; }
-
-.contents-head {
-  font-size: var(--fs-micro);
-  font-weight: 700;
-  letter-spacing: 0.14em;
+.lab {
+  float: left;
+  width: var(--hang);
+  margin: 0 0 0 calc(-1 * var(--col));
+  font: 600 var(--fs-label) / var(--L) var(--sans);
+  letter-spacing: 0.08em;
   text-transform: uppercase;
-  color: var(--accent);
-  margin-bottom: 8pt;
+  color: var(--delft-dk);
 }
 
-.contents-rows { display: grid; gap: 1pt; }
-
-.toc-row {
-  display: flex;
-  align-items: baseline;
-  gap: 8pt;
-  padding: 3.5pt 0;
+.overview {
+  font: 400 var(--fs-sub) / var(--L) var(--sans);
+  margin: 0;
+  text-wrap: pretty;
 }
 
-.toc-name { font-size: var(--fs-meta); font-weight: 600; color: var(--ink); }
-
-.toc-dots {
-  flex: 1;
-  border-bottom: 1pt dotted var(--rule-soft);
-  transform: translateY(-3pt);
+.prose {
+  font: 400 var(--fs-body) / var(--L) var(--sans);
+  margin: 0;
+  text-wrap: pretty;
 }
 
-.toc-count {
-  font-size: var(--fs-meta);
-  font-weight: 700;
-  color: var(--accent);
-  font-variant-numeric: tabular-nums;
+.prose + .prose {
+  margin-top: var(--h);
 }
 
-/* "items" after each count. Without a unit a dot-leader row reads as a real
-   table of contents and the number as a page number, which it is not — the
-   PDF has no page numbers and these are counts. */
-.toc-unit {
-  margin-left: 3pt;
-  font-size: var(--fs-micro);
-  font-weight: 400;
-  color: var(--muted);
+.src {
+  font: 400 var(--fs-meta) / var(--L) var(--sans);
+  color: var(--ink3);
+  margin: 0;
+  text-wrap: pretty;
 }
 
-/* ---- Q&A ------------------------------------------------------------------ */
-
-section#qa { margin-top: 34pt; }
-
-/* The document has two section headers — "Q&A" and "Meeting Summary". They
-   are the same rank, so they are the same size; this one was 17pt and
-   undocumented. */
-.section-header {
-  display: flex;
-  align-items: baseline;
-  gap: 8pt;
-  font-size: var(--fs-section);
-  font-weight: 700;
-  letter-spacing: 0.01em;
+.src + .map,
+.src + .trs {
+  margin-top: var(--h);
 }
 
-.section-count { color: var(--accent); }
-
-.section-rule {
-  margin-top: 8pt;
-  height: 0.75pt;
-  background: var(--rule-soft);
-}
-
-/* Row: Q index | question | answer + attribution. Rules between rows only —
- * a row that lands at the top of a new page carries its rule with it.
- * Baseline alignment keeps the index, question and answer first lines on one
- * baseline even though all three sizes and line-heights differ. The index
- * column is narrow (nothing wider than "Q12" ever lands in it) so the extra
- * width can go to the question, which needs it at 14pt. */
-.qa-card {
-  display: grid;
-  grid-template-columns: 0.7in 2.9in 1fr;
-  column-gap: 0.28in;
-  align-items: baseline;
-  /* Symmetric: the rule between two rows has to sit midway between them, and
-     16/18 put it a couple of points high on every single row. */
-  padding: 17pt 0;
-  break-inside: avoid;
-  page-break-inside: avoid;
-}
-
-.qa-card + .qa-card { border-top: 1.5pt solid var(--ink); }
-
-.q-index {
-  font-size: var(--fs-index);
+/* Bold words keep the line's height: a heavier cut must not push the line
+   off the grid. */
+.pin b {
+  font-weight: 600;
   line-height: 1;
-  font-weight: 700;
-  letter-spacing: 0.01em;
-  color: var(--accent);
-  font-variant-numeric: tabular-nums;
 }
-
-/* e2e asserts 13pt => 17.33px computed. */
-.question {
-  font-size: var(--fs-body);
-  line-height: 1.4;
-  font-weight: 700;
-  color: var(--ink);
-}
-
-.answer {
-  font-size: var(--fs-body);
-  line-height: 1.55;
-  font-weight: 400;
-  color: var(--ink-soft);
-}
-
-.participant-chip {
-  margin-top: 8pt;
-  font-size: var(--fs-micro);
-  font-weight: 700;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-  color: var(--ink);
-}
-
-/* ---- Summary (own page, big caps header, 2-column body) ------------------- */
-
-section#summary {
-  margin-top: 34pt;
-  break-before: page;
-  page-break-before: always;
-}
-
-.summary-header {
-  font-size: var(--fs-section);
-  font-weight: 700;
-  letter-spacing: 0.015em;
-  text-transform: uppercase;
-}
-
-/* The appendix is a peer of the summary and wears the same rule. Separate
-   class rather than a shared one so each section's rule stays uniquely
-   selectable — print.spec.js pins .summary-rule's colour by itself. */
-.summary-rule,
-.transcript-rule {
-  margin-top: 8pt;
-  height: 3pt;
-  background: var(--accent);
-}
-
-#summary-body { margin-top: 22pt; }
-
-/* Legacy path: a plain-string summary still renders as 2-column prose. */
-#summary-body.is-prose {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 14pt 0.3in;
-}
-
-#summary-body.is-prose p {
-  font-size: var(--fs-small);
-  line-height: 1.6;
-  color: var(--ink-soft);
-}
-
-#summary-body.is-prose .span-all { grid-column: 1 / -1; }
-
-/* ---- Structured summary: a presentation "deck" of bulleted sections ------- */
-
-.sum-section { break-inside: avoid; page-break-inside: avoid; }
-
-.sum-list { list-style: none; }
-
-/* Each section opens with an uppercase accent kicker + a short accent tick. */
-.sum-heading {
-  display: flex;
-  align-items: center;
-  gap: 9pt;
-  font-size: var(--fs-micro);
-  font-weight: 700;
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
-  color: var(--accent);
-}
-
-.sum-heading::before {
-  content: "";
-  width: 15pt;
-  height: 3pt;
-  background: var(--accent);
-  flex: none;
-}
-
-/* Key Takeaways — the hero block: big accent index numbers, roomy rows. */
-.sum-key { margin-bottom: 28pt; }
-
-.sum-key .sum-list {
-  margin-top: 14pt;
-  display: grid;
-  gap: 13pt;
-}
-
-.takeaway {
-  display: grid;
-  grid-template-columns: 0.44in 1fr;
-  column-gap: 12pt;
-  align-items: baseline;
-  break-inside: avoid;
-}
-
-.takeaway-num {
-  font-size: var(--fs-subindex);
-  line-height: 1;
-  font-weight: 700;
-  color: var(--accent);
-  font-variant-numeric: tabular-nums;
-}
-
-.takeaway-text {
-  font-size: var(--fs-body-sm);
-  line-height: 1.4;
-  font-weight: 400;
-  color: var(--ink);
-}
-
-/* A lowercase gloss after a section kicker ("to apply going forward") — the
-   only non-uppercase text allowed in a .sum-heading. */
-.sum-heading-note {
-  font-weight: 400;
-  letter-spacing: 0.02em;
-  text-transform: none;
-  color: var(--muted);
-}
-
-/* Key Insights — arrow markers pointing out of the meeting and into the next
-   one. Same 12pt body weight as the takeaways they must not be confused with;
-   the marker and the heading gloss carry the difference. */
-.sum-insights { margin-bottom: 28pt; }
-
-.sum-insights .sum-list {
-  margin-top: 14pt;
-  display: grid;
-  gap: 10pt;
-}
-
-.insight {
-  display: grid;
-  grid-template-columns: 12pt 1fr;
-  column-gap: 11pt;
-  align-items: start;
-  break-inside: avoid;
-}
-
-.insight::before {
-  content: "\2192"; /* → — survives grayscale printing, unlike a color cue */
-  font-size: var(--fs-body-sm);
-  line-height: 1.4;
-  font-weight: 700;
-  color: var(--accent);
-}
-
-.insight-text { font-size: var(--fs-body-sm); line-height: 1.4; color: var(--ink); }
-
-/* Decisions — filled accent markers: settled, agreed points. */
-.sum-decisions { margin-bottom: 28pt; }
-
-.sum-decisions .sum-list {
-  margin-top: 14pt;
-  display: grid;
-  gap: 10pt;
-}
-
-.decision {
-  display: grid;
-  grid-template-columns: 12pt 1fr;
-  column-gap: 11pt;
-  align-items: start;
-  break-inside: avoid;
-}
-
-.decision::before {
-  content: "";
-  margin-top: 3pt;
-  width: 9pt;
-  height: 9pt;
-  background: var(--accent);
-  border-radius: 2pt;
-}
-
-.decision-text { font-size: var(--fs-body-sm); line-height: 1.4; color: var(--ink); }
-
-/* Action Items — a ruled table: priority dot · task · owner · due. */
-.sum-actions { margin-bottom: 28pt; }
-
-.ai-table { margin-top: 14pt; display: grid; }
-
-.ai-row {
-  display: grid;
-  grid-template-columns: 16pt 1fr 1.3in 1.05in;
-  column-gap: 12pt;
-  align-items: baseline;
-  padding: 8pt 0;
-  border-top: 0.75pt solid var(--rule-soft);
-  break-inside: avoid;
-}
-
-.ai-row:last-of-type { border-bottom: 0.75pt solid var(--rule-soft); }
-
-.ai-head {
-  border-top: none;
-  padding: 0 0 6pt;
-  font-size: var(--fs-micro);
-  font-weight: 700;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-  color: var(--accent);
-}
-
-.ai-pri {
-  width: 9pt;
-  height: 9pt;
-  margin-top: 3pt;
-  border-radius: 50%;
-  justify-self: center;
-}
-
-/* High is also a touch larger so priority survives grayscale printing. */
-.ai-pri-high { background: var(--accent); width: 10.5pt; height: 10.5pt; margin-top: 2.25pt; }
-.ai-pri-normal { background: var(--accent-mid); }
-.ai-pri-low { background: #fff; border: 1pt solid var(--muted); }
-
-.ai-task { font-size: var(--fs-small); line-height: 1.35; color: var(--ink); }
-.ai-owner { font-size: var(--fs-meta); font-weight: 700; color: var(--ink-soft); }
-.ai-due {
-  font-size: var(--fs-meta);
-  color: var(--ink-soft);
-  font-variant-numeric: tabular-nums;
-}
-
-.ai-legend {
-  margin-top: 9pt;
-  display: flex;
-  gap: 16pt;
-  font-size: var(--fs-micro);
-  letter-spacing: 0.03em;
-  color: var(--muted);
-}
-
-.ai-legend-item { display: inline-flex; align-items: center; gap: 5pt; }
-.ai-legend .ai-pri { margin-top: 0; width: 8pt; height: 8pt; }
-
-/* Lower band: Key Figures beside Topics Discussed. */
-.sum-lower {
-  display: grid;
-  grid-template-columns: 1.1fr 0.9fr;
-  gap: 0.42in;
-}
-
-/* Key Figures — accent tick markers; notable numbers, dates, amounts. */
-.sum-figures .sum-list {
-  margin-top: 14pt;
-  display: grid;
-  gap: 9pt;
-}
-
-.figure {
-  display: grid;
-  grid-template-columns: 3pt 1fr;
-  column-gap: 11pt;
-  align-items: start;
-  break-inside: avoid;
-}
-
-.figure::before {
-  content: "";
-  margin-top: 2pt;
-  width: 3pt;
-  height: 13pt;
-  background: var(--accent);
-  border-radius: 1pt;
-}
-
-.figure-text {
-  font-size: var(--fs-small);
-  line-height: 1.35;
-  color: var(--ink);
-  font-variant-numeric: tabular-nums;
-}
-
-/* Topics Discussed — outline pill chips (ink-and-rules, no fill wash). */
-.sum-topics .sum-list {
-  margin-top: 14pt;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 7pt;
-}
-
-.topic-chip {
-  padding: 4pt 11pt;
-  border: 1pt solid var(--accent);
-  border-radius: 999px;
-  font-size: var(--fs-micro);
-  font-weight: 700;
-  letter-spacing: 0.02em;
-  color: var(--accent);
-}
-
-/* ---- Colophon --------------------------------------------------------------- */
-
-.colophon {
-  margin-top: 42pt;
-  border-top: 1.25pt solid var(--ink);
-  padding-top: 10pt;
-  display: flex;
-  justify-content: space-between;
-  align-items: baseline;
-}
-
-.colophon-title {
-  font-size: var(--fs-small);
-  font-weight: 700;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
-}
-
-.colophon-date {
-  font-size: var(--fs-small);
-  font-weight: 400;
-  color: var(--ink);
-}
-
-/* ---- Transcript appendix (opt-in; see src/main/pdf.js) ---------------------
-   Own page, like the summary. Every size below is a step already on the scale
-   at the top of this file — --fs-section for the header (shared with Meeting
-   Summary), --fs-small for the body (shared with action items and key
-   figures), --fs-micro for the timecode. Nothing new: the scale is a
-   contract. */
-
-section#transcript {
-  margin-top: 34pt;
-  break-before: page;
-  page-break-before: always;
-}
-
-.transcript-note {
-  font-size: var(--fs-micro);
-  font-weight: 500;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-  color: var(--muted);
-  margin: 0 0 14pt;
-}
-
-.transcript-line {
-  display: flex;
-  gap: 10pt;
-  align-items: baseline;
-  margin-bottom: 5pt;
-  /* One utterance should not straddle a page break — the same rule .qa-card
-     and .sum-section already follow. */
-  break-inside: avoid;
-  page-break-inside: avoid;
-}
-
-.transcript-time {
-  flex: none;
-  width: 42pt;
-  text-align: right;
-  font-size: var(--fs-micro);
-  font-weight: 500;
-  font-variant-numeric: tabular-nums;
-  color: var(--muted);
-}
-
-.transcript-text {
-  flex: 1;
-  font-size: var(--fs-small);
-  line-height: 1.45;
-  color: var(--ink);
-}
-
-/* ---- Shared ------------------------------------------------------------------ */
 
 .placeholder {
-  margin-top: 12pt;
-  font-size: var(--fs-small);
-  font-style: italic;
-  color: var(--muted);
+  color: var(--ink3);
+}
+
+/* ---- Lists, with the map's own markers ----------------------------------- */
+
+.it {
+  display: grid;
+  grid-template-columns: 22px 1fr;
+  gap: 10px;
+  font: 400 var(--fs-body) / var(--L) var(--sans);
+  text-wrap: pretty;
+}
+
+.it + .it {
+  margin-top: var(--h);
+}
+
+.it svg {
+  width: 20px;
+  height: 20px;
+  margin-top: calc((var(--L) - 20px) / 2);
+  color: var(--delft);
+}
+
+.it .m {
+  display: block;
+  font: 400 var(--fs-meta) / var(--L) var(--sans);
+  color: var(--ink3);
+  font-variant-numeric: tabular-nums;
+}
+
+.plain {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font: 400 var(--fs-body) / var(--L) var(--sans);
+}
+
+.plain li {
+  position: relative;
+  padding: 0 0 0 22px;
+  text-wrap: pretty;
+}
+
+.plain li + li {
+  margin-top: var(--h);
+}
+
+.plain li::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: calc(var(--L) / 2 - 1px);
+  width: 8px;
+  height: 2px;
+  background: var(--delft);
+}
+
+/* ---- Actions: a table, read across --------------------------------------- */
+
+.acts {
+  width: 100%;
+  border-collapse: collapse;
+  font: 400 var(--fs-body) / var(--L) var(--sans);
+  margin-bottom: calc(var(--h) / 2);
+}
+
+.acts th {
+  font: 600 var(--fs-label) / var(--L) var(--sans);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink3);
+  text-align: left;
+  padding: 0 12px calc(var(--h) / 2) 0;
+  background: linear-gradient(var(--ink), var(--ink)) bottom / 100% 1px no-repeat;
+}
+
+.acts td {
+  padding: calc(var(--h) / 2) 12px calc(var(--h) / 2) 0;
+  vertical-align: top;
+  text-wrap: pretty;
+  background: linear-gradient(var(--hair), var(--hair)) bottom / 100% 1px no-repeat;
+}
+
+.acts td.who {
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.acts td.due {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.acts td.mk {
+  width: 22px;
+  padding-right: 8px;
+}
+
+.acts td.mk svg {
+  display: block;
+  width: 20px;
+  height: 20px;
+  margin-top: calc((var(--L) - 20px) / 2);
+  color: var(--delft);
+}
+
+.acts .hi {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 3px 5px;
+  border-radius: 2px;
+  vertical-align: 1px;
+  font: 600 var(--fs-label) / 1 var(--sans);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #fff;
+  background: var(--delft);
+}
+
+/* ---- The meeting map: the TV's rail, dots and marks, on paper ------------ */
+
+.map {
+  position: relative;
+}
+
+.map .ch {
+  position: relative;
+  display: grid;
+  grid-template-columns: 72px 1fr;
+  align-items: start;
+  padding-bottom: var(--L);
+}
+
+.map .ch:last-child {
+  padding-bottom: 0;
+}
+
+/* The time sits on the subject's line, nudged 1 px to share its baseline
+   without moving the line. */
+.map .tm {
+  position: relative;
+  top: -1px;
+  font: 600 var(--fs-meta) / var(--L) var(--sans);
+  color: var(--delft);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.map .body {
+  padding-left: 40px;
+  display: grid;
+  min-width: 0;
+}
+
+.map .rail {
+  position: absolute;
+  left: 94px;
+  top: calc(var(--L) / 2);
+  bottom: var(--L);
+  width: 2px;
+  background: var(--rail);
+}
+
+.map .dot {
+  position: absolute;
+  left: 89px;
+  top: calc(var(--L) / 2 - 6px);
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--delft);
+}
+
+.map .ttl {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+  font: 400 var(--fs-sub) / var(--L) var(--serif);
+  color: var(--ink);
+}
+
+.map .ttl .back {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  align-self: center;
+  color: var(--delft);
+}
+
+.map .ttl .again {
+  font: 400 var(--fs-meta) / 1 var(--sans);
+  color: var(--ink3);
+}
+
+.map .pt {
+  display: grid;
+  grid-template-columns: 20px 1fr auto;
+  gap: 8px;
+  font: 400 var(--fs-body) / var(--L) var(--sans);
+  text-wrap: pretty;
+}
+
+.map .pt svg {
+  width: 18px;
+  height: 18px;
+  margin-top: calc((var(--L) - 18px) / 2);
+  color: var(--delft);
+}
+
+.map .pt .at {
+  font: 400 var(--fs-meta) / var(--L) var(--sans);
+  color: var(--ink3);
+  font-variant-numeric: tabular-nums;
+}
+
+.map .lnk {
+  display: block;
+  font: 400 var(--fs-meta) / var(--L) var(--sans);
+  color: var(--delft);
+}
+
+.map .lnk svg {
+  width: 16px;
+  height: 16px;
+  margin: 0 4px 0 0;
+  vertical-align: -3px;
+}
+
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 22px;
+  margin: var(--L) 0 0 var(--col);
+  font: 400 var(--fs-meta) / var(--L) var(--sans);
+  color: var(--ink2);
+}
+
+/* Each key sits on the text's baseline, its mark centred on the line. */
+.legend span {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.legend svg {
+  width: 16px;
+  height: 16px;
+  align-self: center;
+  color: var(--delft);
+}
+
+/* ---- Topics -------------------------------------------------------------- */
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--h) 10px;
+}
+
+.chips span {
+  padding: 0 10px;
+  border: 1px solid var(--delft);
+  border-radius: 2px;
+  font: 400 var(--fs-meta) / calc(var(--L) - 2px) var(--sans);
+  color: var(--delft-dk);
+}
+
+/* ---- Questions and answers ----------------------------------------------- */
+
+.qa {
+  display: grid;
+  grid-template-columns: 44px 1fr;
+  gap: 0 12px;
+}
+
+.qa + .qa {
+  margin-top: var(--L);
+}
+
+.qa .qn {
+  font: 600 var(--fs-meta) / var(--L) var(--sans);
+  color: var(--delft);
+  font-variant-numeric: tabular-nums;
+}
+
+.qa .q {
+  font: 600 var(--fs-body) / var(--L) var(--sans);
+  text-wrap: pretty;
+}
+
+.qa .a {
+  grid-column: 2;
+  font: 400 var(--fs-body) / var(--L) var(--sans);
+  text-wrap: pretty;
+}
+
+.qa .w {
+  grid-column: 2;
+  font: 400 var(--fs-meta) / var(--L) var(--sans);
+  color: var(--ink3);
+}
+
+/* ---- The transcript (opt-in) --------------------------------------------- */
+
+.tr {
+  display: grid;
+  grid-template-columns: 64px 1fr;
+  column-gap: 12px;
+  font: 400 var(--fs-meta) / var(--L) var(--sans);
+}
+
+.tr .tt {
+  color: var(--delft);
+  font-variant-numeric: tabular-nums;
+}
+
+.tr .tx {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }

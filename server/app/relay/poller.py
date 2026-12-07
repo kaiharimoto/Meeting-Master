@@ -120,7 +120,7 @@ ALLOWED: tuple[tuple[str, re.Pattern], ...] = tuple(
         ("GET", r"/jobs"),
         ("POST", r"/jobs"),
         ("GET", r"/jobs/[A-Za-z0-9_-]+"),
-        ("POST", r"/jobs/[A-Za-z0-9_-]+/(pdf|answers|summarize|names)"),
+        ("POST", r"/jobs/[A-Za-z0-9_-]+/(pdf|answers|summarize|names|overview)"),
         ("GET", r"/jobs/[A-Za-z0-9_-]+/(prompt|email|names)"),
         ("GET", r"/live/config"),
         ("POST", r"/live/(warmup|questions|map|now)"),

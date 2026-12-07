@@ -8,35 +8,18 @@
 // renderIntoWindow(), because a preview that resolves a different HTML path or
 // injects different fonts is a preview that lies.
 //
-// The brand font (@font-face) is injected HERE at runtime, not written in
-// print.css, because the font directory differs between dev and packaged
-// builds — insertCSS with absolute file:// URLs works in both.
+// The fonts are the bundled AHMC faces (src/renderer/fonts, OFL), declared by
+// print.css itself; print.html fills the pages only once they have loaded, so
+// the column is measured in the face it prints in.
+//
+// The pages are built at real paper size by print.html, running head and page
+// number included, so printToPDF adds no margins of its own.
 
 const path = require('path');
 const fsp = require('fs/promises');
-const { pathToFileURL } = require('url');
 const { app, BrowserWindow } = require('electron');
 const paths = require('./paths');
-const { pageChromeCss, MARGIN_IN } = require('./printChrome');
-
-const FONT_FAMILY = 'Neue Haas Grotesk';
-
-const FORMAT_BY_EXT = {
-  '.woff2': 'woff2',
-  '.otf': 'opentype',
-  '.ttf': 'truetype',
-};
-
-function fontFaceRule(filePath, weight) {
-  const format = FORMAT_BY_EXT[path.extname(filePath).toLowerCase()] || 'truetype';
-  // pathToFileURL handles Windows drive letters and special characters.
-  const href = pathToFileURL(filePath).href;
-  return (
-    `@font-face { font-family: '${FONT_FAMILY}'; ` +
-    `src: url('${href}') format('${format}'); ` +
-    `font-weight: ${weight}; font-style: normal; }`
-  );
-}
+const { MARGIN_IN } = require('./printChrome');
 
 // Strip characters Windows forbids in filenames, collapse whitespace.
 function sanitizeFileBase(name) {
@@ -66,53 +49,20 @@ async function uniquePdfPath(dir, base) {
   }
 }
 
-// Load print.html into `win`, inject the brand fonts, render the meeting into
-// it and wait for the fonts to settle. Shared by the PDF and the preview.
-// Returns {fontUsed, warning}.
-async function renderIntoWindow(win, { meeting, summary, transcript }) {
+// Load print.html into `win`, render the meeting into it at the configured
+// paper size and wait for the pages. Shared by the PDF and the preview.
+// Returns {fontUsed, warning, pages}.
+async function renderIntoWindow(win, { meeting, summary, transcript, pageSize }) {
   await win.loadFile(paths.printHtmlPath());
-
-  // ---- Font injection ----------------------------------------------------
-  let fontUsed = false;
-  let warning = null;
-  const roman = paths.findFont('NeueHaasGrotesk-Roman');
-  const bold = paths.findFont('NeueHaasGrotesk-Bold');
-  // Optional: the template's uppercase micro-labels ask for weight 500 and
-  // fall back to Roman/Bold synthesis when no Medium file is present.
-  const medium = paths.findFont('NeueHaasGrotesk-Medium');
-
-  if (roman || bold) {
-    const rules = [];
-    if (roman) rules.push(fontFaceRule(roman, 400));
-    if (bold) rules.push(fontFaceRule(bold, 700));
-    if (medium) rules.push(fontFaceRule(medium, 500));
-    await win.webContents.insertCSS(rules.join('\n'));
-    fontUsed = true;
-    if (!roman || !bold) {
-      const missing = roman ? 'bold' : 'roman';
-      warning =
-        `Only one Neue Haas Grotesk weight was found — drop the missing one ` +
-        `into the "${missing}" folder (Settings → Open fonts folder; any ` +
-        'file name works) so it is not synthesized/substituted.';
-    }
-  } else {
-    // No brand fonts: skip injection so print.css falls back to Arial.
-    warning =
-      'Neue Haas Grotesk font files were not found — the PDF uses the Arial ' +
-      'fallback. Drop each weight into its folder ("roman" and "bold", any ' +
-      `file name) under ${paths.fontsDir()} — Settings → Open fonts folder. ` +
-      'That folder survives app updates.';
-  }
 
   // ---- Inject the data ---------------------------------------------------
   // NOTE ON THE TRANSCRIPT: it is OPT-IN, and off by default. A full
-  // transcript swamps a notes PDF — that is why it was removed from this
-  // payload entirely, and the default is unchanged. What changed is that
-  // operators want to find a moment in the recording by keyword afterwards,
-  // which needs the timestamped text somewhere durable, so "Include the
-  // transcript" on the Generate panel appends it as a final section. The
-  // caller passes transcript ONLY when that box is ticked; undefined here
-  // means the same lean document as before.
+  // transcript swamps a notes PDF; "Include the transcript" on the Generate
+  // panel appends it as a final section for finding a moment by keyword
+  // afterwards. The caller passes transcript ONLY when that box is ticked.
+  //
+  // The meeting map rides on `meeting.map` (generate.js pdfMeetingJson): the
+  // one the home PC rebuilt from the final transcript, never the live map.
   //
   // JSON is not quite a subset of JS source: U+2028/U+2029 are valid in JSON
   // strings but are line terminators in JS, so escape them or the
@@ -120,25 +70,22 @@ async function renderIntoWindow(win, { meeting, summary, transcript }) {
   const data = Object.assign({}, meeting, {
     summary: summary || null,
     transcript: transcript || null,
+    pageSize: pageSize === 'A4' ? 'A4' : 'Letter',
   });
   const payload = JSON.stringify(data)
     .replace(/\u2028/g, '\\u2028')
     .replace(/\u2029/g, '\\u2029');
-  await win.webContents.executeJavaScript(`window.renderMeeting(${payload})`);
+  // renderMeeting waits for the fonts itself, then fills the pages.
+  const result = await win.webContents.executeJavaScript(`window.renderMeeting(${payload})`);
 
-  // ---- Wait for fonts (gotcha #1) ----------------------------------------
-  // printToPDF before document.fonts.ready produces wrong-font PDFs.
-  // The explicit fonts.load() calls kick off the fetch even if layout has
-  // not flushed yet; all resolve harmlessly when no @font-face exists.
-  await win.webContents.executeJavaScript(
-    `Promise.all([
-       document.fonts.load("400 24pt '${FONT_FAMILY}'"),
-       document.fonts.load("500 9pt '${FONT_FAMILY}'"),
-       document.fonts.load("700 24pt '${FONT_FAMILY}'"),
-     ]).catch(() => {}).then(() => document.fonts.ready).then(() => true)`
+  // A face that did not load would print in the fallback: say so.
+  const fontUsed = await win.webContents.executeJavaScript(
+    `document.fonts.ready.then(() => document.fonts.check('16px "AHMC Sans"') && document.fonts.check('16px "AHMC Serif"'))`
   );
-
-  return { fontUsed, warning };
+  const warning = fontUsed
+    ? null
+    : 'The AHMC fonts did not load, so this PDF uses a fallback face. Reinstalling Notation puts them back.';
+  return { fontUsed, warning, pages: result && result.pages };
 }
 
 /**
@@ -156,16 +103,16 @@ async function renderMeetingPdf({ meeting, summary, transcript, pageSize }) {
   });
 
   try {
-    const { fontUsed, warning } = await renderIntoWindow(win, { meeting, summary, transcript });
+    const { fontUsed, warning } = await renderIntoWindow(win, { meeting, summary, transcript, pageSize });
 
-    // ---- Print (gotcha #2) -------------------------------------------------
-    // printBackground:true or the accent rules (background-color divs) drop.
-    // The design's footer is an in-document colophon, so no running
-    // header/footer templates here; margins are set explicitly (not via @page).
+    // ---- Print -------------------------------------------------------------
+    // printBackground:true or the table rules (drawn as backgrounds) drop.
+    // The running head and page number are part of each page print.html
+    // builds, so no header/footer templates and no margins here.
     const pdfBuffer = await win.webContents.printToPDF({
       printBackground: true,
       pageSize: pageSize === 'A4' ? 'A4' : 'Letter',
-      margins: MARGIN_IN, // inches — shared with the preview's page chrome
+      margins: MARGIN_IN, // none: the pages carry their own
     });
 
     // ---- Save --------------------------------------------------------------
@@ -220,8 +167,8 @@ async function openPdfPreview({ meeting, summary, transcript, pageSize, parent }
   }
 
   const win = previewWin;
-  const { fontUsed, warning } = await renderIntoWindow(win, { meeting, summary, transcript });
-  await win.webContents.insertCSS(pageChromeCss(pageSize));
+  // The same pages; print.css draws them on grey on screen.
+  const { fontUsed, warning } = await renderIntoWindow(win, { meeting, summary, transcript, pageSize });
 
   if (win.isDestroyed()) return { ok: true, fontUsed, warning };
   win.show();

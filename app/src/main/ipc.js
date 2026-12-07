@@ -282,6 +282,11 @@ function registerIpcHandlers(getMainWindow, hooks = {}) {
     });
   });
 
+  handle(CHANNELS.JOB_WRITE_OVERVIEW, (jobId, summary) => {
+    if (!jobId) throw new Error('This meeting was never sent to the home PC, so there is no transcript to write the paragraph from.');
+    return homeClient.writeOverview(jobId, summary);
+  });
+
   handle(CHANNELS.JOB_PROMPT, async (jobId) => {
     if (!jobId) throw new Error('No job to fetch a prompt for.');
     return { text: await homeClient.getJobPrompt(jobId) };

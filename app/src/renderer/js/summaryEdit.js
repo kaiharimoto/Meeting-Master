@@ -12,7 +12,7 @@ import { openModal, closeModal } from './modalKit.js';
 let ctx = null;
 let onSaved = null;
 
-let backdrop, takeawaysEl, insightsEl, decisionsEl, actionsHost, figuresEl,
+let backdrop, overviewEl, overviewWrite, overviewBtn, overviewNote, takeawaysEl, insightsEl, decisionsEl, actionsHost, figuresEl,
   topicsEl, ownerOptions, addActionBtn, saveBtn, cancelBtn, importText,
   importBtn, importNote;
 
@@ -23,6 +23,10 @@ export function initSummaryEdit(context, opts) {
   onSaved = (opts && opts.onSaved) || function () {};
 
   backdrop = document.getElementById('summary-modal');
+  overviewEl = document.getElementById('sum-overview');
+  overviewWrite = document.getElementById('sum-overview-write');
+  overviewBtn = document.getElementById('sum-overview-btn');
+  overviewNote = document.getElementById('sum-overview-note');
   takeawaysEl = document.getElementById('sum-takeaways');
   insightsEl = document.getElementById('sum-insights');
   decisionsEl = document.getElementById('sum-decisions');
@@ -42,6 +46,8 @@ export function initSummaryEdit(context, opts) {
   saveBtn.addEventListener('click', save);
   cancelBtn.addEventListener('click', close);
   if (importBtn) importBtn.addEventListener('click', applyImport);
+  if (overviewBtn) overviewBtn.addEventListener('click', writeOverview);
+  if (overviewEl) overviewEl.addEventListener('input', showOverviewWrite);
   backdrop.addEventListener('mousedown', (e) => { if (e.target === backdrop) close(); });
   backdrop.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') { e.preventDefault(); close(); }
@@ -158,6 +164,7 @@ export function parseAiSummary(rawText) {
     })
     .filter(Boolean);
   const summary = {
+    overview: typeof data.overview === 'string' ? data.overview.replace(/\s+/g, ' ').trim() : '',
     keyTakeaways: stringList(data, ['keyTakeaways', 'key_takeaways']),
     keyInsights: stringList(data, ['keyInsights', 'key_insights', 'insights']),
     decisions: stringList(data, ['decisions', 'decisionsMade']),
@@ -166,7 +173,7 @@ export function parseAiSummary(rawText) {
     topics: stringList(data, ['topics', 'topicsDiscussed']),
   };
   if (
-    !summary.keyTakeaways.length && !summary.keyInsights.length &&
+    !summary.overview && !summary.keyTakeaways.length && !summary.keyInsights.length &&
     !summary.decisions.length && !summary.actionItems.length &&
     !summary.keyFigures.length && !summary.topics.length && !questions.length
   ) {
@@ -179,6 +186,8 @@ async function applyImport() {
   if (!importText) return;
   try {
     const s = parseAiSummary(importText.value);
+    if (s.overview) overviewEl.value = s.overview;
+    showOverviewWrite();
     takeawaysEl.value = linesToText(s.keyTakeaways);
     insightsEl.value = linesToText(s.keyInsights);
     decisionsEl.value = linesToText(s.decisions);
@@ -215,6 +224,9 @@ export function openSummaryEdit() {
   if (importText) importText.value = '';
   if (importNote) importNote.textContent = '';
   const s = currentSummary();
+  overviewEl.value = typeof s.overview === 'string' ? s.overview : '';
+  if (overviewNote) overviewNote.textContent = '';
+  showOverviewWrite();
   takeawaysEl.value = linesToText(s.keyTakeaways);
   insightsEl.value = linesToText(s.keyInsights);
   decisionsEl.value = linesToText(s.decisions);
@@ -307,6 +319,7 @@ function collectActions() {
 function save() {
   const insights = textToLines(insightsEl.value);
   ctx.state.summary = {
+    overview: overviewEl.value.replace(/\s+/g, ' ').trim(),
     keyTakeaways: textToLines(takeawaysEl.value),
     keyInsights: insights,
     decisions: textToLines(decisionsEl.value),
@@ -319,6 +332,47 @@ function save() {
   onSaved();
 }
 
+// A meeting summarized before v0.26.0 has no paragraph. The home PC writes
+// one from the notes as they are in this editor (unsaved edits included), so
+// it agrees with them, and puts nothing anywhere: it lands in the box above,
+// to be read and saved like any other edit. Offered only while the box is
+// empty and the meeting has a job on the home PC to read the transcript from.
+function showOverviewWrite() {
+  if (!overviewWrite) return;
+  const job = ctx.state.job || {};
+  overviewWrite.hidden = !(job.id && ctx.api && typeof ctx.api.writeOverview === 'function' &&
+    !overviewEl.value.trim());
+}
+
+function editedSummary() {
+  return {
+    keyTakeaways: textToLines(takeawaysEl.value),
+    keyInsights: textToLines(insightsEl.value),
+    decisions: textToLines(decisionsEl.value),
+    actionItems: collectActions(),
+    keyFigures: textToLines(figuresEl.value),
+    topics: textToLines(topicsEl.value),
+  };
+}
+
+async function writeOverview() {
+  const job = ctx.state.job || {};
+  overviewBtn.disabled = true;
+  overviewNote.textContent = 'Asking the home PC… this can take a minute.';
+  try {
+    const { overview } = await ctx.api.writeOverview(job.id, editedSummary());
+    if (!overviewEl.value.trim()) overviewEl.value = String(overview || '');
+    overviewNote.textContent = 'Written. Read it, change anything, then Save.';
+    overviewWrite.hidden = false;
+  } catch (err) {
+    overviewNote.textContent = `Could not write it: ${err.message || err}`;
+  } finally {
+    overviewBtn.disabled = false;
+    if (overviewEl.value.trim() && /^Written/.test(overviewNote.textContent)) overviewBtn.hidden = true;
+  }
+}
+
 function close() {
+  if (overviewBtn) overviewBtn.hidden = false;
   closeModal(backdrop);
 }

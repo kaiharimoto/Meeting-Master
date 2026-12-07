@@ -2,10 +2,14 @@
 
 // Dev vs packaged path resolution.
 //
-// Packaged (electron-builder): assets/fonts and src/renderer/print are copied
-// by extraResources to <resources>/fonts and <resources>/print, OUTSIDE the
-// asar, so they resolve via process.resourcesPath.
-// Dev: they live in the repo under app/.
+// Packaged (electron-builder): assets/fonts is copied by extraResources to
+// <resources>/fonts, OUTSIDE the asar, so it resolves via process.resourcesPath.
+// Dev: it lives in the repo under app/.
+//
+// The print template is NOT copied out (from v0.26.0): it loads the bundled
+// AHMC faces from ../fonts and the AHMC lockup from ../brand, relative to
+// itself, and those exist only beside it in src/renderer — inside the asar
+// when packaged, exactly as the main window loads them.
 //
 // FONTS live in TWO places, checked in order:
 //   1. The USER fonts dir — <userData>/fonts. Survives app updates (the NSIS
@@ -75,9 +79,7 @@ function fontsDir() {
 }
 
 function printHtmlPath() {
-  return app.isPackaged
-    ? path.join(process.resourcesPath, 'print', 'print.html')
-    : path.join(appRoot, 'src', 'renderer', 'print', 'print.html');
+  return path.join(appRoot, 'src', 'renderer', 'print', 'print.html');
 }
 
 /** First font file inside a directory (best format first, then name), or null. */

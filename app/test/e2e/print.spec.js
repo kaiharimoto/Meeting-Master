@@ -1,22 +1,16 @@
 'use strict';
 
-// Verifies the PDF template's contract against the pinned mockMeeting.json
-// fixture: the ruled Q&A table (14pt text, medical-blue Q index) and the
-// structured presentation-style summary — Key Takeaways (accent-numbered), Key
-// Insights (arrow markers), Decisions, Action Items, Key Figures, and Topics
-// Discussed (outline accent chips) — plus a non-transparent accent rule
-// (printBackground) and a real
-// multi-kB PDF. The documented nine-step type scale is asserted against the
-// computed sizes, and a long fixture exercises pagination.
+// The meeting notes PDF (v0.26.0), as the owner settled it on 2026-12-07:
+// layout A (brief first: the meeting in one paragraph and what was decided on
+// page 1, the actions next, the meeting map on a page of its own, then the
+// detail and the questions) with spacing B (hanging heads on a 22 pt grid).
+// The design repo's docs/decisions/notation-pdf.md records the decision.
 //
-// The scale is set for large print (14pt body, nothing under 10pt) and lives
-// entirely in --fs-* tokens, both of which are asserted here — against the
-// computed sizes AND against the stylesheet, so a literal pt value cannot
-// creep back in.
-//
-// (This header used to describe a "Follow-Up Points" section that the template
-// had already stopped rendering — copied verbatim from print.css's header,
-// which had the same rot.)
+// print.html builds the pages itself at real paper size, so everything that
+// makes the layout what it is can be measured here: which page each part
+// lands on, the running heads, that every line of text starts on the 11 pt
+// half-line grid, that no page overflows, and that the type scale in
+// print.css is the one that renders.
 
 const fs = require('fs');
 const path = require('path');
@@ -26,439 +20,383 @@ const { test, expect } = require('@playwright/test');
 const PRINT_URL = pathToFileURL(
   path.resolve(__dirname, '..', '..', 'src', 'renderer', 'print', 'print.html')
 ).href;
+const CSS_PATH = path.resolve(__dirname, '..', '..', 'src', 'renderer', 'print', 'print.css');
 
-const raw = JSON.parse(
-  fs.readFileSync(path.resolve(__dirname, '..', 'fixtures', 'mockMeeting.json'), 'utf8')
-);
+const load = (name) =>
+  JSON.parse(fs.readFileSync(path.resolve(__dirname, '..', 'fixtures', name), 'utf8'));
 
-// What src/main/pdf.js actually sends. It always sets `transcript` explicitly
-// — null unless "Include the full transcript" was ticked — so the DEFAULT
-// document has no appendix even though the fixture carries a transcript for
-// the app-side tests to use. Rendering the bare fixture here would silently
-// test the opt-in document as if it were the default.
-const fixture = Object.assign({}, raw, { transcript: null });
-// The same meeting with the box ticked.
-const withTranscript = Object.assign({}, raw, { transcript: raw.transcript });
+// The meeting the review boards used, with an overview and a map.
+const notes = load('notesMeeting.json');
+// An older-style meeting: no overview, no map. What src/main/pdf.js sends
+// sets `transcript` explicitly, null unless "Include the transcript" was
+// ticked, so the default document has no appendix.
+const mockRaw = load('mockMeeting.json');
+const mock = Object.assign({}, mockRaw, { transcript: null });
 
-const ACCENT = 'rgb(62, 124, 166)'; // #3e7ca6 medical blue
+const { MARGIN_IN, PAPER_IN } = require('../../src/main/printChrome');
 
-// The fixture carries the AI's **emphasis** markers; the page renders them as
-// <strong> and drops the asterisks. Compare rendered text against this.
-const plain = (s) => s.replace(/\*\*/g, '');
-
-// The preview's page geometry, straight from the module the main process uses.
-const { pageChromeCss, MARGIN_IN, PAPER_IN } = require('../../src/main/printChrome');
-
-test('print template renders the fixture with the contracted typography', async ({ page }) => {
+async function render(page, data) {
   await page.goto(PRINT_URL);
-  await page.evaluate((data) => window.renderMeeting(data), fixture);
+  return page.evaluate((d) => window.renderMeeting(d), data);
+}
 
-  // Details header carries the meeting title.
-  await expect(page.locator('#details')).toContainText(fixture.details.title);
-
-  // Q&A text renders at 14pt => ~18.6667px computed.
-  const questionFontSize = await page
-    .locator('.qa-card .question')
-    .first()
-    .evaluate((el) => getComputedStyle(el).fontSize);
-  expect(questionFontSize.startsWith('18.66')).toBeTruthy();
-
-  // The question index carries the calm medical-blue accent (#3e7ca6).
-  const indexColor = await page
-    .locator('.qa-card .q-index')
-    .first()
-    .evaluate((el) => getComputedStyle(el).color);
-  expect(indexColor).toBe(ACCENT);
-
-  // ---- Contents index (page 1) -----------------------------------------------
-  await expect(page.locator('#contents')).toBeVisible();
-  // Q&A + the six populated summary sections = seven rows.
-  await expect(page.locator('.toc-row')).toHaveCount(7);
-  await expect(page.locator('.toc-name').nth(2)).toHaveText('Key Insights');
-
-  // ---- Structured summary deck -----------------------------------------------
-
-  // Six accent section kickers: Takeaways, Insights, Decisions, Action Items,
-  // Figures, Topics.
-  const headings = page.locator('.sum-heading');
-  await expect(headings).toHaveCount(6);
-  await expect(headings.nth(0)).toHaveText('Key Takeaways');
-  const headingColor = await headings
-    .first()
-    .evaluate((el) => getComputedStyle(el).color);
-  expect(headingColor).toBe(ACCENT);
-
-  // One numbered takeaway per fixture item; the first shows the "01" index.
-  const takeaways = page.locator('.takeaway');
-  await expect(takeaways).toHaveCount(fixture.summary.keyTakeaways.length);
-  await expect(page.locator('.takeaway-num').first()).toHaveText('01');
-  await expect(takeaways.first()).toContainText(
-    plain(fixture.summary.keyTakeaways[0]).slice(0, 24)
+// What each page shows: its running head and its section headings.
+function pagesOf(page) {
+  return page.evaluate(() =>
+    Array.from(document.querySelectorAll('.page')).map((pg) => ({
+      kick: pg.querySelector('.kick').textContent,
+      heads: Array.from(pg.querySelectorAll('h2.h')).map((h) => h.childNodes[0].textContent.trim()),
+      text: pg.textContent,
+    }))
   );
+}
 
-  // Key Insights: its own section, right after the takeaways it must not be
-  // confused with, and glossed on the page so a reader who has never seen the
-  // app knows what separates the two.
-  await expect(headings.nth(1)).toContainText('Key Insights');
-  await expect(page.locator('.sum-insights .sum-heading-note')).toHaveText(
-    'to apply going forward'
-  );
-  const insights = page.locator('.insight');
-  await expect(insights).toHaveCount(fixture.summary.keyInsights.length);
-  await expect(insights.first()).toContainText(plain(fixture.summary.keyInsights[0]).slice(0, 24));
-  // The forward-pointing arrow marker is a character, not a colour, so it
-  // survives a grayscale print.
-  const marker = await insights.first().evaluate((el) =>
-    getComputedStyle(el, '::before').content
-  );
-  expect(marker).toContain('→');
-  // Insights are NOT a reworded copy of the takeaways.
-  const takeawayTexts = await page.locator('.takeaway-text').allTextContents();
-  const insightTexts = await page.locator('.insight-text').allTextContents();
-  expect(insightTexts.some((i) => takeawayTexts.includes(i))).toBe(false);
-
-  // Decisions render their full list.
-  await expect(page.locator('.decision')).toHaveCount(fixture.summary.decisions.length);
-
-  // Action Items: one table row per item, with priority-dot classes.
-  await expect(page.locator('.ai-task')).toHaveCount(fixture.summary.actionItems.length);
-  await expect(page.locator('.ai-pri-high')).toHaveCount(
-    // fixture priority dots include the table body + the legend swatch.
-    fixture.summary.actionItems.filter((a) => a.priority === 'high').length + 1
-  );
-
-  // Key figures and topics each render their full fixture list.
-  await expect(page.locator('.figure')).toHaveCount(fixture.summary.keyFigures.length);
-  const chips = page.locator('.topic-chip');
-  await expect(chips).toHaveCount(fixture.summary.topics.length);
-  const chipColor = await chips.first().evaluate((el) => getComputedStyle(el).color);
-  expect(chipColor).toBe(ACCENT);
-
-  // The summary's accent rule must have a real (non-transparent) background —
-  // this is what printBackground:true exists to preserve.
-  const ruleBackground = await page
-    .locator('.summary-rule')
-    .evaluate((el) => getComputedStyle(el).backgroundColor);
-  expect(ruleBackground).toBe(ACCENT);
-
-  // And the whole thing prints to a real PDF.
-  const pdf = await page.pdf({ printBackground: true, format: 'Letter' });
-  expect(pdf.length).toBeGreaterThan(10 * 1024);
-});
-
-test('a legacy plain-string summary still renders as prose paragraphs', async ({ page }) => {
-  await page.goto(PRINT_URL);
-  const legacy = Object.assign({}, fixture, {
-    summary: 'First paragraph of the old-style summary.\n\nSecond paragraph.',
+// The live checks the spacing board ran, run on the real template.
+function measure(page) {
+  return page.evaluate(() => {
+    const TEXT = 'h1.t, h2.h, .when, .lab, .overview, .prose, .src, .it > div, .plain li, ' +
+      '.acts th, .acts td, .map .ttl, .map .pt, .legend, .qa .q, .qa .a, .qa .w, .chips span, .tr';
+    const HALF = 14.671875;
+    const off = [];
+    const over = [];
+    let lines = 0;
+    let min = 99;
+    document.querySelectorAll('.page').forEach((pg, i) => {
+      const pin = pg.querySelector('.pin');
+      const top0 = pin.getBoundingClientRect().top;
+      pin.querySelectorAll(TEXT).forEach((e) => {
+        if (e.closest('.mast')) return;
+        const cs = getComputedStyle(e);
+        const y = e.getBoundingClientRect().top +
+          (cs.display === 'table-cell' ? parseFloat(cs.paddingTop) : 0) - top0;
+        const r = ((y % HALF) + HALF) % HALF;
+        lines += 1;
+        if (r > 0.75 && r < HALF - 0.75) off.push(`page ${i + 1}: ${e.className || e.tagName} at ${y.toFixed(2)}`);
+      });
+      const last = pin.lastElementChild;
+      if (last.getBoundingClientRect().bottom - top0 > pin.getBoundingClientRect().height + 0.5) over.push(i + 1);
+      pg.querySelectorAll('*').forEach((e) => {
+        if (Array.from(e.childNodes).some((n) => n.nodeType === 3 && n.textContent.trim())) {
+          min = Math.min(min, parseFloat(getComputedStyle(e).fontSize));
+        }
+      });
+    });
+    return { lines, off, over, minPt: Math.round(min * 0.75 * 10) / 10 };
   });
-  await page.evaluate((data) => window.renderMeeting(data), legacy);
+}
 
-  await expect(page.locator('#summary-body.is-prose p')).toHaveCount(2);
-  // The structured deck is absent for a string summary.
-  await expect(page.locator('.sum-heading')).toHaveCount(0);
+// ---- Layout A --------------------------------------------------------------
+
+test('brief first: the paragraph and the decisions on page 1, the actions next, the map on its own page', async ({ page }) => {
+  const result = await render(page, notes);
+  const pages = await pagesOf(page);
+  expect(result.pages).toBe(pages.length);
+
+  // Page 1: the meeting, the paragraph, every decision.
+  expect(pages[0].kick).toBe('Internal');
+  expect(pages[0].text).toContain('Nursing Operations Weekly');
+  expect(pages[0].text).toContain('Thursday, December 3, 2026');
+  expect(pages[0].text).toContain('9:00–10:30 AM (90 min)');
+  expect(pages[0].text).toContain('The meeting in one paragraph');
+  expect(pages[0].text).toContain('Every holiday shift is now filled');
+  expect(pages[0].heads).toEqual(['Decided']);
+  for (const d of notes.summary.decisions) expect(pages[0].text).toContain(d.replace(/\*\*/g, ''));
+
+  // The actions open page 2 (the cost of spacing B, chosen knowingly).
+  expect(pages[1].heads[0]).toBe('Actions');
+  expect(pages[1].kick).toBe('Actions');
+
+  // The map always opens a page, and its running head says so.
+  const mapAt = pages.findIndex((p) => p.heads.includes('The meeting map'));
+  expect(mapAt).toBe(2);
+  expect(pages[mapAt].kick).toBe('The meeting map');
+  expect(pages[mapAt].heads[0]).toBe('The meeting map');
+
+  // Then the detail, in the settled order, and the questions last.
+  const order = pages.flatMap((p) => p.heads).filter((h, i, all) => all.indexOf(h) === i);
+  expect(order).toEqual([
+    'Decided', 'Actions', 'The meeting map', 'Still open', 'Key takeaways',
+    'Insights to apply next time', 'Key figures', 'Topics', 'Questions and answers',
+  ]);
+
+  // Every page carries its number and the document's name.
+  const feet = await page.locator('.foot').allTextContents();
+  expect(feet).toHaveLength(pages.length);
+  feet.forEach((f, i) => {
+    expect(f).toContain(`Page ${i + 1} of ${pages.length}`);
+    expect(f).toContain('Nursing Operations Weekly · December 3, 2026 · Made with Notation');
+  });
 });
+
+test('a continued page says what it continues', async ({ page }) => {
+  await render(page, notes);
+  const pages = await pagesOf(page);
+  const cont = pages.filter((p) => /, continued$/.test(p.kick));
+  expect(cont.length).toBeGreaterThan(0);
+  for (const p of cont) {
+    // The heading is repeated, marked "continued", and the running head names it.
+    expect(p.kick).toBe(`${p.heads[0]}, continued`);
+  }
+});
+
+// ---- Spacing B: the grid ----------------------------------------------------
+
+for (const [name, data] of [['the boards’ meeting', notes], ['an older meeting', mock]]) {
+  test(`every line starts on the half-line grid and no page overflows (${name})`, async ({ page }) => {
+    await render(page, data);
+    const m = await measure(page);
+    expect(m.lines).toBeGreaterThan(40);
+    expect(m.off).toEqual([]);
+    expect(m.over).toEqual([]);
+    expect(m.minPt).toBeGreaterThanOrEqual(10);
+  });
+}
+
+test('headings hang in the left two columns and the content starts at 174 px', async ({ page }) => {
+  await render(page, notes);
+  const geo = await page.evaluate(() => {
+    const pin = document.querySelector('.pin').getBoundingClientRect();
+    const h = document.querySelector('h2.h').getBoundingClientRect();
+    const it = document.querySelector('.it').getBoundingClientRect();
+    return { h: h.left - pin.left, hw: h.width, it: it.left - pin.left, area: pin.width };
+  });
+  expect(geo.area).toBeCloseTo(672, 0); // 7 inches
+  expect(geo.h).toBeCloseTo(0, 0);
+  expect(geo.hw).toBeCloseTo(150, 0);
+  expect(geo.it).toBeCloseTo(174, 0);
+});
+
+test('the paper is the paper, Letter or A4, and the type area a whole number of lines', async ({ page }) => {
+  expect(MARGIN_IN).toEqual({ top: 0, bottom: 0, left: 0, right: 0 }); // the pages carry their own
+  for (const [size, lines] of [['Letter', 28], ['A4', 30]]) {
+    await render(page, Object.assign({}, notes, { pageSize: size }));
+    const box = await page.evaluate(() => {
+      const pg = document.querySelector('.page').getBoundingClientRect();
+      const pin = document.querySelector('.pin').getBoundingClientRect();
+      return { w: pg.width, h: pg.height, area: pin.height };
+    });
+    expect(box.w / 96).toBeCloseTo(PAPER_IN[size].width, 2);
+    expect(box.h / 96).toBeCloseTo(PAPER_IN[size].height, 1);
+    expect(box.area / 29.34375).toBeCloseTo(lines, 3);
+    const m = await measure(page);
+    expect(m.off).toEqual([]);
+    expect(m.over).toEqual([]);
+  }
+});
+
+// ---- Type ------------------------------------------------------------------
 
 test('the documented type scale is the type scale that renders', async ({ page }) => {
-  await page.goto(PRINT_URL);
-  await page.evaluate((data) => window.renderMeeting(data), fixture);
+  await render(page, notes);
+  const pt = (sel) =>
+    page.locator(sel).first().evaluate((el) => Math.round(parseFloat(getComputedStyle(el).fontSize) * 0.75 * 10) / 10);
+  expect(await pt('h1.t')).toBe(30);
+  expect(await pt('h2.h')).toBe(20);
+  expect(await pt('.overview')).toBe(16);
+  expect(await pt('.map .ttl')).toBe(16);
+  expect(await pt('.it')).toBe(14);
+  expect(await pt('.qa .a')).toBe(14);
+  expect(await pt('.acts td.who')).toBe(14);
+  expect(await pt('.map .pt .at')).toBe(12);
+  expect(await pt('.lab')).toBe(10);
+  expect(await pt('.kick')).toBe(10);
+  expect(await pt('.foot')).toBe(10);
 
-  // print.css's header comment lists nine steps. Every one of them, checked —
-  // a scale documented in a comment and nowhere else drifts within a release.
-  const EXPECTED_PT = [
-    ['#detail-title', 42],
-    ['.q-index', 22],
-    ['#qa .section-header', 20],
-    ['.summary-header', 20],
-    ['.takeaway-num', 18],
-    ['.question', 14],
-    ['.answer', 14],
-    ['.detail-value', 13],
-    ['.takeaway-text', 13],
-    ['.decision-text', 13],
-    ['.insight-text', 13],
-    ['.ai-task', 12],
-    ['.figure-text', 12],
-    ['.colophon-title', 12],
-    ['.toc-name', 11.5],
-    ['.ai-owner', 11.5],
-    ['.detail-label', 10.5],
-    ['.contents-head', 10.5],
-    ['.sum-heading', 10.5],
-    ['.ai-head span', 10.5],
-    ['.topic-chip', 10.5],
-    ['.participant-chip', 10.5],
-    ['.toc-unit', 10.5],
-  ];
-
-  for (const [selector, pt] of EXPECTED_PT) {
-    const px = await page
-      .locator(selector)
-      .first()
-      .evaluate((el) => parseFloat(getComputedStyle(el).fontSize));
-    // 1pt = 4/3 px at the print template's 96dpi baseline.
-    expect(Math.abs(px - (pt * 4) / 3), `${selector} should be ${pt}pt`).toBeLessThan(0.1);
-  }
-
-  // Every size in the stylesheet is one of the nine documented steps.
-  const sizes = await page.evaluate(() => {
-    const seen = new Set();
-    document.querySelectorAll('#details *, #contents *, #qa *, #summary *').forEach((el) => {
-      if (el.textContent.trim()) seen.add(parseFloat(getComputedStyle(el).fontSize).toFixed(2));
-    });
-    return Array.from(seen);
+  // The AHMC faces: Serif at Regular 400 for headings, Sans for the rest.
+  const face = (sel) => page.locator(sel).first().evaluate((el) => {
+    const s = getComputedStyle(el);
+    return `${s.fontFamily.split(',')[0].replace(/"/g, '')} ${s.fontWeight}`;
   });
-  const allowed = [42, 22, 20, 18, 14, 13, 12, 11.5, 10.5].map((pt) =>
-    ((pt * 4) / 3).toFixed(2)
-  );
-  expect(sizes.filter((s) => !allowed.includes(s))).toEqual([]);
+  expect(await face('h1.t')).toBe('AHMC Serif 400');
+  expect(await face('h2.h')).toBe('AHMC Serif 400');
+  expect(await face('.it')).toBe('AHMC Sans 400');
+  const loaded = await page.evaluate(() =>
+    document.fonts.check('16px "AHMC Sans"') && document.fonts.check('16px "AHMC Serif"'));
+  expect(loaded).toBe(true);
 });
 
-test('the scale lives in tokens, so it can only be changed in one place', async () => {
-  // The document is set for large print, and the whole point of that is that
-  // the nine steps move together. A literal pt value anywhere in print.css is
-  // a tenth step in waiting — this is the same guard app.css already has in
-  // textscale.spec.js, which is what stopped that file drifting to fourteen
-  // sizes the way this one did.
-  const css = fs.readFileSync(
-    path.resolve(__dirname, '..', '..', 'src', 'renderer', 'print', 'print.css'),
-    'utf8'
-  );
-
-  const literals = (css.match(/font-size:\s*[^;]+;/g) || []).filter(
-    (d) => !/var\(--fs-/.test(d)
-  );
-  expect(literals, 'every font-size must reference a --fs-* token').toEqual([]);
-
-  // …and all nine tokens are actually declared.
-  for (const token of [
-    '--fs-title', '--fs-index', '--fs-section', '--fs-subindex', '--fs-body',
-    '--fs-body-sm', '--fs-small', '--fs-meta', '--fs-micro',
-  ]) {
-    expect(css, `${token} is declared`).toContain(`${token}:`);
-  }
-
-  // Nothing below 10pt: the reason the scale was raised in the first place.
-  const declared = Array.from(css.matchAll(/--fs-[a-z-]+:\s*([\d.]+)pt/g)).map((m) =>
-    parseFloat(m[1])
-  );
-  expect(declared).toHaveLength(9);
-  expect(Math.min(...declared)).toBeGreaterThanOrEqual(10);
+test('the scale lives in six tokens, so it can only be changed in one place', async () => {
+  const css = fs.readFileSync(CSS_PATH, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+  expect(css).not.toMatch(/font-size:\s*[0-9]/);
+  // Every font shorthand takes its size from a token.
+  const shorthands = Array.from(css.matchAll(/\bfont:\s*([^;]+);/g)).map((m) => m[1]);
+  expect(shorthands.length).toBeGreaterThan(20);
+  for (const s of shorthands) expect(s, s).toMatch(/var\(--fs-[a-z]+\)/);
+  const declared = Array.from(css.matchAll(/--fs-[a-z]+:\s*([\d.]+)pt/g)).map((m) => parseFloat(m[1]));
+  expect(declared).toEqual([30, 20, 16, 14, 12, 10]);
 });
 
-test('a long meeting paginates without emptying a section or breaking the grid', async ({
-  page,
-}) => {
-  await page.goto(PRINT_URL);
+// ---- The lockup ------------------------------------------------------------
 
-  // Sixteen cards plus a full summary — enough to run past one page, which is
-  // the only way pagination bugs show up at all.
-  const long = JSON.parse(JSON.stringify(fixture));
-  long.cards = Array.from({ length: 16 }, (_, i) => ({
-    id: `c${i}`,
-    question: `Question ${i + 1}: what happens when the text is long enough to wrap onto a second line?`,
-    answer:
-      'An answer that also runs long, because a single-line fixture never ' +
-      'exercises the leading, the row rule, or the page break that a real ' +
-      'meeting produces on the second and third pages.',
-    participant: i % 3 === 0 ? 'Bob Ramirez' : '',
+test('the running head carries the AHMC lockup file, unchanged, beside the document name', async ({ page }) => {
+  await render(page, notes);
+  const brand = await page.evaluate(() => {
+    const img = document.querySelector('.brand img.lockup');
+    const r = img.getBoundingClientRect();
+    return { src: img.getAttribute('src'), alt: img.alt, h: r.height, loaded: img.naturalWidth > 0,
+      doc: document.querySelector('.brand .doc').textContent, svgs: document.querySelectorAll('.mast svg').length };
+  });
+  expect(brand.src).toBe('../brand/ahmc-horizontal-small.svg');
+  expect(brand.alt).toBe('AHMC Healthcare');
+  expect(brand.h).toBe(20);
+  expect(brand.loaded).toBe(true);
+  expect(brand.doc).toBe('Meeting notes');
+  expect(brand.svgs).toBe(0); // never redrawn inline
+  // The file is the design repo's, with its own colours (logo/README.md).
+  const svg = fs.readFileSync(path.resolve(__dirname, '..', '..', 'src', 'renderer', 'brand', 'ahmc-horizontal-small.svg'), 'utf8');
+  expect(svg).toContain('fill="#2349A0"');
+  expect(svg).not.toContain('currentColor');
+});
+
+// ---- The map ---------------------------------------------------------------
+
+test('the map says the notes’ decisions and actions in the notes’ own words', async ({ page }) => {
+  await render(page, notes);
+  const map = await page.evaluate(() => ({
+    text: Array.from(document.querySelectorAll('.map')).map((m) => m.textContent).join(' '),
+    chapters: Array.from(document.querySelectorAll('.map .ch')).map((c) => c.querySelector('.ttl').textContent),
+    src: document.querySelector('.sec .src').textContent,
+    decided: document.querySelectorAll('.map .pt svg[aria-label="Decided"]').length,
   }));
-  await page.evaluate((data) => window.renderMeeting(data), long);
-
-  await expect(page.locator('.qa-card')).toHaveCount(16);
-  await expect(page.locator('#contents')).toBeVisible();
-
-  // The three-column Q&A grid holds on every row, not just the first.
-  const columnCounts = await page.evaluate(() =>
-    Array.from(document.querySelectorAll('.qa-card')).map(
-      (el) => getComputedStyle(el).gridTemplateColumns.split(' ').length
-    )
-  );
-  expect(new Set(columnCounts).size).toBe(1);
-  expect(columnCounts[0]).toBe(3);
-
-  // Rows are evenly padded, so the rule between two rows sits midway.
-  const [top, bottom] = await page
-    .locator('.qa-card')
-    .first()
-    .evaluate((el) => {
-      const s = getComputedStyle(el);
-      return [parseFloat(s.paddingTop), parseFloat(s.paddingBottom)];
-    });
-  expect(Math.abs(top - bottom)).toBeLessThan(0.5);
-
-  // No section renders its heading with nothing under it.
-  const emptySections = await page.evaluate(() =>
-    Array.from(document.querySelectorAll('.sum-section'))
-      .filter((el) => el.querySelectorAll('li, .ai-row').length === 0)
-      .map((el) => el.className)
-  );
-  expect(emptySections).toEqual([]);
-
-  const pdf = await page.pdf({ printBackground: true, format: 'Letter' });
-  expect(pdf.length).toBeGreaterThan(20 * 1024);
+  // Every visit is a chapter, in time order, with "again" on a return.
+  expect(map.chapters).toEqual([
+    'Holiday coverage', 'Vacation requests', 'Agency spend', 'Badge-in system',
+    'Holiday coverageagain', 'Patient transport', 'Agency spendagain', 'Vacation requestsagain', 'Next steps',
+  ]);
+  // The notes' wording replaced the live wording…
+  expect(map.text).toContain('Tom takes the December 25 night.');
+  expect(map.text).not.toContain('Tom takes the Dec 25 night');
+  expect(map.text).toContain('Priya: Track ED-to-floor transport times.');
+  // …a decision the notes do not have is left off, so the two never disagree…
+  expect(map.text).not.toContain('Freeze overtime approvals');
+  expect(map.decided).toBe(5);
+  // …and one the map could not place is counted, not guessed.
+  expect(map.text).not.toContain('holiday roster');
+  expect(map.src).toContain('1 decision or action is on page 1 only');
+  // Links name the subject they lead to.
+  expect(map.text).toContain('links to Holiday coverage');
+  // The map's open question is what is still open.
+  await expect(page.locator('.sec:has(h2:text-is("Still open")) .it')).toHaveText(
+    ['Short of beds, or of porters? Patient transport · 9:56']);
 });
 
-// The preview window is a real BrowserWindow, which Playwright can't open —
-// but its page geometry is just CSS, and that is the part that can lie. Here
-// it's injected into the same print.html and measured.
-test('the preview draws the same page the PDF prints', async ({ page }) => {
-  await page.goto(PRINT_URL);
-  await page.addStyleTag({ content: pageChromeCss('Letter') });
-  await page.evaluate((data) => window.renderMeeting(data), fixture);
+test('no map: no map page, and nothing in its place', async ({ page }) => {
+  await render(page, Object.assign({}, notes, { map: null }));
+  const pages = await pagesOf(page);
+  expect(pages.some((p) => p.heads.includes('The meeting map'))).toBe(false);
+  expect(pages.some((p) => p.heads.includes('Still open'))).toBe(false);
+  // A map with no usable subject is no map either.
+  await render(page, Object.assign({}, notes, { map: { subjects: [{ title: '', visits: [] }] } }));
+  expect((await pagesOf(page)).some((p) => p.heads.includes('The meeting map'))).toBe(false);
+});
 
-  const box = await page.evaluate(() => {
-    const s = getComputedStyle(document.body);
-    const px = (v) => parseFloat(v);
-    return {
-      // The border box — the sheet of paper, margins included.
-      width: document.body.getBoundingClientRect().width,
-      top: px(s.paddingTop),
-      right: px(s.paddingRight),
-      bottom: px(s.paddingBottom),
-      left: px(s.paddingLeft),
-    };
-  });
+// ---- Older meetings ---------------------------------------------------------
 
-  const inches = (v) => v / 96; // print.html's CSS-inch baseline
-  expect(inches(box.width)).toBeCloseTo(PAPER_IN.Letter.width, 2);
-  expect(inches(box.top)).toBeCloseTo(MARGIN_IN.top, 2);
-  expect(inches(box.right)).toBeCloseTo(MARGIN_IN.right, 2);
-  expect(inches(box.bottom)).toBeCloseTo(MARGIN_IN.bottom, 2);
-  expect(inches(box.left)).toBeCloseTo(MARGIN_IN.left, 2);
+test('a meeting from before the paragraph starts with what was decided', async ({ page }) => {
+  await render(page, mock);
+  const pages = await pagesOf(page);
+  expect(pages[0].text).not.toContain('The meeting in one paragraph');
+  expect(pages[0].heads[0]).toBe('Decided');
+  expect(pages[0].text).toContain('Q3 Vendor Contract Review');
+});
 
-  // A4 gets A4 paper, not Letter with a different name.
-  await page.addStyleTag({ content: pageChromeCss('A4') });
-  const a4 = await page.evaluate(() => document.body.getBoundingClientRect().width);
-  expect(inches(a4)).toBeCloseTo(PAPER_IN.A4.width, 2);
+test('a legacy plain-string summary prints as paragraphs', async ({ page }) => {
+  await render(page, Object.assign({}, mock, { summary: 'First paragraph.\n\nSecond **paragraph**.' }));
+  await expect(page.locator('.prose')).toHaveText(['First paragraph.', 'Second paragraph.']);
+  await expect(page.locator('.prose b')).toHaveText('paragraph');
+});
+
+test('no summary at all says so, quietly', async ({ page }) => {
+  await render(page, Object.assign({}, mock, { summary: null }));
+  await expect(page.locator('.prose.placeholder')).toHaveText('No AI summary was made for this meeting.');
+});
+
+// ---- Long content ------------------------------------------------------------
+
+test('an answer longer than a page is cut at a word and carried on, whole', async ({ page }) => {
+  const long = JSON.parse(JSON.stringify(notes));
+  long.cards[2].answer = Array.from({ length: 140 }, (_, i) => `Sentence ${i} of a long answer, with **bold words** in it.`).join(' ');
+  await render(page, long);
+  const parts = await page.evaluate(() =>
+    Array.from(document.querySelectorAll('.qa'))
+      .filter((q) => q.querySelector('.qn').textContent === 'Q3')
+      .map((q) => ({ a: q.querySelector('.a').textContent, q: !!q.querySelector('.q'), w: !!q.querySelector('.w') })));
+  expect(parts.length).toBeGreaterThan(2);
+  expect(parts.map((p) => p.a).join(' ')).toBe(long.cards[2].answer.replace(/\*\*/g, ''));
+  // The question heads the first part; the attribution ends the last.
+  expect(parts.map((p) => p.q)).toEqual(parts.map((_, i) => i === 0));
+  expect(parts.map((p) => p.w)).toEqual(parts.map((_, i) => i === parts.length - 1));
+  const m = await measure(page);
+  expect(m.off).toEqual([]);
+  expect(m.over).toEqual([]);
+  const pdf = await page.pdf({ printBackground: true, format: 'Letter', margin: { top: 0, right: 0, bottom: 0, left: 0 } });
+  expect(pdf.length).toBeGreaterThan(20 * 1024);
 });
 
 // ---- Transcript appendix (opt-in) -------------------------------------------
 
-test('no transcript in the payload means no appendix and no contents row', async ({ page }) => {
-  await page.goto(PRINT_URL);
-  // The default document, unchanged: this is what every PDF looked like
-  // before the appendix existed, and what it still looks like unticked.
-  await page.evaluate((data) => window.renderMeeting(data), fixture);
-
-  await expect(page.locator('#transcript')).toBeHidden();
-  await expect(page.locator('#contents')).not.toContainText('Transcript');
-  // The colophon closes the document, so it stays with the summary.
-  await expect(page.locator('#summary-colophon')).toBeVisible();
-  await expect(page.locator('#transcript-colophon')).toBeHidden();
+test('no transcript in the payload means no appendix', async ({ page }) => {
+  await render(page, notes);
+  await expect(page.locator('.tr')).toHaveCount(0);
+  expect((await pagesOf(page)).some((p) => p.heads.includes('Transcript'))).toBe(false);
 });
 
-test('a transcript in the payload prints as a timestamped appendix', async ({ page }) => {
-  await page.goto(PRINT_URL);
-  await page.evaluate((data) => window.renderMeeting(data), withTranscript);
-
-  const section = page.locator('#transcript');
-  await expect(section).toBeVisible();
-
-  const lines = section.locator('.transcript-line');
-  await expect(lines).toHaveCount(raw.transcript.segments.length);
-  await expect(lines.first().locator('.transcript-time')).toHaveText('0:00');
-  await expect(lines.first().locator('.transcript-text')).toContainText(
-    raw.transcript.segments[0].text
-  );
-
-  // It reuses the documented type scale rather than inventing sizes:
-  // --fs-small body (12pt => 16px), --fs-micro timestamp (10.5pt => 14px).
-  const size = (sel) =>
-    section.locator(sel).first().evaluate((el) => parseFloat(getComputedStyle(el).fontSize));
-  expect(await size('.transcript-text')).toBeCloseTo(16, 1);
-  expect(await size('.transcript-time')).toBeCloseTo(14, 1);
-
-  // Own page, like the summary.
-  const breakBefore = await section.evaluate((el) => getComputedStyle(el).breakBefore);
-  expect(breakBefore).toBe('page');
-
-  // The colophon moved to the section that now ends the document.
-  await expect(page.locator('#summary-colophon')).toBeHidden();
-  await expect(page.locator('#transcript-colophon')).toBeVisible();
-  await expect(page.locator('#contents')).toContainText('Transcript');
+test('a transcript in the payload prints as a timestamped appendix, on its own page, last', async ({ page }) => {
+  await render(page, Object.assign({}, mock, { transcript: mockRaw.transcript }));
+  const lines = page.locator('.tr');
+  await expect(lines).toHaveCount(mockRaw.transcript.segments.length);
+  await expect(lines.first().locator('.tt')).toHaveText('0:00');
+  await expect(lines.first().locator('.tx')).toContainText(mockRaw.transcript.segments[0].text.trim());
+  const pages = await pagesOf(page);
+  const at = pages.findIndex((p) => p.heads.includes('Transcript'));
+  expect(at).toBeGreaterThan(0);
+  expect(pages[at].heads[0]).toBe('Transcript');
+  expect(pages[at].kick).toBe('Transcript');
+  expect(pages.slice(at).every((p) => p.heads.every((h) => h === 'Transcript'))).toBe(true);
+  expect(await page.locator('.tr .tx').first().evaluate((el) => parseFloat(getComputedStyle(el).fontSize) * 0.75)).toBeCloseTo(12, 1);
+  const m = await measure(page);
+  expect(m.off).toEqual([]);
 });
 
 test('an older meeting with only flat text still gets an appendix', async ({ page }) => {
-  await page.goto(PRINT_URL);
-  // Meetings recorded before segments were stored must not lose the appendix
-  // entirely — they just have nothing to timestamp.
-  await page.evaluate(
-    (data) =>
-      window.renderMeeting(
-        Object.assign({}, data, { transcript: { text: 'A transcript with no segments.' } })
-      ),
-    fixture
-  );
-
-  await expect(page.locator('#transcript')).toBeVisible();
-  await expect(page.locator('#transcript .transcript-text')).toHaveText(
-    'A transcript with no segments.'
-  );
-  await expect(page.locator('#transcript .transcript-time')).toHaveCount(0);
+  await render(page, Object.assign({}, mock, { transcript: { text: 'A transcript with no segments.' } }));
+  await expect(page.locator('.tr .tx')).toHaveText('A transcript with no segments.');
+  await expect(page.locator('.tr .tt')).toHaveText('');
 });
 
 test('a transcript of nothing but silence does not print an empty appendix', async ({ page }) => {
-  await page.goto(PRINT_URL);
-  // whisper emits empty segments for silence; a page of bare timestamps is
-  // worse than no appendix.
-  await page.evaluate(
-    (data) =>
-      window.renderMeeting(
-        Object.assign({}, data, {
-          transcript: { text: '', segments: [{ start: 0, end: 2, text: '  ' }] },
-        })
-      ),
-    fixture
-  );
-
-  await expect(page.locator('#transcript')).toBeHidden();
-  await expect(page.locator('#summary-colophon')).toBeVisible();
+  await render(page, Object.assign({}, mock, { transcript: { text: '', segments: [{ start: 0, end: 2, text: '  ' }] } }));
+  await expect(page.locator('.tr')).toHaveCount(0);
 });
 
-// ---- **Emphasis** ------------------------------------------------------------
+// ---- What the data may and may not become -------------------------------------
 
 test('**markers** print as bold and never as literal asterisks', async ({ page }) => {
-  await page.goto(PRINT_URL);
-  await page.evaluate((data) => window.renderMeeting(data), fixture);
-
-  // The fixture marks a phrase in every AI-written section, which is exactly
-  // the set the prompts ask the model to mark.
-  for (const sel of [
-    '.question', '.answer', '.takeaway-text', '.insight-text',
-    '.decision-text', '.ai-task', '.figure-text',
-  ]) {
-    await expect(page.locator(`${sel} strong`).first(), `${sel} renders bold`).toHaveCount(1);
+  await render(page, notes);
+  for (const sel of ['.overview', '.it', '.acts td', '.plain li']) {
+    await expect(page.locator(`${sel} b`).first(), `${sel} renders bold`).toHaveCount(1);
   }
-
-  // A marker that survives to the page is worse than no emphasis at all: it
-  // reads as a typo in a document somebody is about to email out.
-  const strays = await page.evaluate(() => document.body.innerText.includes('**'));
-  expect(strays, 'no ** survives anywhere on the page').toBe(false);
-
-  // The bold phrase is the AI's phrase, not the whole line.
-  const first = await page.locator('.takeaway-text').first().evaluate((el) => ({
-    all: el.textContent,
-    bold: el.querySelector('strong').textContent,
-  }));
-  expect(first.bold.length).toBeLessThan(first.all.length);
+  expect(await page.evaluate(() => document.body.innerText.includes('**'))).toBe(false);
 });
 
 test('the appendix is verbatim: asterisks in speech stay asterisks', async ({ page }) => {
-  await page.goto(PRINT_URL);
-  // A transcript is a record of what was said. whisper transcribes "star star"
-  // as text like any other, and the AI never rewrites this section — so the
-  // emphasis parser must not run over it.
-  await page.evaluate(
-    (data) =>
-      window.renderMeeting(
-        Object.assign({}, data, {
-          transcript: { text: '', segments: [{ start: 0, end: 3, text: 'rated **five stars**' }] },
-        })
-      ),
-    fixture
-  );
-
-  const line = page.locator('#transcript .transcript-text').first();
+  await render(page, Object.assign({}, mock, {
+    transcript: { text: '', segments: [{ start: 0, end: 3, text: 'rated **five stars**' }] },
+  }));
+  const line = page.locator('.tr .tx').first();
   await expect(line).toHaveText('rated **five stars**');
-  await expect(line.locator('strong')).toHaveCount(0);
+  await expect(line.locator('b')).toHaveCount(0);
+});
+
+test('markup in the meeting is printed as text, never run', async ({ page }) => {
+  const evil = '<img src=x onerror="window.__ran=1">';
+  const data = JSON.parse(JSON.stringify(notes));
+  data.details.title = evil;
+  data.summary.decisions[0] = `${evil} **bold**`;
+  data.cards[0].question = evil;
+  data.map.subjects[0].title = evil;
+  await render(page, data);
+  expect(await page.evaluate(() => window.__ran)).toBeUndefined();
+  expect(await page.locator('h1.t').textContent()).toBe(evil);
+  expect(await page.locator('.pin img:not(.lockup)').count()).toBe(0);
 });

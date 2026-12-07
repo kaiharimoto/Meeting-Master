@@ -39,6 +39,7 @@ contextBridge.exposeInMainWorld('api', {
     call(CHANNELS.PDF_RENDER, meeting, summary, transcript),
   previewPdf: (meeting, summary, transcript) =>
     call(CHANNELS.PDF_PREVIEW, meeting, summary, transcript),
+  writeOverview: (jobId, summary) => call(CHANNELS.JOB_WRITE_OVERVIEW, jobId, summary),
   draftAnswers: (jobId, questions, attendees) =>
     call(CHANNELS.JOB_DRAFT_ANSWERS, jobId, questions, attendees),
   openPdf: (pdfPath) => call(CHANNELS.PDF_OPEN, pdfPath),

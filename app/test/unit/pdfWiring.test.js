@@ -66,7 +66,7 @@ test('the transcript reaches the print payload, all three layers', () => {
   assert.match(preload, /renderPdf: \(meeting, summary, transcript\)/);
   assert.match(ipc, /handle\(CHANNELS\.PDF_RENDER, \(meeting, summary, transcript\)/);
   assert.match(ipc, /handle\(CHANNELS\.PDF_PREVIEW, \(meeting, summary, transcript\)/);
-  assert.match(pdf, /async function renderIntoWindow\(win, \{ meeting, summary, transcript \}\)/);
+  assert.match(pdf, /async function renderIntoWindow\(win, \{ meeting, summary, transcript, pageSize \}\)/);
   assert.match(pdf, /transcript: transcript \|\| null/);
   // …and the decision is written down where the next reader will look.
   assert.match(pdf, /NOTE ON THE TRANSCRIPT/);
@@ -88,12 +88,41 @@ test('the appendix is opt-in: nothing is printed unless it was asked for', () =>
   assert.ok(gated.length >= 3, 'defined once, used by both renderPdf and previewPdf');
 });
 
-test('the print template hides the appendix when there is no transcript', () => {
+test('the print template prints an appendix only for a transcript with words in it', () => {
   const html = read('src/renderer/print/print.html');
-  // hidden by default in the markup, and renderTranscript is what unhides it.
-  assert.match(html, /<section id="transcript" hidden>/);
-  assert.match(html, /function renderTranscript\(transcript\) \{[\s\S]*?if \(!transcript\) \{[\s\S]*?section\.hidden = true;/);
-  // The colophon closes the document, so exactly one section may own it.
-  assert.match(html, /getElementById\('summary-colophon'\)\.hidden = hasTranscript;/);
-  assert.match(html, /getElementById\('transcript-colophon'\)\.hidden = !hasTranscript;/);
+  // No transcript, or one of nothing but silence, is no lines, and no lines
+  // is no Transcript page (print.spec.js renders each case).
+  assert.match(html, /function transcriptLines\(transcript\) \{\s*if \(!transcript\) return \[\];/);
+  assert.match(html, /var lines = transcriptLines\(data\.transcript\);\s*if \(lines\.length\) \{/);
+});
+
+test('the PDF prints the map the home PC rebuilt from the final transcript, never the live one', () => {
+  const generate = read('src/renderer/js/generate.js');
+  // It rides on the meeting object handed to both render paths…
+  assert.match(generate, /function pdfMeetingJson\(\) \{[\s\S]*?ctx\.state\.notesMap/);
+  assert.equal((generate.match(/api\.(renderPdf|previewPdf)\(\s*pdfMeetingJson\(\)/g) || []).length, 2);
+  // …and comes from the job, with the summary, only once the job is ready.
+  assert.match(generate, /ctx\.state\.notesMap = job\.map/);
+  // The live map's modules never write it (mapWiring.test.js keeps the live
+  // map out of the saved meeting and the PDF).
+  for (const rel of ['src/renderer/js/map.js', 'src/main/liveMap.js', 'src/main/mapWindow.js']) {
+    assert.doesNotMatch(read(rel), /notesMap/, `${rel} must not touch the notes' map`);
+  }
+  // The upload is not where it goes: the home PC is where it came from.
+  const build = generate.slice(generate.indexOf('function buildMeetingJson'), generate.indexOf('// What the PDF is made from'));
+  assert.doesNotMatch(build, /notesMap|\bmap:/);
+});
+
+test('the print window needs no margins and no fonts of its own', () => {
+  const pdf = read('src/main/pdf.js');
+  const { MARGIN_IN } = require('../../src/main/printChrome');
+  assert.deepEqual(MARGIN_IN, { top: 0, bottom: 0, left: 0, right: 0 });
+  assert.match(pdf, /margins: MARGIN_IN/);
+  // The AHMC faces are declared by print.css from the bundled files; nothing
+  // is injected, and the old licensed face is gone from the PDF.
+  assert.doesNotMatch(pdf, /insertCSS|Neue Haas/);
+  assert.match(read('src/renderer/print/print.css'), /url\("\.\.\/fonts\/AHMCSans\.woff2"\)/);
+  // Packaged, the template is loaded from beside its fonts and lockup.
+  assert.doesNotMatch(read('electron-builder.yml'), /from: src\/renderer\/print/);
+  assert.match(read('src/main/paths.js'), /function printHtmlPath\(\) \{\s*return path\.join\(appRoot, 'src', 'renderer', 'print', 'print\.html'\);/);
 });

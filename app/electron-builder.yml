@@ -1,6 +1,7 @@
 # electron-builder configuration for the Windows installer build.
-# Fonts and the print template are shipped as extraResources (NOT inside the
-# asar) so src/main/paths.js can resolve them via process.resourcesPath.
+# The user-supplied fonts folder is shipped as extraResources (NOT inside the
+# asar) so src/main/paths.js can resolve it via process.resourcesPath. The
+# print template stays in the asar with the AHMC fonts and lockup it loads.
 appId: com.kaiharimoto.meeting-master
 productName: MeetingMaster
 directories:
@@ -15,8 +16,6 @@ files:
 extraResources:
   - from: assets/fonts
     to: fonts
-  - from: src/renderer/print
-    to: print
   # The bundled Python home server (PyInstaller onedir). CI drops the built
   # MeetingMasterServer tree into app/sidecar/ before running electron-builder;
   # in a dev checkout the folder only holds a README (server mode then falls

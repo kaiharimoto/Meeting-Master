@@ -1491,6 +1491,17 @@ kbd {
   color: var(--ink-soft);
 }
 
+/* "Write it from these notes", under an empty summary paragraph */
+.sum-overview-write {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+}
+.sum-overview-write[hidden] {
+  display: none;
+}
+
 .sum-actions-edit {
   display: flex;
   flex-direction: column;

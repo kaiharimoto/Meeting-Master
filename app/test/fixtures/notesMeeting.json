@@ -1,0 +1,244 @@
+{
+ "schemaVersion": 1,
+ "details": {
+  "title": "Nursing Operations Weekly",
+  "date": "2026-12-03",
+  "time": "09:00",
+  "attendees": [
+   "Dana Okafor",
+   "Tom Reyes",
+   "Priya Natarajan",
+   "Alice Chen",
+   "Marcus Lee"
+  ]
+ },
+ "cards": [
+  {
+   "id": "c0",
+   "question": "Who covers the night of December 25?",
+   "answer": "Tom Reyes takes it. Per-diem staff cover the 24th and 26th.",
+   "participant": "Dana Okafor"
+  },
+  {
+   "id": "c1",
+   "question": "Can a deputy approve vacation when the manager is out?",
+   "answer": "Yes, from today. Deputies can approve requests when their manager is out.",
+   "participant": "Alice Chen"
+  },
+  {
+   "id": "c2",
+   "question": "How far over budget is agency spend?",
+   "answer": "12% over, with a quarter still to go. No new agency contracts will be signed this quarter.",
+   "participant": "Marcus Lee"
+  },
+  {
+   "id": "c3",
+   "question": "When does the badge-in system go live?",
+   "answer": "January 12. Tom is writing a training plan for the night shift first.",
+   "participant": "Tom Reyes"
+  },
+  {
+   "id": "c4",
+   "question": "Why are ED-to-floor transfers taking so long?",
+   "answer": "Not settled. Waits reach three hours; it could be beds or porters. Priya will track the times.",
+   "participant": "Priya Natarajan"
+  },
+  {
+   "id": "c5",
+   "question": "When is the next meeting?",
+   "answer": "December 10, same time.",
+   "participant": "Dana Okafor"
+  }
+ ],
+ "summary": {
+  "overview": "Every holiday shift is now filled: **per-diem staff cover December 24 and 26, and Tom takes the December 25 night.** Agency spend is **12% over budget**, so no new agency contracts will be signed this quarter. **Deputies can now approve vacation requests** when a manager is out, and the backlog of 14 is to be cleared by Friday. One question is still open: patients wait **up to three hours** to move from the ED to a floor, and nobody knows yet whether beds or porters are short. Priya will track the times before the next meeting on December 10.",
+  "keyTakeaways": [
+   "Every holiday shift is now covered, **without new agency staff**.",
+   "Agency spend is the budget’s pressure point: **12% over** with a quarter to go.",
+   "Transport waits are **a flow problem we can’t see yet**, so the first step is measuring them."
+  ],
+  "keyInsights": [
+   "Settle holiday coverage **by mid-November** next year; this one was filled three weeks out.",
+   "Give deputies approval rights **before** the holiday season, not during it."
+  ],
+  "decisions": [
+   "Per-diem staff cover **December 24 and 26**.",
+   "Tom takes the **December 25 night**.",
+   "**Deputies approve vacation requests** when a manager is out.",
+   "Clear the vacation backlog **by Friday**.",
+   "**No new agency contracts** this quarter."
+  ],
+  "actionItems": [
+   {
+    "task": "Track **ED-to-floor transport times**.",
+    "owner": "Priya Natarajan",
+    "due": "Dec 10",
+    "priority": "high"
+   },
+   {
+    "task": "Clear the **vacation backlog** (14).",
+    "owner": "Alice Chen",
+    "due": "Fri Dec 4",
+    "priority": "high"
+   },
+   {
+    "task": "Send the **holiday roster** to all staff.",
+    "owner": "Dana Okafor",
+    "due": "Mon Dec 7",
+    "priority": "normal"
+   },
+   {
+    "task": "Write the **night-shift training plan** for badge-in.",
+    "owner": "Tom Reyes",
+    "due": "Jan 5",
+    "priority": "normal"
+   }
+  ],
+  "keyFigures": [
+   "Agency spend is **12% over budget**.",
+   "The longest ED-to-floor wait is **3 hours**.",
+   "**14 vacation requests** are waiting.",
+   "The badge-in system goes live **January 12**."
+  ],
+  "topics": [
+   "Holiday coverage",
+   "Vacation requests",
+   "Agency spend",
+   "Badge-in system",
+   "Patient transport",
+   "Next steps"
+  ]
+ },
+ "map": {
+  "subjects": [
+   {
+    "id": "cov",
+    "title": "Holiday coverage",
+    "visits": [
+     0,
+     38
+    ],
+    "points": [
+     {
+      "kind": "decided",
+      "text": "Per-diem covers Dec 24 and 26",
+      "at": 41
+     },
+     {
+      "kind": "decided",
+      "text": "Tom takes the Dec 25 night",
+      "at": 44
+     }
+    ]
+   },
+   {
+    "id": "vac",
+    "title": "Vacation requests",
+    "visits": [
+     8,
+     72
+    ],
+    "points": [
+     {
+      "kind": "decided",
+      "text": "Deputies approve if a manager is out",
+      "at": 16
+     },
+     {
+      "kind": "decided",
+      "text": "Backlog cleared by Friday",
+      "at": 75
+     }
+    ]
+   },
+   {
+    "id": "agy",
+    "title": "Agency spend",
+    "visits": [
+     17,
+     63
+    ],
+    "points": [
+     {
+      "kind": "point",
+      "text": "12% over budget",
+      "at": 19
+     },
+     {
+      "kind": "decided",
+      "text": "No new agency contracts this quarter",
+      "at": 66,
+      "link": "cov"
+     },
+     {
+      "kind": "decided",
+      "text": "Freeze overtime approvals",
+      "at": 64
+     }
+    ]
+   },
+   {
+    "id": "bdg",
+    "title": "Badge-in system",
+    "visits": [
+     29
+    ],
+    "points": [
+     {
+      "kind": "point",
+      "text": "Goes live January 12",
+      "at": 31
+     }
+    ]
+   },
+   {
+    "id": "trn",
+    "title": "Patient transport",
+    "visits": [
+     47
+    ],
+    "points": [
+     {
+      "kind": "point",
+      "text": "ED-to-floor waits up to 3 hours",
+      "at": 50
+     },
+     {
+      "kind": "open",
+      "text": "Short of beds, or of porters?",
+      "at": 56
+     },
+     {
+      "kind": "action",
+      "text": "Track ED-to-floor transport times",
+      "who": "Priya Natarajan",
+      "at": 61
+     }
+    ]
+   },
+   {
+    "id": "nxt",
+    "title": "Next steps",
+    "visits": [
+     82
+    ],
+    "points": [
+     {
+      "kind": "point",
+      "text": "Next meeting December 10",
+      "at": 88
+     },
+     {
+      "kind": "action",
+      "text": "Night-shift training plan for badge-in",
+      "who": "Tom Reyes",
+      "at": 84,
+      "link": "bdg"
+     }
+    ]
+   }
+  ],
+  "upTo": 90
+ },
+ "transcript": null
+}

@@ -637,6 +637,16 @@
       </p>
 
       <div class="field">
+        <label for="sum-overview">The meeting in one paragraph</label>
+        <textarea id="sum-overview" rows="5" placeholder="What the meeting settled, what is owed and by whom, and what is still open"></textarea>
+        <p class="settings-help">Opens page 1 of the PDF. 3 to 6 sentences.</p>
+        <div class="sum-overview-write" id="sum-overview-write" hidden>
+          <button id="sum-overview-btn" type="button" class="btn btn-secondary btn-small">Write it from these notes</button>
+          <span class="settings-help" id="sum-overview-note" role="status"></span>
+        </div>
+      </div>
+
+      <div class="field">
         <label for="sum-takeaways">Key Takeaways</label>
         <textarea id="sum-takeaways" rows="4" placeholder="One takeaway per line"></textarea>
         <p class="settings-help">What happened — the outcomes and conclusions of this meeting.</p>
@@ -905,12 +915,14 @@
       </div>
 
       <div class="field">
-        <label>PDF brand fonts</label>
+        <label>Transcript reader font</label>
         <div class="settings-code-row">
           <button id="open-fonts-btn" type="button" class="btn btn-secondary">Open fonts folder</button>
         </div>
         <p class="settings-help">
-          Drop each licensed Neue Haas Grotesk file into its weight folder —
+          The PDF is set in the AHMC faces, which come with Notation. This
+          folder is only for the full-screen transcript reader: drop each
+          licensed Neue Haas Grotesk file into its weight folder —
           <strong>roman</strong>, <strong>bold</strong> (and optionally
           <strong>medium</strong>). Any file name works, and the folder
           survives app updates.

@@ -15,7 +15,7 @@ const MAX_SNAPSHOTS = 60;
 const SNAPSHOT_FIELDS = [
   'meetingId', 'details', 'cards', 'recipients', 'options', 'summary',
   'questions', 'extractedQuestions', 'questionsReviewed', 'transcript',
-  'pdfPath', 'job', 'recording', 'upload',
+  'pdfPath', 'job', 'recording', 'upload', 'notesMap',
 ];
 
 let ctx = null;

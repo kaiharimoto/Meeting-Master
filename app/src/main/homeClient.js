@@ -668,6 +668,23 @@ async function draftAnswers(jobId, payload) {
   return res.json();
 }
 
+/**
+ * POST /jobs/{id}/overview — the summary paragraph alone, written from the
+ * notes as they stand (edits included) for a meeting summarized before the
+ * paragraph existed. Nothing on the job changes.
+ */
+async function writeOverview(jobId, summary) {
+  const id = await serverJobId(jobId, 'used to write the summary paragraph');
+  const res = await call('writing the summary paragraph', `/jobs/${encodeURIComponent(id)}/overview`, {
+    method: 'POST',
+    json: { summary: summary && typeof summary === 'object' ? summary : {} },
+    // One AI answer over the notes and, when it fits, the transcript.
+    timeoutMs: 300000,
+  });
+  if (!res.ok) await throwHttpError(res, 'writing the summary paragraph');
+  return res.json();
+}
+
 /** GET /live/config — how this server wants the mid-meeting loop driven. */
 async function getLiveConfig() {
   const res = await call('reading the live-suggestion settings', '/live/config', { timeoutMs: 15000 });
@@ -759,4 +776,4 @@ async function getLogTail(lines = 200) {
   return res.json();
 }
 
-module.exports = { askLimitMs, uploadMeeting, getJob, postPdf, health, listJobs, getLogTail, getJobPrompt, retrySummary, getEmailPreview, getJobNames, applyJobNames, postLiveQuestions, postLiveMap, postLiveNow, mapTerms, getLiveConfig, postLiveWarmup, draftAnswers, __test: { lostSince, LOST_AFTER_MS, DRIVE_UPLOAD_DEADLINE_MS, DRIVE_LATE_SLACK_MS, driveTimeout, DRIVE_SLACK_MS, DRIVE_FLOOR_MS, DRIVE_JOB_CHECK_MS, recentChecks, resetHeartbeat: () => { heartbeatCache = null; } } };
+module.exports = { askLimitMs, uploadMeeting, getJob, postPdf, health, listJobs, getLogTail, getJobPrompt, retrySummary, getEmailPreview, getJobNames, applyJobNames, postLiveQuestions, postLiveMap, postLiveNow, mapTerms, getLiveConfig, postLiveWarmup, draftAnswers, writeOverview, __test: { lostSince, LOST_AFTER_MS, DRIVE_UPLOAD_DEADLINE_MS, DRIVE_LATE_SLACK_MS, driveTimeout, DRIVE_SLACK_MS, DRIVE_FLOOR_MS, DRIVE_JOB_CHECK_MS, recentChecks, resetHeartbeat: () => { heartbeatCache = null; } } };

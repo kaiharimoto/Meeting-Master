@@ -2,114 +2,91 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <title>Meeting Notes</title>
+  <title>Meeting notes</title>
   <link rel="stylesheet" href="print.css" />
 </head>
 <body>
-  <section id="details">
-    <div class="topbar">
-      <span class="topbar-label">Meeting Notes</span>
-      <span class="topbar-tag">Internal</span>
-    </div>
-    <div class="heavy-rule"></div>
-    <h1 id="detail-title"></h1>
-    <div class="detail-band" id="detail-band"></div>
-  </section>
-
-  <section id="contents" hidden>
-    <div class="contents-head">Contents</div>
-    <div class="contents-rows" id="contents-rows"></div>
-  </section>
-
-  <section id="qa">
-    <h2 class="section-header">Q&amp;A<span id="qa-count" class="section-count"></span></h2>
-    <div class="section-rule"></div>
-    <div id="qa-cards"></div>
-  </section>
-
-  <section id="summary">
-    <h2 class="summary-header">Meeting Summary</h2>
-    <div class="summary-rule"></div>
-    <div id="summary-body"></div>
-    <div class="colophon" id="summary-colophon">
-      <span class="colophon-title" id="colophon-title"></span>
-      <span class="colophon-date" id="colophon-date"></span>
-    </div>
-  </section>
-
-  <!-- Opt-in appendix (off by default). The colophon closes whichever section
-       ends the document, so exactly one of the two is ever shown. -->
-  <section id="transcript" hidden>
-    <h2 class="summary-header">Transcript</h2>
-    <div class="transcript-rule"></div>
-    <p class="transcript-note" id="transcript-note"></p>
-    <div id="transcript-body"></div>
-    <div class="colophon" id="transcript-colophon">
-      <span class="colophon-title" id="colophon-title-2"></span>
-      <span class="colophon-date" id="colophon-date-2"></span>
-    </div>
-  </section>
+  <main id="doc"></main>
 
   <script>
     // Called by src/main/pdf.js via executeJavaScript (and by the Playwright
-    // print test). Everything goes through textContent / createElement so the
-    // meeting data is never interpreted as HTML.
-
-    // The AI wraps the single load-bearing phrase of each item in **double
-    // asterisks** (see server/app/pipeline/summarize.py). Render those as
-    // <strong> and drop the markers, so a skimmer's eye lands on the phrase
-    // that matters instead of the first words of every line.
+    // print test): window.renderMeeting(data) builds the pages and resolves
+    // once they are laid out.
     //
-    // Deliberately NOT a markdown parser and deliberately not innerHTML: it
-    // recognises exactly one construct and builds real nodes, so a transcript
-    // full of asterisks can never become markup. Text with no markers — or
-    // with an unclosed marker — comes through byte-for-byte.
-    function setEmphasizedText(el, text) {
-      el.textContent = '';
-      var s = String(text == null ? '' : text);
-      var re = /\*\*([^*]+)\*\*/g;
-      var last = 0;
-      var m;
-      while ((m = re.exec(s)) !== null) {
-        if (m.index > last) el.appendChild(document.createTextNode(s.slice(last, m.index)));
-        var strong = document.createElement('strong');
-        strong.textContent = m[1];
-        el.appendChild(strong);
-        last = m.index + m[0].length;
-      }
-      if (last < s.length) el.appendChild(document.createTextNode(s.slice(last)));
+    // The layout is the one the owner settled on 2026-12-07 (print.css has
+    // the rules). The pages are filled HERE, at real paper size, rather than
+    // left to the print engine: the running head names what each page starts
+    // with, a section that would not fit starts the next page whole, a list
+    // never leaves its heading or a single item alone at a page's foot, and
+    // every line of text lands on the 22 pt grid. None of that is possible
+    // with CSS page breaks.
+    //
+    // Everything the meeting supplies goes through esc() before it becomes
+    // markup; em() then turns **double asterisks** (the AI's emphasis, see
+    // server/app/pipeline/summarize.py) into <b>. Nothing else in the data can
+    // become markup.
+
+    var L = 29.34375; // the line, 22 pt
+    var HALF = 14.671875; // the half-line
+
+    function esc(s) {
+      return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) {
+        return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c];
+      });
+    }
+    function em(s) {
+      return esc(s).replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>');
+    }
+    function plainText(s) {
+      return String(s == null ? '' : s).replace(/\*\*/g, '');
     }
 
     var MONTHS = ['January', 'February', 'March', 'April', 'May', 'June',
       'July', 'August', 'September', 'October', 'November', 'December'];
+    var DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 
-    // "2026-07-16" -> "July 16, 2026". Parsed by hand (never via new Date on
-    // the string) so the rendered date can't shift a day across timezones.
-    function formatDate(iso) {
+    // "2026-07-16" -> "Thursday, July 16, 2026". Parsed by hand (never new
+    // Date(string)) so the date cannot shift a day across time zones.
+    function formatDate(iso, withDay) {
       var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso || '');
       if (!m) return iso || '';
-      var month = MONTHS[parseInt(m[2], 10) - 1];
+      var y = +m[1], mo = +m[2], d = +m[3];
+      var month = MONTHS[mo - 1];
       if (!month) return iso;
-      return month + ' ' + parseInt(m[3], 10) + ', ' + m[1];
+      var text = month + ' ' + d + ', ' + y;
+      if (!withDay) return text;
+      return DAYS[new Date(Date.UTC(y, mo - 1, d)).getUTCDay()] + ', ' + text;
     }
 
-    // "2026-07-16" -> "July 2026" (for the colophon).
-    function formatMonthYear(iso) {
-      var m = /^(\d{4})-(\d{2})-\d{2}$/.exec(iso || '');
-      if (!m) return '';
-      var month = MONTHS[parseInt(m[2], 10) - 1];
-      return month ? month + ' ' + m[1] : '';
-    }
-
-    // "14:30" -> "2:30 PM"; anything unparseable passes through untouched.
-    function formatTime(hhmm) {
+    // "14:30" -> minutes after midnight, or null.
+    function startMinute(hhmm) {
       var m = /^(\d{1,2}):(\d{2})$/.exec(hhmm || '');
-      if (!m) return hhmm || '';
-      var hours = parseInt(m[1], 10);
-      if (hours > 23) return hhmm;
-      var suffix = hours >= 12 ? 'PM' : 'AM';
-      var twelve = hours % 12 === 0 ? 12 : hours % 12;
-      return twelve + ':' + m[2] + ' ' + suffix;
+      if (!m || +m[1] > 23 || +m[2] > 59) return null;
+      return +m[1] * 60 + +m[2];
+    }
+    function clockOf(total, suffix) {
+      total = ((total % 1440) + 1440) % 1440;
+      var h = Math.floor(total / 60), mm = String(total % 60);
+      if (mm.length < 2) mm = '0' + mm;
+      var twelve = h % 12 === 0 ? 12 : h % 12;
+      return twelve + ':' + mm + (suffix ? (h >= 12 ? ' PM' : ' AM') : '');
+    }
+
+    // "1:05" / "1:02:05" — mirrors renderer/js/timecode.js (this window has
+    // no module loader; app/test/unit/timecode.test.js is the contract).
+    function formatTimecode(seconds) {
+      var value = Number(seconds);
+      var total = isFinite(value) ? Math.max(0, Math.floor(value)) : 0;
+      var hours = Math.floor(total / 3600);
+      var minutes = Math.floor((total % 3600) / 60);
+      var secs = String(total % 60);
+      if (secs.length < 2) secs = '0' + secs;
+      if (hours > 0) {
+        var mm = String(minutes);
+        if (mm.length < 2) mm = '0' + mm;
+        return hours + ':' + mm + ':' + secs;
+      }
+      return minutes + ':' + secs;
     }
 
     function cleanStrings(list) {
@@ -119,7 +96,6 @@
         .filter(Boolean);
     }
 
-    // Normalize the actionItems array to clean {task, owner, due, priority}.
     function cleanActions(list) {
       if (!Array.isArray(list)) return [];
       var valid = { high: 1, normal: 1, low: 1 };
@@ -139,461 +115,601 @@
         .filter(Boolean);
     }
 
-    // Build one titled summary section (heading + a <ul>/<ol> of items). The
-    // caller supplies a per-item builder so each section carries its own marker
-    // treatment. Returns null when empty.
-    function buildSummarySection(heading, cssClass, items, listTag, buildItem) {
-      if (items.length === 0) return null;
-      var section = document.createElement('div');
-      section.className = 'sum-section ' + cssClass;
+    // ---- The marks: the TV window's own (renderer/js/map.js) ---------------
 
-      var head = document.createElement('div');
-      head.className = 'sum-heading';
-      head.textContent = heading;
-      section.appendChild(head);
-
-      var list = document.createElement(listTag);
-      list.className = 'sum-list';
-      items.forEach(function (item, i) {
-        list.appendChild(buildItem(item, i));
-      });
-      section.appendChild(list);
-      return section;
+    var MARK = {
+      d: '<rect x="1" y="1" width="26" height="26" rx="2" fill="currentColor"/><path d="M7.5 14.5l4.2 4.2 8.8-9.4" fill="none" stroke="#fff" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"/>',
+      q: '<circle cx="14" cy="14" r="12" fill="#fff" stroke="currentColor" stroke-width="3"/><path d="M10.6 11.2a3.5 3.5 0 1 1 5.3 3c-1.2.7-1.9 1.4-1.9 2.6v.6" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round"/><circle cx="14" cy="21" r="1.7" fill="currentColor"/>',
+      a: '<path d="M3 14h20M16 7l7 7-7 7" fill="none" stroke="currentColor" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"/>',
+      p: '<circle cx="14" cy="14" r="6" fill="currentColor"/>',
+    };
+    var KNAME = { d: 'Decided', q: 'Open', a: 'Action', p: 'Point' };
+    var KIND = { decided: 'd', open: 'q', action: 'a', point: 'p' };
+    var BACK = '<svg class="back" viewBox="0 0 32 32" aria-hidden="true"><path d="M27 8v7a5 5 0 0 1-5 5H7M13 13l-7 7 7 7" fill="none" stroke="currentColor" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+    var LINK = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h18M8 7l-5 5 5 5M16 7l5 5-5 5" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+    function mk(k, label) {
+      return '<svg viewBox="0 0 28 28" ' + (label ? 'role="img" aria-label="' + KNAME[k] + '"' : 'aria-hidden="true"') + '>' + MARK[k] + '</svg>';
     }
 
-    // Action Items — a ruled table: priority dot | task | owner | due.
-    function buildActionItems(actions) {
-      var section = document.createElement('div');
-      section.className = 'sum-section sum-actions';
+    // ---- The map, with the notes' decisions and actions placed on it --------
+    //
+    // The home PC rebuilt the map from the final transcript and was given the
+    // notes' decisions and actions to word its points with (livemap
+    // .run_final_map). The notes may have been edited since, so the match is
+    // made HERE, against the notes as they are now: each decision and action
+    // in the notes takes the place of the map point that says the same thing
+    // (most words in common), and keeps that point's subject and minute. The
+    // notes are the authority: a decision or action the map found that the
+    // notes do not have is left off, so the two never disagree. One the map
+    // cannot place is left off the map too (it is on page 1), and counted.
 
-      var head = document.createElement('div');
-      head.className = 'sum-heading';
-      head.textContent = 'Action Items';
-      section.appendChild(head);
-
-      var table = document.createElement('div');
-      table.className = 'ai-table';
-
-      var header = document.createElement('div');
-      header.className = 'ai-row ai-head';
-      ['', 'Task', 'Owner', 'Due'].forEach(function (label) {
-        var c = document.createElement('span');
-        c.textContent = label;
-        header.appendChild(c);
+    var STOP = {};
+    ('the and for with that this from into onto will would should could are was were has have had ' +
+      'not but our out its their them they you your all any per via about after before over under ' +
+      'who what when where which been being than then also just only more most some such').split(' ')
+      .forEach(function (w) { STOP[w] = 1; });
+    function words(s) {
+      var out = {};
+      (plainText(s).toLowerCase().match(/[a-z0-9]+/g) || []).forEach(function (w) {
+        if ((w.length > 2 || /\d/.test(w)) && !STOP[w]) out[w] = 1;
       });
-      table.appendChild(header);
-
-      actions.forEach(function (a) {
-        var row = document.createElement('div');
-        row.className = 'ai-row';
-
-        var dot = document.createElement('span');
-        dot.className = 'ai-pri ai-pri-' + a.priority;
-        dot.title = a.priority.charAt(0).toUpperCase() + a.priority.slice(1) + ' priority';
-        row.appendChild(dot);
-
-        var task = document.createElement('span');
-        task.className = 'ai-task';
-        setEmphasizedText(task, a.task);
-        row.appendChild(task);
-
-        var owner = document.createElement('span');
-        owner.className = 'ai-owner';
-        owner.textContent = a.owner || '—';
-        row.appendChild(owner);
-
-        var due = document.createElement('span');
-        due.className = 'ai-due';
-        due.textContent = a.due || '—';
-        row.appendChild(due);
-
-        table.appendChild(row);
-      });
-      section.appendChild(table);
-
-      // Legend so the priority dots are decodable on paper.
-      var legend = document.createElement('div');
-      legend.className = 'ai-legend';
-      [['high', 'High'], ['normal', 'Normal'], ['low', 'Low']].forEach(function (p) {
-        var item = document.createElement('span');
-        item.className = 'ai-legend-item';
-        var d = document.createElement('span');
-        d.className = 'ai-pri ai-pri-' + p[0];
-        var t = document.createElement('span');
-        t.textContent = p[1];
-        item.appendChild(d);
-        item.appendChild(t);
-        legend.appendChild(item);
-      });
-      section.appendChild(legend);
-      return section;
+      return out;
+    }
+    function overlap(a, b) {
+      var A = Object.keys(a), n = 0;
+      if (!A.length) return 0;
+      var nb = Object.keys(b).length;
+      if (!nb) return 0;
+      A.forEach(function (w) { if (b[w]) n += 1; });
+      return n / Math.min(A.length, nb);
     }
 
-    // Render data.summary, either the structured object
-    // {keyTakeaways, keyInsights, decisions, actionItems, keyFigures, topics}
-    // or (legacy) a string.
-    function renderSummary(host, summary) {
-      host.textContent = '';
+    function cleanMap(map) {
+      if (!map || !Array.isArray(map.subjects)) return null;
+      var subjects = map.subjects.map(function (s) {
+        if (!s || typeof s !== 'object') return null;
+        var title = typeof s.title === 'string' ? s.title.trim() : '';
+        var visits = (Array.isArray(s.visits) ? s.visits : [])
+          .map(Number).filter(function (v) { return isFinite(v) && v >= 0; })
+          .map(Math.floor).sort(function (a, b) { return a - b; });
+        if (!title || !visits.length) return null;
+        var points = (Array.isArray(s.points) ? s.points : []).map(function (p) {
+          if (!p || typeof p !== 'object') return null;
+          var text = typeof p.text === 'string' ? p.text.trim() : '';
+          var kind = KIND[p.kind] ? p.kind : 'point';
+          var at = isFinite(Number(p.at)) ? Math.max(0, Math.floor(Number(p.at))) : visits[0];
+          return text ? { kind: kind, text: text, who: typeof p.who === 'string' ? p.who.trim() : '',
+            link: typeof p.link === 'string' ? p.link : '', at: at } : null;
+        }).filter(Boolean);
+        return { id: String(s.id || ''), title: title, visits: visits, points: points };
+      }).filter(Boolean);
+      if (!subjects.length) return null;
+      var upTo = Number(map.upTo);
+      return { subjects: subjects, upTo: isFinite(upTo) && upTo > 0 ? Math.floor(upTo) : 0 };
+    }
 
-      // Legacy: a plain-prose string renders as two-column paragraphs.
-      if (typeof summary === 'string') {
-        var text = summary.trim();
-        if (!text) return renderSummaryPlaceholder(host);
-        host.classList.add('is-prose');
-        var paras = text.split(/\n\s*\n/).map(function (p) { return p.trim(); })
-          .filter(Boolean);
-        paras.forEach(function (para, i) {
-          var p = document.createElement('p');
-          setEmphasizedText(p, para);
-          if (paras.length % 2 === 1 && i === paras.length - 1) p.className = 'span-all';
-          host.appendChild(p);
+    function placeNotes(map, decisions, actions) {
+      var items = decisions.map(function (t) { return { kind: 'decided', text: t }; })
+        .concat(actions.map(function (a) { return { kind: 'action', text: a.task, act: a }; }));
+      var spots = [];
+      map.subjects.forEach(function (s) {
+        s.points.forEach(function (p) { spots.push({ s: s, p: p, w: words(p.text) }); });
+      });
+      var pairs = [];
+      items.forEach(function (it, i) {
+        it.w = words(it.text);
+        spots.forEach(function (sp, j) {
+          var score = overlap(it.w, sp.w);
+          if (score >= 0.5) pairs.push({ i: i, j: j, score: score + (sp.p.kind === it.kind ? 1 : 0) });
         });
-        return;
-      }
-
-      host.classList.remove('is-prose');
-      summary = summary || {};
-      var takeaways = cleanStrings(summary.keyTakeaways);
-      var insights = cleanStrings(summary.keyInsights);
-      var decisions = cleanStrings(summary.decisions);
-      var actions = cleanActions(summary.actionItems);
-      var figures = cleanStrings(summary.keyFigures);
-      var topics = cleanStrings(summary.topics);
-
-      if (!takeaways.length && !insights.length && !decisions.length &&
-          !actions.length && !figures.length && !topics.length) {
-        return renderSummaryPlaceholder(host);
-      }
-
-      // Key Takeaways — full-width hero list with big accent index numbers.
-      var key = buildSummarySection(
-        'Key Takeaways', 'sum-key', takeaways, 'ol',
-        function (text, i) {
-          var li = document.createElement('li');
-          li.className = 'takeaway';
-          var num = document.createElement('span');
-          num.className = 'takeaway-num';
-          num.textContent = (i + 1 < 10 ? '0' : '') + (i + 1);
-          var body = document.createElement('span');
-          body.className = 'takeaway-text';
-          setEmphasizedText(body, text);
-          li.appendChild(num);
-          li.appendChild(body);
-          return li;
-        }
-      );
-      if (key) host.appendChild(key);
-
-      // Key Insights — arrow markers: lessons pointing FORWARD, out of this
-      // meeting and into the next one. Deliberately distinct from Key
-      // Takeaways above (what happened) and set in the same weight, since a
-      // reader looking for "what do we do differently" comes here.
-      var ins = buildSummarySection(
-        'Key Insights', 'sum-insights', insights, 'ul',
-        function (text) {
-          var li = document.createElement('li');
-          li.className = 'insight';
-          var body = document.createElement('span');
-          body.className = 'insight-text';
-          setEmphasizedText(body, text);
-          li.appendChild(body);
-          return li;
-        }
-      );
-      if (ins) {
-        var note = ins.querySelector('.sum-heading');
-        // A one-line gloss on paper: nobody reading the PDF has seen the UI
-        // copy that explains how insights differ from takeaways.
-        var kicker = document.createElement('span');
-        kicker.className = 'sum-heading-note';
-        kicker.textContent = 'to apply going forward';
-        note.appendChild(kicker);
-        host.appendChild(ins);
-      }
-
-      // Decisions — filled accent markers (agreed = settled).
-      var dec = buildSummarySection(
-        'Decisions', 'sum-decisions', decisions, 'ul',
-        function (text) {
-          var li = document.createElement('li');
-          li.className = 'decision';
-          var body = document.createElement('span');
-          body.className = 'decision-text';
-          setEmphasizedText(body, text);
-          li.appendChild(body);
-          return li;
-        }
-      );
-      if (dec) host.appendChild(dec);
-
-      // Action Items — ruled table with priority dots.
-      if (actions.length) host.appendChild(buildActionItems(actions));
-
-      // Key Figures + Topics Discussed — a two-column lower band.
-      var lower = document.createElement('div');
-      lower.className = 'sum-lower';
-
-      var fig = buildSummarySection(
-        'Key Figures', 'sum-figures', figures, 'ul',
-        function (text) {
-          var li = document.createElement('li');
-          li.className = 'figure';
-          var body = document.createElement('span');
-          body.className = 'figure-text';
-          setEmphasizedText(body, text);
-          li.appendChild(body);
-          return li;
-        }
-      );
-      if (fig) lower.appendChild(fig);
-
-      var topicSection = buildSummarySection(
-        'Topics Discussed', 'sum-topics', topics, 'ul',
-        function (text) {
-          var li = document.createElement('li');
-          li.className = 'topic-chip';
-          li.textContent = text;
-          return li;
-        }
-      );
-      if (topicSection) lower.appendChild(topicSection);
-
-      if (lower.childNodes.length) host.appendChild(lower);
+      });
+      pairs.sort(function (a, b) { return b.score - a.score || a.i - b.i || a.j - b.j; });
+      var placedI = {}, usedJ = {}, placed = [];
+      pairs.forEach(function (pr) {
+        if (placedI[pr.i] || usedJ[pr.j]) return;
+        var it = items[pr.i], sp = spots[pr.j];
+        placedI[pr.i] = 1;
+        // The map's own decided or action point is replaced; a question or a
+        // point that says the same thing only lends its subject and minute.
+        if (sp.p.kind === 'decided' || sp.p.kind === 'action') usedJ[pr.j] = 1;
+        placed.push({ s: sp.s, p: { kind: it.kind, text: it.text, act: it.act || null, link: sp.p.link, at: sp.p.at } });
+      });
+      // Not said in so many words: the subject that shares most of its words.
+      var unplaced = 0;
+      items.forEach(function (it, i) {
+        if (placedI[i]) return;
+        var best = null, bestScore = 0.5;
+        map.subjects.forEach(function (s) {
+          var all = s.title + ' ' + s.points.map(function (p) { return p.text; }).join(' ');
+          var score = overlap(it.w, words(all));
+          if (score >= bestScore) { best = s; bestScore = score; }
+        });
+        if (!best) { unplaced += 1; return; }
+        placed.push({ s: best, p: { kind: it.kind, text: it.text, act: it.act || null, link: '', at: null } });
+      });
+      var keep = {};
+      spots.forEach(function (sp, j) {
+        if (sp.p.kind === 'decided' || sp.p.kind === 'action') return; // the notes' own are placed above
+        keep[j] = 1;
+      });
+      map.subjects.forEach(function (s) { s.points = []; });
+      spots.forEach(function (sp, j) { if (keep[j]) sp.s.points.push(sp.p); });
+      placed.forEach(function (x) { x.s.points.push(x.p); });
+      map.subjects.forEach(function (s) {
+        s.points.sort(function (a, b) {
+          var x = a.at == null ? Infinity : a.at, y = b.at == null ? Infinity : b.at;
+          return x - y;
+        });
+      });
+      map.unplaced = unplaced;
+      return map;
     }
 
-    function renderSummaryPlaceholder(host) {
-      var placeholder = document.createElement('p');
-      placeholder.className = 'placeholder span-all';
-      placeholder.textContent = '(No AI summary was generated for this meeting)';
-      host.appendChild(placeholder);
+    // Every visit is a chapter, in time order. A point sits at the latest
+    // visit to its subject at or before the minute it was said.
+    function chapters(map) {
+      var ch = [];
+      map.subjects.forEach(function (s) {
+        s.visits.forEach(function (v, i) { ch.push({ s: s, at: v, again: i > 0, pts: [] }); });
+      });
+      ch.sort(function (a, b) { return a.at - b.at; });
+      map.subjects.forEach(function (s) {
+        s.points.forEach(function (p) {
+          var mine = ch.filter(function (c) { return c.s === s && (p.at == null || c.at <= p.at); });
+          var host = mine.length ? mine[mine.length - 1] : ch.filter(function (c) { return c.s === s; })[0];
+          host.pts.push(p);
+        });
+      });
+      return ch;
     }
 
-    // Contents index (page 1): section names + item counts, dot-leader style.
-    // A quick map of what's inside; shown only when there are >= 2 sections.
-    // "1:05" / "1:02:05" — mirrors renderer/js/timecode.js. Duplicated rather
-    // than imported because this template runs in its own window with no
-    // module loader; the app/test/unit/timecode.test.js format is the contract.
-    function formatTimecode(seconds) {
-      var value = Number(seconds);
-      var total = isFinite(value) ? Math.max(0, Math.floor(value)) : 0;
-      var hours = Math.floor(total / 3600);
-      var minutes = Math.floor((total % 3600) / 60);
-      var secs = String(total % 60);
-      if (secs.length < 2) secs = '0' + secs;
-      if (hours > 0) {
-        var mm = String(minutes);
-        if (mm.length < 2) mm = '0' + mm;
-        return hours + ':' + mm + ':' + secs;
-      }
-      return minutes + ':' + secs;
+    // ---- Blocks ------------------------------------------------------------
+    //
+    // A layout is a list of blocks. {page} starts a page (soft: carry on on
+    // this one); {html} is one piece that never splits; {head, open, items} is
+    // a list that continues on the next page, under the same heading marked
+    // "continued", when it runs out of room.
+
+    function H(title, n) {
+      return '<h2 class="h">' + esc(title) + (n != null && n !== '' ? ' <span class="n">' + esc(n) + '</span>' : '') + '</h2>';
     }
 
-    // The opt-in appendix. Returns how many lines were rendered (0 = no
-    // transcript asked for, or nothing usable in it) so the caller can decide
-    // whether the section and its contents row exist at all.
-    function renderTranscript(transcript) {
-      var section = document.getElementById('transcript');
-      var host = document.getElementById('transcript-body');
-      var note = document.getElementById('transcript-note');
-      host.textContent = '';
-      if (!transcript) {
-        section.hidden = true;
-        return 0;
+    function buildBlocks(data, geom) {
+      var d = data.details || {};
+      var title = (d.title || '').trim() || 'Untitled meeting';
+      var start = startMinute(d.time);
+      var clock = function (m) { return start == null ? m + ' min' : clockOf(start + m); };
+      var people = Array.isArray(d.attendees) ? d.attendees.filter(Boolean) : [];
+
+      var summary = data.summary;
+      var isProse = typeof summary === 'string' && summary.trim();
+      var s = summary && typeof summary === 'object' ? summary : {};
+      var overview = typeof s.overview === 'string' ? s.overview.trim() : '';
+      var decisions = cleanStrings(s.decisions);
+      var actions = cleanActions(s.actionItems);
+      var takeaways = cleanStrings(s.keyTakeaways);
+      var insights = cleanStrings(s.keyInsights);
+      var figures = cleanStrings(s.keyFigures);
+      var topics = cleanStrings(s.topics);
+      var cards = (Array.isArray(data.cards) ? data.cards : []).filter(function (c) {
+        return c && ((c.question || '').trim() || (c.answer || '').trim());
+      });
+      var map = cleanMap(data.map);
+      if (map) placeNotes(map, decisions, actions);
+
+      var blocks = [{ page: 'Internal' }];
+
+      // The meeting: its name, when, and who.
+      var when = [];
+      if (d.date) when.push('<b>' + esc(formatDate(d.date, true)) + '</b>');
+      if (start != null) {
+        var span = clockOf(start, true);
+        if (map && map.upTo) span = clockOf(start, false) + '–' + clockOf(start + map.upTo, true) + ' (' + map.upTo + ' min)';
+        when.push(esc(span));
+      }
+      blocks.push({ html: '<h1 class="t">' + esc(title) + '</h1>' +
+        ((when.length || people.length) ? '<div class="when">' + when.join(' · ') +
+          (people.length ? (when.length ? '<br>' : '') + esc(people.join(', ')) : '') + '</div>' : '') });
+
+      if (overview) {
+        blocks.push({ html: '<div class="sec ov"><div class="lab">The meeting in one paragraph</div><p class="overview">' + em(overview) + '</p></div>' });
+      } else if (isProse) {
+        // A summary from before the structured notes: its paragraphs, as written.
+        var paras = summary.trim().split(/\n\s*\n/).map(function (p) { return p.trim(); }).filter(Boolean);
+        blocks.push({ html: '<div class="sec ov"><div class="lab">Summary</div>' +
+          paras.map(function (p) { return '<p class="prose">' + em(p) + '</p>'; }).join('') + '</div>' });
       }
 
-      var segments = Array.isArray(transcript.segments) ? transcript.segments : [];
+      var anyNotes = overview || isProse || decisions.length || actions.length || takeaways.length ||
+        insights.length || figures.length || topics.length;
+      if (!anyNotes) {
+        blocks.push({ html: '<div class="sec ov"><div class="lab">Summary</div><p class="prose placeholder">No AI summary was made for this meeting.</p></div>' });
+      }
+
+      // The brief runs on straight after the paragraph, even onto page 2.
+      if (decisions.length) {
+        blocks.push({ head: H('Decided', decisions.length), flow: true, open: '<div data-items></div>',
+          items: decisions.map(function (t) { return '<div class="it">' + mk('d') + '<div>' + em(t) + '</div></div>'; }) });
+      }
+      if (actions.length) {
+        blocks.push({ head: H('Actions', actions.length), flow: true,
+          open: '<table class="acts"><thead><tr><th></th><th>What</th><th>Who</th><th>By</th></tr></thead><tbody data-items></tbody></table>',
+          items: actions.map(function (a) {
+            return '<tr><td class="mk">' + mk('a') + '</td><td>' + em(a.task) +
+              (a.priority === 'high' ? '<span class="hi">Urgent</span>' : '') + '</td><td class="who">' +
+              esc(a.owner || '—') + '</td><td class="due">' + esc(a.due || '—') + '</td></tr>';
+          }) });
+      }
+
+      // The map always opens a page.
+      var open = [];
+      if (map) {
+        var ch = chapters(map);
+        var byId = {};
+        map.subjects.forEach(function (sj) { if (sj.id) byId[sj.id] = sj; });
+        var ptLine = function (p, own) {
+          var a = p.act;
+          var body = a && a.owner ? '<b>' + esc(a.owner.split(/\s+/)[0]) + ':</b> ' + em(p.text) : em(p.text);
+          var to = p.link && byId[p.link] && byId[p.link] !== own ? byId[p.link] : null;
+          return '<div class="pt">' + mk(KIND[p.kind], true) + '<div>' + body +
+            (to ? '<span class="lnk">' + LINK + 'links to ' + esc(to.title) + '</span>' : '') + '</div>' +
+            '<span class="at">' + (p.at == null ? '' : esc(clock(p.at))) + '</span></div>';
+        };
+        var range = start == null
+          ? (map.upTo ? map.upTo + ' min' : '')
+          : clockOf(start) + '–' + clockOf(start + (map.upTo || 0));
+        var count = map.subjects.length + ' ' + (map.subjects.length === 1 ? 'subject' : 'subjects');
+        var src = 'Rebuilt after the meeting from the final transcript, with your spellings list, in the notes’ own words.';
+        if (map.unplaced) {
+          src += ' ' + map.unplaced + (map.unplaced === 1 ? ' decision or action is' : ' decisions and actions are') +
+            ' on page 1 only: the map could not tell where ' + (map.unplaced === 1 ? 'it was' : 'they were') + ' said.';
+        }
+        blocks.push({ page: 'The meeting map' });
+        blocks.push({
+          head: H('The meeting map', (range ? range + ' · ' : '') + count) + '<p class="src">' + esc(src) + '</p>',
+          kicker: 'The meeting map',
+          open: '<div class="map" data-items><div class="rail"></div></div>',
+          items: ch.map(function (c) {
+            return '<div class="ch"><span class="tm">' + esc(clock(c.at)) + '</span><span class="dot" aria-hidden="true"></span><div class="body"><div class="ttl">' +
+              (c.again ? BACK : '') + esc(c.s.title) + (c.again ? '<span class="again">again</span>' : '') + '</div>' +
+              c.pts.map(function (p) { return ptLine(p, c.s); }).join('') + '</div></div>';
+          }),
+          legend: '<div class="legend"><span>' + mk('d') + 'Decided</span><span>' + mk('q') + 'Open</span><span>' + mk('a') + 'Action</span><span>' +
+            mk('p') + 'Point</span><span>' + BACK.replace('class="back"', '') + 'Came back to it</span><span style="color:var(--delft)">' + LINK +
+            '<span style="color:var(--ink2)">Linked subject</span></span></div>',
+        });
+        map.subjects.forEach(function (sj) {
+          sj.points.forEach(function (p) { if (p.kind === 'open') open.push({ p: p, s: sj }); });
+        });
+        open.sort(function (a, b) { return (a.p.at || 0) - (b.p.at || 0); });
+      }
+
+      blocks.push({ page: 'Detail', soft: true });
+      if (open.length) {
+        blocks.push({ head: H('Still open', open.length), open: '<div data-items></div>',
+          items: open.map(function (o) {
+            return '<div class="it">' + mk('q') + '<div>' + em(o.p.text) + ' <span class="m">' + esc(o.s.title) +
+              (o.p.at == null ? '' : ' · ' + esc(clock(o.p.at))) + '</span></div></div>';
+          }) });
+      }
+      var plainList = function (heading, list, counted) {
+        if (!list.length) return;
+        blocks.push({ head: H(heading, counted ? list.length : null), open: '<ul class="plain" data-items></ul>',
+          items: list.map(function (x) { return '<li>' + em(x) + '</li>'; }) });
+      };
+      plainList('Key takeaways', takeaways, true);
+      plainList('Insights to apply next time', insights, false);
+      plainList('Key figures', figures, false);
+      if (topics.length) {
+        blocks.push({ html: '<div class="sec">' + H('Topics') + '<div class="chips">' +
+          topics.map(function (t) { return '<span>' + esc(t) + '</span>'; }).join('') + '</div></div>' });
+      }
+
+      if (cards.length) {
+        blocks.push({ page: 'Questions and answers', soft: true });
+        blocks.push({ head: H('Questions and answers', cards.length), kicker: 'Questions and answers', open: '<div data-items></div>',
+          items: cards.map(function (c, i) {
+            return '<div class="qa"><span class="qn">Q' + (i + 1) + '</span><div class="q" data-first>' + em(c.question || '') +
+              '</div><div class="a" data-split data-text="' + esc(c.answer || '') + '">' + em(c.answer || '') + '</div>' +
+              (c.participant ? '<div class="w" data-last>' + esc(c.participant) + '</div>' : '') + '</div>';
+          }) });
+      }
+
+      var lines = transcriptLines(data.transcript);
+      if (lines.length) {
+        blocks.push({ page: 'Transcript' });
+        blocks.push({
+          head: H('Transcript', lines.length + ' ' + (lines.length === 1 ? 'line' : 'lines')) +
+            '<p class="src">Automatic transcription. Times are from the start of the recording.</p>',
+          kicker: 'Transcript', open: '<div class="trs" data-items></div>',
+          items: lines.map(function (l) {
+            // Verbatim: asterisks in speech are asterisks somebody said or
+            // whisper misheard, never emphasis — esc(), not em().
+            return '<div class="tr"><span class="tt">' + esc(l.at == null ? '' : l.at) + '</span><span class="tx" data-split data-plain data-text="' +
+              esc(l.text) + '">' + esc(l.text) + '</span></div>';
+          }),
+        });
+      }
+
+      return { blocks: blocks, title: title, date: formatDate(d.date, false), transcriptLines: lines.length };
+    }
+
+    // The opt-in appendix: whisper's segments with their times; a meeting
+    // from before segments were stored still has its flat text.
+    function transcriptLines(transcript) {
+      if (!transcript) return [];
+      var segs = Array.isArray(transcript.segments) ? transcript.segments : [];
       var lines = [];
-      segments.forEach(function (seg) {
+      segs.forEach(function (seg) {
         var text = seg && typeof seg.text === 'string' ? seg.text.trim() : '';
-        // whisper emits empty segments for silence; a page of bare timestamps
-        // helps nobody.
         if (text) lines.push({ at: formatTimecode(seg.start), text: text });
       });
-      // A meeting from before segments were stored still has the flat text —
-      // print it without timestamps rather than dropping the appendix.
-      if (lines.length === 0 && transcript.text) {
-        lines.push({ at: null, text: String(transcript.text) });
+      if (!lines.length && typeof transcript.text === 'string' && transcript.text.trim()) {
+        lines.push({ at: null, text: transcript.text.trim() });
       }
-      if (lines.length === 0) {
-        section.hidden = true;
-        return 0;
-      }
-
-      note.textContent =
-        'Automatic transcription — times are offsets into the recording.';
-      lines.forEach(function (line) {
-        var row = document.createElement('div');
-        row.className = 'transcript-line';
-        if (line.at !== null) {
-          var at = document.createElement('span');
-          at.className = 'transcript-time';
-          at.textContent = line.at;
-          row.appendChild(at);
-        }
-        var body = document.createElement('span');
-        body.className = 'transcript-text';
-        // textContent, not setEmphasizedText: an appendix is a verbatim record
-        // of what was said. Asterisks in it are asterisks somebody spoke or
-        // whisper mis-heard, and the AI never touches this text.
-        body.textContent = line.text;
-        row.appendChild(body);
-        host.appendChild(row);
-      });
-      section.hidden = false;
-      return lines.length;
+      return lines;
     }
 
-    function renderContents(cards, summary, transcriptLines) {
-      var section = document.getElementById('contents');
-      var rows = document.getElementById('contents-rows');
-      rows.textContent = '';
+    // ---- Pages -------------------------------------------------------------
 
-      var entries = [['Questions & Answers', cards.length]];
-      if (summary && typeof summary === 'object') {
-        entries.push(['Key Takeaways', cleanStrings(summary.keyTakeaways).length]);
-        entries.push(['Key Insights', cleanStrings(summary.keyInsights).length]);
-        entries.push(['Decisions', cleanStrings(summary.decisions).length]);
-        entries.push(['Action Items', cleanActions(summary.actionItems).length]);
-        entries.push(['Key Figures', cleanStrings(summary.keyFigures).length]);
-        entries.push(['Topics Discussed', cleanStrings(summary.topics).length]);
-      } else if (typeof summary === 'string' && summary.trim()) {
-        // No unit: "1 items" is worse than no unit at all, and a prose summary
-        // is one section rather than a count of anything.
-        entries.push(['Meeting Summary', 1, '']);
-      }
-      if (transcriptLines > 0) entries.push(['Transcript', transcriptLines, 'lines']);
+    var PAPER = {
+      // The type area is a whole number of lines deep, with at least 1.11 in
+      // below it for the page number.
+      Letter: { w: '8.5in', h: '11in', lines: 28 },
+      A4: { w: '210mm', h: '297mm', lines: 30 },
+    };
 
-      var present = entries.filter(function (e) { return e[1] > 0; });
-      if (present.length < 2) {
-        section.hidden = true;
-        return;
-      }
-
-      present.forEach(function (e) {
-        var row = document.createElement('div');
-        row.className = 'toc-row';
-        var name = document.createElement('span');
-        name.className = 'toc-name';
-        name.textContent = e[0];
-        var dots = document.createElement('span');
-        dots.className = 'toc-dots';
-        var count = document.createElement('span');
-        count.className = 'toc-count';
-        count.textContent = String(e[1]);
-        row.appendChild(name);
-        row.appendChild(dots);
-        row.appendChild(count);
-        // A bare number at the end of a dot-leader row reads as a page number.
-        // These are counts, and the PDF has no page numbers.
-        var unit = e[2] === undefined ? 'items' : e[2];
-        if (unit) {
-          var u = document.createElement('span');
-          u.className = 'toc-unit';
-          u.textContent = e[1] === 1 ? unit.replace(/s$/, '') : unit;
-          row.appendChild(u);
-        }
-        rows.appendChild(row);
-      });
-      section.hidden = false;
+    function frag(html) {
+      var t = document.createElement('template');
+      t.innerHTML = html.trim();
+      return t.content;
     }
 
-    window.renderMeeting = function renderMeeting(data) {
+    function paginate(blocks, host, paper) {
+      var pages = [];
+      var pin = null, kicker = 'Internal', fresh = true;
+      var areaH = paper.lines * L;
+      var over = function () {
+        var l = pin.lastElementChild;
+        return l.getBoundingClientRect().bottom - pin.getBoundingClientRect().top > areaH + 0.5;
+      };
+      var newPage = function (k) {
+        kicker = k || kicker;
+        var pg = document.createElement('div');
+        pg.className = 'page';
+        pg.style.setProperty('--page-w', paper.w);
+        pg.style.setProperty('--page-h', paper.h);
+        pg.style.setProperty('--lines', String(paper.lines));
+        pg.innerHTML = '<div class="pin"><div class="mast"><span class="brand"><img class="lockup" src="../brand/ahmc-horizontal-small.svg" alt="AHMC Healthcare"><span class="doc">Meeting notes</span></span><span class="kick"></span></div></div>';
+        host.appendChild(pg);
+        pages.push(pg);
+        pin = pg.firstChild;
+        fresh = true;
+      };
+      var place = function (html) {
+        var el = frag('<div class="blk">' + html + '</div>').firstChild;
+        pin.appendChild(el);
+        return el;
+      };
+      var contKicker = function (k) {
+        return k === 'Internal' || /, continued$/.test(k) ? k : k + ', continued';
+      };
+
+      // An item too tall for a page of its own (a long answer, a long stretch
+      // of transcript) is cut at a word and carried on.
+      var splitToFit = function (el) {
+        var target = el.querySelector('[data-split]');
+        if (!target) return null;
+        var text = target.getAttribute('data-text') || '';
+        var parts = text.split(' ');
+        var verbatim = target.hasAttribute('data-plain');
+        var render = function (t) { return verbatim ? esc(t) : em(t); };
+        var balance = function (head, tail) {
+          if (!verbatim && (head.match(/\*\*/g) || []).length % 2) return [head + '**', '**' + tail];
+          return [head, tail];
+        };
+        var last = el.querySelector('[data-last]');
+        if (last) last.hidden = true;
+        var lo = 1, hi = parts.length - 1, fit = 0;
+        while (lo <= hi) {
+          var mid = (lo + hi) >> 1;
+          target.innerHTML = render(balance(parts.slice(0, mid).join(' '), '')[0]);
+          if (over()) hi = mid - 1; else { fit = mid; lo = mid + 1; }
+        }
+        if (!fit) { target.innerHTML = render(text); if (last) last.hidden = false; return null; }
+        var pair = balance(parts.slice(0, fit).join(' '), parts.slice(fit).join(' '));
+        target.innerHTML = render(pair[0]);
+        // The attribution goes with the end of the answer, not the start.
+        var rest = el.cloneNode(true);
+        var restLast = rest.querySelector('[data-last]');
+        if (restLast) restLast.hidden = false;
+        if (last) last.remove();
+        var first = rest.querySelector('[data-first]');
+        if (first) first.remove();
+        var t2 = rest.querySelector('[data-split]');
+        t2.setAttribute('data-text', pair[1]);
+        t2.innerHTML = render(pair[1]);
+        return rest.outerHTML;
+      };
+
+      blocks.forEach(function (b) {
+        if (b.page) {
+          // On the grid a soft break joins: the spacing is already the gap.
+          if (b.soft && pin) { kicker = b.page; return; }
+          newPage(b.page);
+          return;
+        }
+        if (b.html != null) {
+          var el = place(b.html);
+          if (over() && !fresh) {
+            el.remove();
+            newPage(contKicker(kicker));
+            place(b.html);
+          }
+          fresh = false;
+          return;
+        }
+
+        var legEl = null;
+        var start = function (h) {
+          var el = place('<div class="sec' + (fresh ? ' first' : '') + '">' + h + b.open + '</div>');
+          legEl = b.legend ? place(b.legend) : null;
+          return el.querySelector('[data-items]');
+        };
+        var drop = function (bx) {
+          bx.closest('.blk').remove();
+          if (legEl) legEl.remove();
+        };
+        var cont = function () {
+          newPage(b.kicker ? b.kicker + ', continued' : contKicker(kicker.replace(/, continued$/, '')));
+        };
+        var contHead = function () {
+          return b.head ? b.head.replace('</h2>', ' <span class="n">continued</span></h2>').replace(/<p class="src">[\s\S]*?<\/p>/, '') : '';
+        };
+
+        // A section that will not fit in what is left of the page, but would
+        // fit on a page of its own, starts a new page whole. Not the brief:
+        // it runs on, so the decisions stay on page 1.
+        if (!fresh && b.head && !b.flow) {
+          var tb = start(b.head);
+          b.items.forEach(function (it) { tb.insertAdjacentHTML('beforeend', it); });
+          var o = over();
+          var hgt = tb.closest('.blk').getBoundingClientRect().height + (legEl ? legEl.getBoundingClientRect().height + L : 0);
+          drop(tb);
+          if (o && hgt <= areaH) newPage(b.kicker || kicker);
+        }
+
+        var box = start(b.head), n = 0, mine = [], prev = null;
+        var queue = b.items.slice();
+        while (queue.length) {
+          var it = queue.shift();
+          box.insertAdjacentHTML('beforeend', it);
+          if (over()) {
+            box.lastElementChild.remove();
+            // Never a heading alone, or one item under it, at a page's foot.
+            if (n <= 1 && !fresh) {
+              drop(box);
+              cont();
+              box = start(b.head);
+              mine.forEach(function (m) { box.insertAdjacentHTML('beforeend', m); });
+            } else if (n > 0) {
+              prev = box;
+              cont();
+              box = start(contHead());
+              n = 0;
+              mine = [];
+            }
+            box.insertAdjacentHTML('beforeend', it);
+            if (over()) {
+              // Too tall even for a page of its own: cut it and carry on.
+              var rest = splitToFit(box.lastElementChild);
+              if (rest) {
+                queue.unshift(rest);
+                n += 1;
+                mine.push(box.lastElementChild.outerHTML);
+                prev = null;
+                continue;
+              }
+            }
+          }
+          n += 1;
+          mine.push(it);
+        }
+
+        // Nor one item alone at the top of a continued list: bring the one
+        // before it over too. The list's furniture (the map's rail) is not an item.
+        var real = function (el) {
+          return Array.prototype.filter.call(el.children, function (c) { return !c.matches('.rail'); });
+        };
+        var head0 = function () { return real(box)[0] || null; };
+        if (prev && n === 1 && real(prev).length >= 3) {
+          var moved = real(prev)[real(prev).length - 1];
+          box.insertBefore(moved, head0());
+          if (over()) prev.appendChild(moved);
+        } else if (prev && n === 1 && real(prev).length === 2) {
+          // A list of three split two and one: carry the whole list over.
+          var pblk = prev.closest('.blk'), parent = pblk.parentNode, next = pblk.nextSibling, items = real(prev);
+          var bblk = box.closest('.blk');
+          var tag = Array.prototype.filter.call(bblk.querySelectorAll('h2.h .n'), function (e) { return e.textContent === 'continued'; })[0];
+          parent.removeChild(pblk);
+          var at = head0();
+          items.forEach(function (m) { box.insertBefore(m, at); });
+          var tagPrev = tag && tag.previousSibling;
+          var tagText = tagPrev && tagPrev.nodeType === 3 ? tagPrev.textContent : null;
+          if (tag) {
+            if (tagText != null) tagPrev.textContent = tagText.replace(/ $/, '');
+            tag.remove();
+          }
+          // The heading's own page lost its section: its source line comes back.
+          var srcM = /<p class="src">[\s\S]*?<\/p>/.exec(b.head || '');
+          var h2 = bblk.querySelector('h2.h');
+          if (srcM && h2 && !bblk.querySelector('.src')) h2.insertAdjacentHTML('afterend', srcM[0]);
+          if (over()) {
+            items.forEach(function (m) { prev.appendChild(m); });
+            parent.insertBefore(pblk, next);
+            var added = bblk.querySelector('.src');
+            if (srcM && added) added.remove();
+            if (tag) {
+              if (tagText != null) tagPrev.textContent = tagText;
+              h2.appendChild(tag);
+            }
+          }
+        }
+        fresh = false;
+      });
+      return pages;
+    }
+
+    // Each page's running head names what it starts with: its first section,
+    // or the section it continues.
+    function runningHeads(pages) {
+      var carry = '';
+      pages.forEach(function (pg, i) {
+        var heads = Array.prototype.map.call(pg.querySelectorAll('h2.h'), function (h) {
+          return { name: h.childNodes[0].textContent.trim(), cont: /continued/.test(h.textContent) };
+        });
+        var firstBlk = pg.querySelector('.pin > .blk');
+        var lead = firstBlk && firstBlk.querySelector('h2.h') && heads[0];
+        var lab = firstBlk && !lead && firstBlk.querySelector('.lab');
+        var text;
+        if (i === 0) text = 'Internal';
+        else if (lead) text = lead.cont ? lead.name + ', continued' : lead.name;
+        else if (lab) text = lab.textContent.trim();
+        else text = carry ? carry + ', continued' : 'Internal';
+        pg.querySelector('.kick').textContent = text;
+        if (heads.length) carry = heads[heads.length - 1].name;
+      });
+    }
+
+    var FONT_LOADS = ['400 16px "AHMC Sans"', '600 16px "AHMC Sans"', '400 16px "AHMC Serif"'];
+
+    window.renderMeeting = async function renderMeeting(data) {
       data = data || {};
-      var details = data.details || {};
-
-      // ---- Masthead + details band ----
-      var title = details.title || 'Untitled meeting';
-      document.title = 'Meeting Notes — ' + title;
-      document.getElementById('detail-title').textContent = title;
-
-      var band = document.getElementById('detail-band');
-      band.textContent = '';
-      var attendees = Array.isArray(details.attendees)
-        ? details.attendees.filter(Boolean)
-        : [];
-      [
-        ['Date', formatDate(details.date) || '—'],
-        ['Time', formatTime(details.time) || '—'],
-        ['In attendance', attendees.length ? attendees.join(', ') : '—'],
-      ].forEach(function (pair) {
-        var cell = document.createElement('div');
-        cell.className = 'detail-cell';
-        var lab = document.createElement('div');
-        lab.className = 'detail-label';
-        lab.textContent = pair[0];
-        var val = document.createElement('div');
-        val.className = 'detail-value';
-        val.textContent = pair[1];
-        cell.appendChild(lab);
-        cell.appendChild(val);
-        band.appendChild(cell);
-      });
-
-      // ---- Q&A table (Q index | question | answer + attribution) ----
-      var cardsHost = document.getElementById('qa-cards');
-      cardsHost.textContent = '';
-      var cards = Array.isArray(data.cards) ? data.cards : [];
-      document.getElementById('qa-count').textContent = cards.length
-        ? String(cards.length)
-        : '';
-
-      if (cards.length === 0) {
-        var noCards = document.createElement('p');
-        noCards.className = 'placeholder';
-        noCards.textContent = '(No questions were captured for this meeting)';
-        cardsHost.appendChild(noCards);
+      // The column is filled by measuring text, so the faces it is set in
+      // must be here first: in a wider fallback face the pages break wrong.
+      try {
+        await Promise.all(FONT_LOADS.map(function (f) { return document.fonts.load(f); }));
+      } catch (e) {
+        // A face that failed to load falls back; the pages are still filled
+        // in the face they will print in.
       }
-
-      cards.forEach(function (card, index) {
-        var el = document.createElement('article');
-        el.className = 'qa-card';
-
-        var marker = document.createElement('div');
-        marker.className = 'q-index';
-        marker.textContent = 'Q' + (index + 1);
-        el.appendChild(marker);
-
-        var q = document.createElement('div');
-        q.className = 'question';
-        setEmphasizedText(q, card.question || '');
-        el.appendChild(q);
-
-        var right = document.createElement('div');
-        right.className = 'q-right';
-        var a = document.createElement('div');
-        a.className = 'answer';
-        setEmphasizedText(a, card.answer || '');
-        right.appendChild(a);
-        if (card.participant) {
-          var who = document.createElement('div');
-          who.className = 'participant-chip';
-          who.textContent = card.participant;
-          right.appendChild(who);
-        }
-        el.appendChild(right);
-
-        cardsHost.appendChild(el);
+      var paper = PAPER[data.pageSize === 'A4' ? 'A4' : 'Letter'];
+      var built = buildBlocks(data, paper);
+      document.title = 'Meeting notes — ' + built.title;
+      var host = document.getElementById('doc');
+      host.textContent = '';
+      var pages = paginate(built.blocks, host, paper);
+      runningHeads(pages);
+      var N = pages.length;
+      var footLeft = built.title + (built.date ? ' · ' + built.date : '') + ' · Made with Notation';
+      pages.forEach(function (pg, i) {
+        pg.setAttribute('aria-label', 'Page ' + (i + 1) + ' of ' + N);
+        pg.insertAdjacentHTML('beforeend', '<div class="foot"><span>' + esc(footLeft) + '</span><span>Page ' + (i + 1) + ' of ' + N + '</span></div>');
       });
-
-      // ---- Transcript appendix (opt-in; absent unless asked for) ----
-      var transcriptLines = renderTranscript(data.transcript);
-
-      // ---- Contents index (page 1) ----
-      renderContents(cards, data.summary, transcriptLines);
-
-      // ---- Summary (structured presentation-style sections) ----
-      renderSummary(document.getElementById('summary-body'), data.summary);
-
-      // ---- Colophon ----
-      // It closes the document, so it belongs to whichever section is last.
-      var hasTranscript = transcriptLines > 0;
-      document.getElementById('summary-colophon').hidden = hasTranscript;
-      document.getElementById('transcript-colophon').hidden = !hasTranscript;
-      var monthYear = formatMonthYear(details.date);
-      document.getElementById('colophon-title').textContent = title;
-      document.getElementById('colophon-date').textContent = monthYear;
-      document.getElementById('colophon-title-2').textContent = title;
-      document.getElementById('colophon-date-2').textContent = monthYear;
+      await Promise.all(Array.prototype.map.call(document.images, function (img) {
+        return img.complete ? null : new Promise(function (r) { img.onload = img.onerror = r; });
+      }));
+      return { pages: N, transcriptLines: built.transcriptLines };
     };
   </script>
 </body>

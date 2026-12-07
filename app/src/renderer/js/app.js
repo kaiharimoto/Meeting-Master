@@ -66,6 +66,10 @@ function defaultState() {
     job: { id: null, state: null },
     transcript: null,
     summary: null,
+    // The meeting map printed in the notes: rebuilt by the home PC from the
+    // FINAL transcript after the summary (job.map). Not the live map, which
+    // never leaves the session (mapWiring.test.js).
+    notesMap: null,
     // AI-detected Q&A pairs awaiting operator approval, and whether they've
     // been reviewed (so the prompt doesn't nag after culling/dismissal).
     extractedQuestions: [],
