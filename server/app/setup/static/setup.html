@@ -140,6 +140,13 @@
         </div>
         <div class="bar" data-bar="model"><i></i></div>
         <div class="taskmsg" data-msg="model"></div>
+        <div class="sub">
+          <span class="lbl">Meeting map model <span class="st" data-map-model-name></span></span>
+          <span class="st" data-st="map-model"></span>
+          <button class="ghost small" data-install="map-model" type="button">Download</button>
+        </div>
+        <div class="bar" data-bar="map-model"><i></i></div>
+        <div class="taskmsg" data-msg="map-model"></div>
       </div>
 
       <div class="dep" id="dep-tailscale">
@@ -514,7 +521,12 @@
       </label>
       <label for="mapModel">Meeting map model (blank = the live model)</label>
       <input id="mapModel" type="text" autocomplete="off" spellcheck="false" placeholder="gemma4:12b-it-q4_K_M" />
-      <p class="hint">A 4-bit Gemma 4 12B (<code>gemma4:12b-it-q4_K_M</code>, 8 GB) by default: quick enough to rebuild the map every few minutes. Run <code>ollama pull gemma4:12b-it-q4_K_M</code> on this PC once.</p>
+      <div class="sub">
+        <button class="ghost small" data-install="map-model" type="button">Download the map model</button>
+      </div>
+      <div class="bar" data-bar="map-model"><i></i></div>
+      <div class="taskmsg" data-msg="map-model"></div>
+      <p class="hint">Runs on this PC through Ollama, never online. Downloads by itself when missing. A 4-bit Gemma 4 12B (<code>gemma4:12b-it-q4_K_M</code>, 8 GB) by default: quick enough to rebuild the map every few minutes. Run <code>ollama pull gemma4:12b-it-q4_K_M</code> on this PC once.</p>
       <div class="row2">
         <div>
           <label for="liveMapRebuildSec">Rebuild the map every (seconds)</label>

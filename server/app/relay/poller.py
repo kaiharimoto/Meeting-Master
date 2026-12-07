@@ -193,9 +193,13 @@ class Relay:
         self.inflight: dict[str, asyncio.Task] = {}
         self.sem = asyncio.Semaphore(MAX_CONCURRENT)
         self.active_until = 0.0
-        self._beat_at = 0.0
+        # -inf, not 0: these are time.monotonic() stamps, and monotonic counts
+        # from boot. At 0, a PC that started Notation at login held back its
+        # first heartbeat and sweep until it had been up that long (OBSERVED
+        # 2026-12-07: the sweep tests failed in a container up 8 minutes).
+        self._beat_at = float("-inf")
         self._beat_id: str | None = None
-        self._swept_at = 0.0
+        self._swept_at = float("-inf")
         # fid -> a finished request whose answer or delete has not gone
         # through yet: retried each cycle, never run again.
         self.done: dict[str, dict] = {}

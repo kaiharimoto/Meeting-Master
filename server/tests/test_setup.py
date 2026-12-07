@@ -30,7 +30,11 @@ def no_tools(monkeypatch):
             returncode=127, stdout="", stderr="not found", launched=False
         )
 
+    async def no_api(settings):
+        return None  # and no Ollama answering at OLLAMA_URL either
+
     monkeypatch.setattr(bootstrap, "_run", fake_run)
+    monkeypatch.setattr(bootstrap, "_api_model_names", no_api)
     yield
 
 

@@ -22,6 +22,7 @@ from .pipeline import _ollama
 from .relay import poller as drive_relay
 from .routes import admin, health, jobs, live, monitor
 from .setup import drive as setup_drive
+from .setup import mapmodel  # noqa: F401  (registers the model downloads)
 from .setup import routes as setup_routes
 from .store import JobStore
 from .worker import reset_queue, worker_loop
@@ -44,6 +45,11 @@ def get_store() -> JobStore:
 async def _start_ollama_soon(settings) -> None:
     await asyncio.sleep(5)  # let the server settle before probing
     await _ollama.ensure_running(settings)
+    # The meeting map's model downloads by itself when it is missing.
+    try:
+        await mapmodel.ensure_map_model(settings)
+    except Exception as exc:  # a check that failed costs nothing; the map says so
+        log.warning("Could not check the meeting map's model: %s", exc)
 
 
 @asynccontextmanager

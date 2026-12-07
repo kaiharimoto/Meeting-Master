@@ -2085,6 +2085,25 @@ def render_previous(previous: TimelineMap, budget: int) -> tuple[str, set[str]]:
 
 # ---- The two asks ------------------------------------------------------------
 
+async def _map_chat(client, settings, system, user, **kwargs):
+    """chat_json for the map, which fetches its own model when it is missing."""
+    try:
+        return await _ollama.chat_json(client, settings, system, user, **kwargs)
+    except _ollama.ModelNotDownloaded as exc:
+        from ..setup import mapmodel
+
+        mapmodel.start_map_download()
+        raise MapModelDownloading(
+            f"The meeting map's model {exc.model} is not on this PC yet, so it is "
+            "downloading now (about 8 GB; the dashboard's Settings tab shows how "
+            "far). The map starts once it is there, and runs locally."
+        ) from exc
+
+
+class MapModelDownloading(RuntimeError):
+    pass
+
+
 async def run_map(
     window_text: str,
     attendees: list[str],
@@ -2150,7 +2169,7 @@ async def run_map(
     user_prompt = head + window_text
     timeout = httpx.Timeout(float(map_timeout_sec(settings)), connect=5.0)
     async with httpx.AsyncClient(timeout=timeout) as client:
-        parsed = await _ollama.chat_json(
+        parsed = await _map_chat(
             client, settings, MAP_SYSTEM_PROMPT, user_prompt,
             num_predict=settings.LIVE_MAP_REBUILD_NUM_PREDICT,
             temperature=settings.EXTRACT_TEMPERATURE,
@@ -2227,7 +2246,7 @@ async def run_now(
         f"{window_text}"
     )
     async with httpx.AsyncClient(timeout=_live_timeout(settings)) as client:
-        parsed = await _ollama.chat_json(
+        parsed = await _map_chat(
             client, settings, NOW_SYSTEM_PROMPT, user_prompt,
             num_predict=NOW_NUM_PREDICT,
             temperature=settings.EXTRACT_TEMPERATURE,

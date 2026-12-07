@@ -250,10 +250,48 @@ async def _detect_ollama(settings) -> dict:
         res = await _run([_which("ollama"), "list"], timeout=15)
     except Exception:
         log.debug("ollama detection failed", exc_info=True)
-        return {"installed": False, "modelPresent": False, "model": model}
+        res = None
+    if res is None:
+        names = await _api_model_names(settings)
+        return {
+            "installed": names is not None,
+            "modelPresent": bool(names is not None and _has(names, model)),
+            "model": model,
+            "mapModel": {"name": settings.map_model,
+                         "present": bool(names is not None and _has(names, settings.map_model))},
+        }
     installed = res.ok
     model_present = bool(installed and model and model in res.stdout)
-    return {"installed": installed, "modelPresent": model_present, "model": model}
+    # Asked of Ollama itself, at OLLAMA_URL: `ollama list` talks to the
+    # default port, and an Ollama elsewhere lists nothing to it.
+    names = await _api_model_names(settings)
+    if names is not None:
+        installed = True
+        model_present = model_present or _has(names, model)
+    map_name = settings.map_model
+    return {
+        "installed": installed,
+        "modelPresent": model_present,
+        "model": model,
+        "mapModel": {"name": map_name, "present": bool(names is not None and _has(names, map_name))},
+    }
+
+
+def _has(names: set, model: str) -> bool:
+    return bool(model) and (model in names or (":" not in model and f"{model}:latest" in names))
+
+
+async def _api_model_names(settings) -> set | None:
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(8.0, connect=3.0)) as client:
+            tags = (await client.get(f"{settings.OLLAMA_URL.rstrip('/')}/api/tags")).json()
+    except Exception:
+        return None
+    out = set()
+    for m in tags.get("models") or []:
+        out.add(str(m.get("name") or ""))
+        out.add(str(m.get("model") or ""))
+    return out
 
 
 async def _detect_tailscale(settings) -> dict:

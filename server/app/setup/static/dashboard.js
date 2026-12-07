@@ -147,6 +147,27 @@
     if (btn) btn.disabled = task.state === "running";
   }
 
+  // The map model's download shows in two places (Overview and the map's
+  // settings); renderTask updates the first of each, this updates every copy.
+  function renderTasks(name, task) {
+    var all = function (sel) { return Array.prototype.slice.call(document.querySelectorAll(sel)); };
+    var bars = all('[data-bar="' + name + '"]');
+    if (bars.length < 2) return renderTask(name, task);
+    task = task || { state: "idle", progress: null, message: "" };
+    var running = task.state === "running";
+    bars.forEach(function (bar) {
+      bar.classList.toggle("show", running || task.state === "failed");
+      var pct = typeof task.progress === "number" ? task.progress : (running ? 8 : 0);
+      bar.querySelector("i").style.width = Math.max(0, Math.min(100, pct)) + "%";
+      bar.querySelector("i").style.background = task.state === "failed" ? "var(--danger)" : "var(--accent)";
+    });
+    all('[data-msg="' + name + '"]').forEach(function (msg) {
+      msg.textContent = task.message || "";
+      msg.classList.toggle("err", task.state === "failed");
+    });
+    all('[data-install="' + name + '"]').forEach(function (b) { b.disabled = running; });
+  }
+
   function linkify(el) {
     // DOM-built (never innerHTML): task messages embed tool output, and an
     // unescaped sink here would be a needless risk even on a loopback page.
@@ -245,9 +266,13 @@
 
     // Tasks / progress bars.
     var tasks = state.tasks || {};
-    ["ollama", "model", "whisper-model", "tailscale", "tailscale-up",
+    ["ollama", "model", "map-model", "whisper-model", "tailscale", "tailscale-up",
      "tailscale-serve", "update-check"]
-      .forEach(function (n) { renderTask(n, tasks[n]); });
+      .forEach(function (n) { renderTasks(n, tasks[n]); });
+    var mm = o.mapModel || {};
+    var mmName = $("[data-map-model-name]");
+    if (mmName) mmName.textContent = mm.name ? "(" + mm.name + ")" : "";
+    setStatus("map-model", !!mm.present, mm.present ? "downloaded" : (mm.name ? "not downloaded" : ""));
 
     // Updates card. Error first (a failed check must never read "up to date"),
     // then a real semver comparison — a string compare would call an OLDER
@@ -330,7 +355,7 @@
   function install(component) {
     fetch(API + "/install/" + component, { method: "POST" })
       .then(function (r) { return r.json(); })
-      .then(function (res) { renderTask(component, res.task); schedulePoll(true); })
+      .then(function (res) { renderTasks(component, res.task); schedulePoll(true); })
       .catch(function () { toast("Could not start install"); });
   }
 
@@ -614,10 +639,12 @@
         mapTestBtn.disabled = false;
         var secs = (p.latencyMs / 1000).toFixed(1);
         if (!p.ok) {
-          mapResult("✗ " + p.model + " failed after " + secs + "s: " +
+          var missing = /not on this PC yet|not downloaded on this PC/.test(p.error || "");
+          mapResult("✗ " + p.model + (missing ? ": " : " failed after " + secs + "s: ") +
                     (p.error || "unknown error") +
-                    " — try a smaller live model, raise the give-up time, or " +
-                    "raise the map's max output tokens.", "var(--danger)");
+                    (missing ? "" : " — try a smaller model, raise the give-up time, or " +
+                    "raise the map's max output tokens."), missing ? "var(--ink)" : "var(--danger)");
+          if (missing) schedulePoll(true); // show the download's progress
           return;
         }
         if (!p.proposed) {
@@ -764,9 +791,10 @@
         liveTestBtn.disabled = false;
         var secs = (p.latencyMs / 1000).toFixed(1);
         if (!p.ok) {
-          liveResult("✗ " + p.model + " failed after " + secs + "s: " +
+          var gone = /not downloaded on this PC/.test(p.error || "");
+          liveResult("✗ " + p.model + (gone ? ": " : " failed after " + secs + "s: ") +
                      (p.error || "unknown error") +
-                     " — try a smaller live model, or raise the give-up time.",
+                     (gone ? "" : " — try a smaller live model, or raise the give-up time."),
                      "var(--danger)");
           return;
         }

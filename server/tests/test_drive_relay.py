@@ -284,7 +284,7 @@ def test_the_heartbeat_is_one_file_rewritten_in_place(relay, google, monkeypatch
     assert len(beats) == 1
     first = json.loads(beats[0]["content"])
     assert first["version"] and first["at"] > 0
-    relay._beat_at = 0.0
+    relay._beat_at = float("-inf")
     time.sleep(0.01)
     relay.run()
     beats = google.by_kind("heartbeat")
@@ -317,7 +317,7 @@ def test_the_answer_to_an_upload_outlives_the_sweep(relay, google):
     days_ago = datetime.now(timezone.utc) - timedelta(days=3)
     for f in google.by_kind("res"):
         f["createdTime"] = days_ago.isoformat().replace("+00:00", "Z")
-    relay._swept_at = 0.0
+    relay._swept_at = float("-inf")
     relay.run()
     left = {f["appProperties"]["rid"] for f in google.by_kind("res")}
     assert left == {rid}, "the upload's answer stays; the health check's goes"
@@ -326,7 +326,7 @@ def test_the_answer_to_an_upload_outlives_the_sweep(relay, google):
     # …but not for ever.
     for f in google.by_kind("res"):
         f["createdTime"] = (datetime.now(timezone.utc) - timedelta(days=31)).isoformat().replace("+00:00", "Z")
-    relay._swept_at = 0.0
+    relay._swept_at = float("-inf")
     relay.run()
     assert google.by_kind("res") == []
 
@@ -727,8 +727,8 @@ def test_a_binned_notation_folder_is_replaced(relay, google):
     relay.run()
     old = google.by_kind("root")[0]["id"]
     google.trash(old)
-    relay._swept_at = 0  # the next cycle looks the folder up again
-    relay._beat_at = 0
+    relay._swept_at = float("-inf")  # the next cycle looks the folder up again
+    relay._beat_at = float("-inf")
     relay.run()
     live = [f for f in google.by_kind("root") if not f["trashed"]]
     assert len(live) == 1 and live[0]["id"] != old
@@ -1047,7 +1047,7 @@ def test_a_binned_folder_takes_the_heartbeat_with_it_and_a_new_one_is_made(relay
     relay.run()
     old = google.by_kind("root")[0]["id"]
     google.trash(old)
-    relay._beat_at = 0  # the next heartbeat, before any sweep
+    relay._beat_at = float("-inf")  # the next heartbeat, before any sweep
     relay.run()
     live = [f for f in google.by_kind("heartbeat") if not f["trashed"]]
     assert len(live) == 1

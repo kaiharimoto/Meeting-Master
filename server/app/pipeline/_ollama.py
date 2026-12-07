@@ -102,6 +102,23 @@ _last_start_attempt: float = 0.0
 _start_lock: asyncio.Lock | None = None
 
 
+class ModelNotDownloaded(RuntimeError):
+    """Ollama answered 404 for a model: it is not on this PC yet.
+
+    OBSERVED 2026-12-07 on the home PC, for a map model that had not been
+    pulled: `Client error '404 Not Found' for url '…/api/chat'` — which read
+    like a missing API, or a cloud call, when the fix is a download.
+    """
+
+    def __init__(self, model: str, detail: str = ""):
+        self.model = model
+        super().__init__(
+            f"The AI model {model} is not downloaded on this PC yet"
+            + (f" (Ollama said: {detail})" if detail else "")
+            + ". Download it on the dashboard's Settings tab; it runs locally once it is there."
+        )
+
+
 class OllamaNotRunning(RuntimeError):
     """Nothing is answering at OLLAMA_URL (and we couldn't start it)."""
 
@@ -354,6 +371,12 @@ async def chat_json(
         ):
             payload["think"] = False
         resp = await client.post(url, json=payload)
+        if resp.status_code == 404:
+            try:
+                detail = str(resp.json().get("error") or "")[:200]
+            except Exception:
+                detail = ""
+            raise ModelNotDownloaded(payload["model"], detail)
         resp.raise_for_status()
         return resp.json()
 
