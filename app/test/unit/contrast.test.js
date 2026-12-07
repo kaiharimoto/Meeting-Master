@@ -37,7 +37,6 @@ function tokenBlock(selector) {
 }
 
 const LIGHT = tokenBlock(':root {');
-const DARK = tokenBlock(':root[data-theme="dark"] {');
 
 function parseHex(value) {
   const m = String(value).trim().match(/^#([0-9a-f]{6})$/i);
@@ -63,7 +62,9 @@ function contrast(fg, bg) {
 
 const SURFACES = ['--bg', '--bg-sidebar', '--surface', '--surface-2', '--surface-3'];
 
-for (const [themeName, tokens] of [['light', LIGHT], ['dark', DARK]]) {
+// Notation is light only (AHMC: ink and Delft on white), so one palette is
+// checked. Until v0.25.0 these loops also covered a dark palette.
+for (const [themeName, tokens] of [['light', LIGHT]]) {
   test(`${themeName}: --ink-faint clears AA (4.5:1) on every surface`, () => {
     for (const surface of SURFACES) {
       const ratio = contrast(tokens['--ink-faint'], tokens[surface]);
@@ -122,26 +123,22 @@ for (const [themeName, tokens] of [['light', LIGHT], ['dark', DARK]]) {
   });
 }
 
-test('dark soft fills are opaque, not alpha', () => {
-  // As alpha they composited differently on every ancestor, so one rule
-  // produced three different contrast ratios.
-  for (const token of ['--accent-soft', '--accent-ghost', '--success-soft', '--danger-soft', '--warn-bg', '--warn-border']) {
-    assert.match(
-      DARK[token],
-      /^#[0-9a-f]{6}$/i,
-      `dark ${token} should be an opaque hex, got "${DARK[token]}"`
-    );
-  }
+test('Notation is light only: no dark palette, no shadows, Delft for actions', () => {
+  // The brand is ink and Delft on white and the owner asked for light mode
+  // only. A dark block left behind would be a palette nobody reviews.
+  assert.doesNotMatch(CSS, /data-theme="dark"/, 'app.css still carries dark-theme rules');
+  assert.equal(LIGHT['--shadow-1'], 'none', 'AHMC separates with hairlines, not shadows');
+  assert.equal(LIGHT['--shadow-2'], 'none', 'AHMC separates with hairlines, not shadows');
+  assert.equal(LIGHT['--accent'].toLowerCase(), '#2349a0', 'the accent is AHMC Delft 700');
+  assert.equal(LIGHT['--ink'].toLowerCase(), '#1a1a18', 'type is AHMC ink');
+  assert.ok(LIGHT['--scrim'], '--scrim missing');
 });
 
-test('the modal scrim is theme-aware', () => {
-  assert.ok(LIGHT['--scrim'], 'light --scrim missing');
-  assert.ok(DARK['--scrim'], 'dark --scrim missing');
-  assert.notEqual(
-    LIGHT['--scrim'],
-    DARK['--scrim'],
-    'the scrim must differ per theme — a 50% near-black over a dark app separates nothing'
-  );
+test('the AHMC faces are the interface type', () => {
+  assert.match(LIGHT['--font-sans'], /^"AHMC Sans"/);
+  assert.match(LIGHT['--font-serif'], /^"AHMC Serif"/);
+  assert.match(CSS, /url\("\.\.\/fonts\/AHMCSans\.woff2"\)/);
+  assert.match(CSS, /url\("\.\.\/fonts\/AHMCSerif\.woff2"\)/);
 });
 
 test('the type, weight and spacing scales are defined', () => {
@@ -167,24 +164,19 @@ test('the type, weight and spacing scales are defined', () => {
     assert.equal(LIGHT[token], `${(i + 1) * 4}px`, `${token} should be ${(i + 1) * 4}px`);
   });
   assert.equal(LIGHT['--r-pill'], '999px');
-  assert.equal(LIGHT['--r-xs'], '4px');
+  // AHMC corners: 2 px small, 4 px everything else.
+  assert.equal(LIGHT['--r-xs'], '2px');
 });
 
 // ---- High contrast --------------------------------------------------------
 //
-// data-contrast="high" composes with both themes, so both combinations get
-// checked. The bar is higher than AA on purpose: the mode exists for people for
+// data-contrast="high" overlays the one light palette. The bar is higher than AA on purpose: the mode exists for people for
 // whom AA is not enough, and shipping it at the same ratios as the default
 // theme would be a label rather than a feature.
 
 const HC_LIGHT = { ...LIGHT, ...tokenBlock(':root[data-contrast="high"] {') };
-const HC_DARK = {
-  ...DARK,
-  ...tokenBlock(':root[data-contrast="high"] {'),
-  ...tokenBlock(':root[data-theme="dark"][data-contrast="high"] {'),
-};
 
-for (const [name, tokens] of [['light', HC_LIGHT], ['dark', HC_DARK]]) {
+for (const [name, tokens] of [['light', HC_LIGHT]]) {
   test(`high contrast (${name}): body ink reaches AAA (7:1) and then some`, () => {
     for (const surface of SURFACES) {
       const ratio = contrast(tokens['--ink'], tokens[surface]);

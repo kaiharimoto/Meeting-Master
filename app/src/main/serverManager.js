@@ -150,7 +150,7 @@ function launchSpec() {
   if (app.isPackaged) {
     const exe = bundledSidecarExe();
     if (!fs.existsSync(exe)) {
-      return { error: 'The bundled home server is missing from this install (resources/server). Reinstall Meeting Master.' };
+      return { error: 'The bundled home server is missing from this install (resources/server). Reinstall Notation (the MeetingMaster-Setup installer).' };
     }
     return { command: exe, args: [], cwd: path.dirname(exe) };
   }

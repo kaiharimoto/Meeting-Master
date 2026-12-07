@@ -55,7 +55,7 @@ test('the pinned workflow ids all exist in the restructured shell', async ({ pag
     'send-email-btn', 'status-line', 'new-meeting-btn', 'history-btn',
     'settings-btn', 'card-modal', 'extract-modal', 'summary-modal',
     'history-modal', 'settings-modal', 'server-pill', 'connection-info',
-    'theme-toggle-btn', 'toast-region',
+    'toast-region',
   ]) {
     expect(await page.locator(`#${id}`).count(), `#${id} missing`).toBe(1);
   }

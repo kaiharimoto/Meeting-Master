@@ -19,7 +19,6 @@ import { openNameFix } from './nameFix.js';
 import { openHistory } from './history.js';
 import { openExtractModal } from './extractReview.js';
 import { showScreen } from './nav.js';
-import { getThemePreference, setThemePreference, resolvedTheme } from './theme.js';
 
 let backdrop = null;
 let input = null;
@@ -92,13 +91,6 @@ function commands() {
     command('Go to Meeting', 'screen navigate', () => showScreen('meeting')),
     command('Go to Activity', 'screen navigate log pipeline', () => showScreen('activity')),
     command('Settings', 'configuration server token email zoom', () => openSettings()),
-    command('Toggle dark mode', 'theme light appearance contrast', () => {
-      // Follow-system flips to the opposite of what's currently on screen;
-      // after that it's a straight toggle.
-      const pref = getThemePreference();
-      const now = pref === 'system' ? resolvedTheme() : pref;
-      setThemePreference(now === 'dark' ? 'light' : 'dark');
-    }),
     command('Keyboard shortcuts', 'help keys chords ?', () => {
       const el = document.getElementById('shortcuts-modal');
       if (el) openModal(el, document.getElementById('shortcuts-close-btn'));

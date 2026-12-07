@@ -141,7 +141,7 @@ function saveBoundsDebounced() {
 const useOverlay = process.platform === 'win32' && process.env.MM_NATIVE_FRAME !== '1';
 
 const OVERLAY_COLORS = {
-  light: { color: '#e6eaf1', symbolColor: '#57606d', height: 40 },
+  light: { color: '#f3f4f7', symbolColor: '#555a65', height: 40 },
   dark: { color: '#0b0d13', symbolColor: '#9aa4b2', height: 40 },
 };
 
@@ -182,7 +182,7 @@ function createOperatorWindow() {
     y: saved && typeof saved.y === 'number' ? saved.y : undefined,
     minWidth: 900,
     minHeight: 650,
-    backgroundColor: '#eef1f6',
+    backgroundColor: '#ffffff',
     icon: appIconPath(),
     ...(useOverlay
       ? { titleBarStyle: 'hidden', titleBarOverlay: overlayForTheme('light') }
@@ -287,7 +287,7 @@ function onRecordingStopped() {
  *  pages have no CSS drag strip). */
 function plainWindowOptions(extra) {
   return {
-    backgroundColor: '#eef1f6',
+    backgroundColor: '#ffffff',
     icon: appIconPath(),
     autoHideMenuBar: true,
     webPreferences: {
@@ -322,7 +322,7 @@ function createServerWindow(startHidden) {
     minWidth: 900,
     minHeight: 650,
     show: !startHidden,
-    backgroundColor: '#eef1f6',
+    backgroundColor: '#ffffff',
     icon: appIconPath(),
     ...(useOverlay
       ? { titleBarStyle: 'hidden', titleBarOverlay: overlayForTheme('light') }
@@ -402,7 +402,7 @@ function showMainWindow() {
 async function installFromTray() {
   const result = await updater.installNow();
   if (result && !result.ok && result.error) {
-    dialog.showErrorBox('Meeting Master', result.error);
+    dialog.showErrorBox('Notation', result.error);
   }
 }
 
@@ -519,7 +519,7 @@ async function checkForUpdatesFromTray() {
     } else {
       message = `You're up to date (v${current}).`;
     }
-    dialog.showMessageBox({ type: 'info', title: 'Meeting Master', message });
+    dialog.showMessageBox({ type: 'info', title: 'Notation', message });
   } finally {
     updateCheckRunning = false;
   }
@@ -530,7 +530,7 @@ function refreshTray() {
   const updateReady = Boolean(updater.getState().downloaded);
   tray.setContextMenu(
     Menu.buildFromTemplate([
-      { label: 'Open Meeting Master', click: showMainWindow },
+      { label: 'Open Notation', click: showMainWindow },
       {
         label: 'Open dashboard in browser',
         click: () => shell.openExternal(serverManager.dashboardUrl()),
@@ -554,7 +554,7 @@ function refreshTray() {
     ])
   );
   tray.setToolTip(
-    updateReady ? 'Meeting Master — update ready (restart to apply)' : 'Meeting Master — home server'
+    updateReady ? 'Notation — update ready (restart to apply)' : 'Notation — home server'
   );
 }
 

@@ -109,6 +109,14 @@ the code, not the test.
 - **`app/src/renderer/css/app.css` has no literal `font-size` either** — every
   step is `calc(… * var(--fs-scale))` so the Text size setting works.
   (`textscale.spec.js`.)
+- **Notation is light only, in the AHMC brand** (from v0.25.0, the owner's
+  call): ink and Delft on white, hairlines instead of shadows, AHMC Sans for
+  the interface and AHMC Serif at Regular 400 for headings, both bundled. Every
+  colour is a token in `app.css`'s one `:root` block plus the high-contrast
+  overlay; there is no dark palette to keep in step, and an old stored dark
+  choice is ignored. `contrast.test.js` and `theme.spec.js` pin it. The
+  installer `productName` is still Meeting Master on purpose: it decides the
+  install folder and the update feed, so changing it is a release of its own.
 - **The live transcript draft never becomes `state.transcript`,** and the AI
   prompt is always built from the server transcript. `transcriptSource.test.js`
   pins the exhaustive list of writers.
@@ -149,7 +157,7 @@ the code, not the test.
   `map.html` links the real `app.css` + `themeBoot.js`, so the operator's Text
   size and contrast settings reach the TV (Text size scales the map up, never
   down: nothing on it goes under the 24 px its board was measured at). Its colours are its own on purpose
-  (light in every theme: it hangs on a wall). `mini.html` copies a palette
+  (light, and deliberately so even before the app went light-only: it hangs on a wall). `mini.html` copies a palette
   instead, which is exactly why the mini strip ignores theme, contrast AND
   text size — don't repeat that on a window someone stares at for an hour.
   The map's AHMC faces are bundled (`src/renderer/fonts/`, OFL, licences

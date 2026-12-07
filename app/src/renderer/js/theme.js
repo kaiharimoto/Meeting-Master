@@ -1,87 +1,29 @@
-// Appearance API + toggle wiring. themeBoot.js (a plain <head> script) already
-// applied theme, contrast and text scale before first paint; this module owns
-// changing them at runtime and keeping the OS titlebar overlay (Windows) in
-// sync via IPC.
+// Appearance API. themeBoot.js (a plain <head> script) already applied
+// contrast and text scale before first paint; this module owns changing them
+// at runtime and keeping the OS titlebar overlay (Windows) light.
 //
-// Three INDEPENDENT preferences, deliberately:
-//   theme     light | dark | system      — which palette
-//   contrast  normal | high              — composes with either palette
+// Two INDEPENDENT preferences, deliberately:
+//   contrast  normal | high              — overlays the one light palette
 //   textScale 0.9 | 1 | 1.12 | 1.25      — type only, NOT display zoom
 // Keep the keys and clamps identical to themeBoot.js.
+//
+// There is no theme preference any more: Notation is light only (AHMC brand,
+// ink and Delft on white). The dark palette, its toggle and its command were
+// removed together.
 
-const KEY = 'meetingmaster.theme.v1';
 const CONTRAST_KEY = 'meetingmaster.contrast.v1';
 const SCALE_KEY = 'meetingmaster.textscale.v1';
 export const TEXT_SCALES = [0.9, 1, 1.12, 1.25];
 
-let ctx = null;
-let media = null;
-
-export function getThemePreference() {
-  try {
-    const v = localStorage.getItem(KEY);
-    return v === 'light' || v === 'dark' || v === 'system' ? v : 'system';
-  } catch {
-    return 'system';
-  }
-}
-
-export function resolvedTheme() {
-  const pref = getThemePreference();
-  if (pref === 'light' || pref === 'dark') return pref;
-  return media && media.matches ? 'dark' : 'light';
-}
-
-function apply() {
-  const theme = resolvedTheme();
-  document.documentElement.dataset.theme = theme;
-  // Keep the native Windows titlebar overlay matching the app surface. The
-  // channel only exists on newer preloads — guard so e2e stubs stay valid.
-  const api = ctx && ctx.api;
-  if (api && typeof api.setWindowOverlay === 'function') {
-    api.setWindowOverlay(theme).catch(() => {});
-  }
-  updateToggle();
-}
-
-export function setThemePreference(pref) {
-  try {
-    localStorage.setItem(KEY, pref);
-  } catch {
-    // Storage unavailable — the in-page theme still applies below.
-  }
-  apply();
-}
-
-function updateToggle() {
-  const btn = document.getElementById('theme-toggle-btn');
-  if (!btn) return;
-  const theme = document.documentElement.dataset.theme;
-  btn.setAttribute('aria-label', theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme');
-  btn.title = theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme';
-  btn.dataset.mode = theme;
-}
-
 export function initTheme(context) {
-  ctx = context;
-  try {
-    media = window.matchMedia('(prefers-color-scheme: dark)');
-    media.addEventListener('change', () => {
-      if (getThemePreference() === 'system') apply();
-    });
-  } catch {
-    media = null;
+  document.documentElement.dataset.theme = 'light';
+  // The native Windows titlebar overlay is created light by main.js; say so
+  // once more in case an older build left it dark. The channel only exists on
+  // newer preloads — guard so e2e stubs stay valid.
+  const api = context && context.api;
+  if (api && typeof api.setWindowOverlay === 'function') {
+    api.setWindowOverlay('light').catch(() => {});
   }
-
-  const btn = document.getElementById('theme-toggle-btn');
-  if (btn) {
-    btn.addEventListener('click', () => {
-      // The toggle flips light<->dark explicitly (leaving 'system' once used —
-      // predictable, and the OS default still applies on fresh installs).
-      setThemePreference(resolvedTheme() === 'dark' ? 'light' : 'dark');
-    });
-  }
-  apply();
 }
 
 // ---- Contrast --------------------------------------------------------------

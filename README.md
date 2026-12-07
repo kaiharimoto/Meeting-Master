@@ -173,9 +173,16 @@ live draft while a meeting runs and on the finished transcript afterwards.
 way: **Text size** scales type only (90/100/112/125%), while **Display zoom**
 (`Ctrl` `+`/`−`) scales the whole window — they combine, and text size has no
 keyboard shortcut so it can't be nudged mid-meeting. **High contrast** applies
-on top of whichever theme is active rather than replacing it: stronger ink,
-borders and accents in both light and dark. Every preference is applied before
-the first paint, so nothing flashes on launch.
+on top of the palette rather than replacing it: stronger ink, borders and
+accents. Every preference is applied before the first paint, so nothing flashes
+on launch.
+
+**Look.** The app is **Notation**, by AHMC Healthcare: light only, ink and AHMC
+Delft on white, hairlines instead of shadows, AHMC Sans for the interface and
+AHMC Serif (Regular) for headings — both faces are bundled. The dark theme was
+retired in v0.25.0; a laptop that had chosen it simply opens light. The
+installer and its update feed keep the `MeetingMaster-Setup` name for now, so
+existing installs update in place.
 
 **Fitting the window.** The Meeting screen goes two-column as soon as the panels
 have room for it — working column (Q&A, Generate) on the left, context column
@@ -253,7 +260,7 @@ Full walk-throughs: [docs/SETUP_HOMEPC.md](docs/SETUP_HOMEPC.md) and
 | `app/` | The Electron app — BOTH modes (`npm start`; unified NSIS setup exe via `npm run dist`) |
 | `app/src/main/` | Main process: mode selection, sidecar server manager, config, IPC, PDF rendering, home-server client, SMTP |
 | `app/src/preload/` | `contextBridge` — the only bridges to `window.api` |
-| `app/src/renderer/` | Operator UI (sidebar shell: Meeting · Activity · History · Settings), mode chooser + server boot pages, dark/light themes, print template |
+| `app/src/renderer/` | Operator UI (sidebar shell: Meeting · Activity · History · Settings), mode chooser + server boot pages, the Notation (AHMC) light theme, print template |
 | `app/src/shared/schema.js` | Single source of truth for IPC channel names + job states |
 | `app/assets/fonts/` | Licensed Neue Haas Grotesk files (git-ignored, see `docs/FONTS.md`) |
 | `app/sidecar/` | CI drops the frozen Python server here; ships as `resources/server` |

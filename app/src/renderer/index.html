@@ -6,21 +6,21 @@
     http-equiv="Content-Security-Policy"
     content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; frame-src http://127.0.0.1:* http://localhost:*"
   />
-  <title>Meeting Master</title>
+  <title>Notation</title>
   <script src="js/themeBoot.js"></script>
   <script src="js/shellBoot.js"></script>
   <link rel="stylesheet" href="styles/app.css" />
 </head>
 <body>
   <!-- Frameless-window drag strip (native controls overlay top-right on Windows). -->
-  <div id="titlebar" aria-hidden="true"><span>Meeting Master</span></div>
+  <div id="titlebar" aria-hidden="true"><span>Notation</span></div>
 
   <div class="app-frame">
     <!-- ============ Sidebar ============ -->
     <aside id="sidebar">
       <div class="sidebar-brand">
-        <span class="brand-mark" aria-hidden="true">M</span>
-        <span class="brand-name">Meeting Master</span>
+        <svg class="brand-mark" viewBox="0 0 312 312" aria-hidden="true" focusable="false"><g fill="currentColor"><rect x="108" y="0" width="96" height="96"/><rect x="0" y="108" width="96" height="96"/><rect x="108" y="108" width="96" height="96"/><rect x="216" y="108" width="96" height="96"/><rect x="108" y="216" width="96" height="96"/></g></svg>
+        <span class="brand-name">Notation<span class="brand-org">AHMC Healthcare</span></span>
         <button id="sidebar-toggle" type="button" class="icon-btn sidebar-toggle"
                 aria-expanded="true" aria-controls="sidebar"
                 aria-label="Collapse the sidebar" title="Collapse the sidebar">
@@ -61,10 +61,6 @@
         </button>
         <div id="connection-info" class="connection-info" title="Home server connection"></div>
         <div class="sidebar-foot-row">
-          <button id="theme-toggle-btn" type="button" class="icon-btn" aria-label="Toggle theme">
-            <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>
-            <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
-          </button>
           <span id="app-version" class="app-version"></span>
         </div>
       </div>
@@ -645,7 +641,7 @@
       </div>
 
       <div class="field">
-        <button type="button" id="settings-admin-btn" class="ghost">
+        <button type="button" id="settings-admin-btn" class="btn btn-secondary btn-small">
           Home server settings…
         </button>
         <p id="settings-admin-note" class="settings-help">

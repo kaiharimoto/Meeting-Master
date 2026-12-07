@@ -47,7 +47,7 @@ async function sendMeetingPdf({ meeting, pdfPath, smtpUser, smtpAppPassword }) {
     'The PDF includes the meeting details, the key questions and answers captured',
     'during the meeting, and a general summary of the discussion.',
     '',
-    '— Sent automatically by Meeting Master',
+    '— Sent automatically by Notation',
   ].join('\n');
 
   await transporter.sendMail({

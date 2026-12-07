@@ -6,34 +6,33 @@
     http-equiv="Content-Security-Policy"
     content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'"
   />
-  <title>Meeting Master — recording</title>
+  <title>Notation — recording</title>
   <style>
-    :root {
-      color-scheme: light dark;
-      --bg: #f4f6fa;
-      --ink: #1c222b;
-      --ink-soft: #57606d;
-      --border: #d9dfe8;
-      --danger: #b91c1c;
-      --meter: #15803d;
+    /* A copied palette (this window does not load app.css), so it does not
+       follow contrast or text size. Light only, like the rest of Notation:
+       AHMC ink on white, Delft-tinted rules. */
+    @font-face {
+      font-family: "AHMC Sans";
+      src: url("fonts/AHMCSans.woff2") format("woff2");
+      font-weight: 400 700;
+      font-display: swap;
     }
-    @media (prefers-color-scheme: dark) {
-      :root {
-        --bg: #0b0d13;
-        --ink: #e7ebf2;
-        --ink-soft: #9aa4b2;
-        --border: #262d3a;
-        --danger: #f87171;
-        --meter: #4ade80;
-      }
+    :root {
+      color-scheme: light;
+      --bg: #ffffff;
+      --ink: #1a1a18;
+      --ink-soft: #555a65;
+      --border: #bec1c8;
+      --danger: #b3261e;
+      --meter: #276b44;
     }
     * { box-sizing: border-box; margin: 0; }
     body {
-      font: 13px/1.35 system-ui, "Segoe UI", sans-serif;
+      font: 13px/1.35 "AHMC Sans", "Segoe UI", system-ui, sans-serif;
       background: var(--bg);
       color: var(--ink);
       border: 1px solid var(--border);
-      border-radius: 10px;
+      border-radius: 4px;
       overflow: hidden;
       height: 100vh;
       display: flex;
@@ -49,7 +48,7 @@
       border: 1px solid var(--border);
       background: transparent;
       color: var(--ink);
-      border-radius: 6px;
+      border-radius: 2px;
       padding: 2px 9px;
       cursor: pointer;
     }

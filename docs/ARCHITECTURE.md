@@ -856,7 +856,7 @@ shows a point, and the count line and the key. The finer order rules above
 chapters folding first) are not checked there, and no test holds them yet. The AHMC faces are
 bundled (`src/renderer/fonts/`, OFL 1.1), because the fit measures text and a
 wider fallback face would leave less room for what was decided. The column is
-light in every app theme, like the TV it is for, and still follows the
+light, like the TV it is for (and, since v0.25.0, like the rest of Notation), and still follows the
 operator's Text size and contrast settings.
 
 **The window** (`app/src/main/mapWindow.js`) follows `miniManager.js` with three

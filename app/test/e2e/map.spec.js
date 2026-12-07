@@ -379,10 +379,11 @@ test('the text scale setting reaches this window', async ({ page }) => {
   expect(await size()).toBeGreaterThan(before * 1.2);
 });
 
-test('the map stays light in the dark app theme', async ({ page }) => {
+test('the map stays light even for a laptop that once chose the dark theme', async ({ page }) => {
+  // Notation is light only from v0.25.0; an old stored choice is ignored.
   await page.addInitScript(() => localStorage.setItem('meetingmaster.theme.v1', 'dark'));
   await boot(page, state());
-  expect(await page.evaluate(() => document.documentElement.dataset.theme)).toBe('dark');
+  expect(await page.evaluate(() => document.documentElement.dataset.theme)).toBe('light');
   const bg = await page.locator('.tv').evaluate((el) => getComputedStyle(el).backgroundColor);
   expect(bg).toBe('rgb(255, 255, 255)');
 });

@@ -4,7 +4,7 @@
 //
 // Both are renderer-only preferences applied PRE-PAINT by themeBoot.js, and
 // both are deliberately independent of everything they sit near: contrast
-// composes with either theme rather than becoming a third one, and text size
+// overlays the one light palette rather than becoming a second theme, and text size
 // is type-only, distinct from the main process's whole-window display zoom.
 
 const path = require('path');
@@ -56,7 +56,7 @@ test.beforeEach(async ({ page }) => {
 const fontSize = (page, selector) =>
   page.locator(selector).first().evaluate((el) => parseFloat(getComputedStyle(el).fontSize));
 
-test('high contrast composes with both themes and survives a reload', async ({ page }) => {
+test('high contrast overlays the light palette and survives a reload', async ({ page }) => {
   await page.goto(INDEX_URL);
   await page.locator('#settings-btn').click();
 
@@ -65,14 +65,9 @@ test('high contrast composes with both themes and survives a reload', async ({ p
   await check.check();
   await expect(page.locator('html')).toHaveAttribute('data-contrast', 'high');
 
-  // The theme is untouched — this is an overlay, not a replacement.
-  const theme = await page.locator('html').getAttribute('data-theme');
-  expect(['light', 'dark']).toContain(theme);
-
-  // Flipping the theme keeps contrast on.
-  await page.locator('#theme-toggle-btn').click();
-  await expect(page.locator('html')).toHaveAttribute('data-contrast', 'high');
-  await expect(page.locator('html')).not.toHaveAttribute('data-theme', theme);
+  // An overlay, not a replacement: Notation stays light (there is no dark
+  // theme to flip to since v0.25.0).
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
 
   // Pre-paint on reload: no flash of the low-contrast palette.
   await page.reload();
@@ -84,7 +79,7 @@ test('high contrast composes with both themes and survives a reload', async ({ p
   await expect(page.locator('html')).not.toHaveAttribute('data-contrast', 'high');
 });
 
-test('high contrast really raises the ink, in both themes', async ({ page }) => {
+test('high contrast really raises the ink', async ({ page }) => {
   await page.goto(INDEX_URL);
 
   const inkOf = () =>
@@ -98,8 +93,8 @@ test('high contrast really raises the ink, in both themes', async ({ page }) => 
   });
   const after = await inkOf();
   expect(after).not.toBe(before);
-  // Pure black on light, pure white on dark — the extremes, by design.
-  expect(['#000000', '#ffffff']).toContain(after);
+  // Pure black on white — the extreme, by design.
+  expect(after).toBe('#000000');
 });
 
 test('text size scales type without moving the layout', async ({ page }) => {

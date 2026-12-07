@@ -1,65 +1,95 @@
-/* Meeting Master — app UI design system.
+/* Notation (AHMC Healthcare) — app UI design system.
  *
- * TOKENS FIRST: every component color routes through the semantic custom
- * properties below so the [data-theme="dark"] block re-skins the whole app.
- * themeBoot.js sets <html data-theme="light|dark"> before first paint;
- * theme.js flips it at runtime. This file is the CANONICAL token source —
- * the home-server dashboard (server/app/setup/static/) mirrors this block.
+ * TOKENS FIRST: every component colour routes through the semantic custom
+ * properties below. Notation is LIGHT ONLY — the brand is ink and Delft on
+ * white — so there is one palette, plus the orthogonal high-contrast block.
+ * themeBoot.js pins <html data-theme="light"> before first paint (kept as an
+ * attribute so older selectors and the map window keep resolving).
+ * The values come from the AHMC brand tokens (AHMC-Healthcare-Design,
+ * tokens/tokens.json): Delft for the brand and actions, Delft-tinted greys
+ * for rules and quiet text, no amber, no shadows, 2–4 px corners.
  *
- * The UI uses the system font stack; the licensed brand font is reserved for
- * the PDF (see print/print.css + src/main/pdf.js). */
+ * Type: AHMC Sans for the interface, AHMC Serif at Regular 400 for headings.
+ * Both are bundled (src/renderer/fonts/, OFL). The licensed PDF face is still
+ * used by the PDF and the immersive reader (brandFont.js). */
+
+@font-face {
+  font-family: "AHMC Sans";
+  src: url("../fonts/AHMCSans.woff2") format("woff2");
+  font-weight: 400 700;
+  font-stretch: 75% 100%;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "AHMC Serif";
+  src: url("../fonts/AHMCSerif.woff2") format("woff2");
+  font-weight: 200 800;
+  font-style: normal;
+  font-display: swap;
+}
 
 /* ---------- Tokens: light (default) ---------- */
 
 :root {
   /* Surfaces */
-  --bg: #eef1f6;
-  --bg-sidebar: #e6eaf1;
+  --bg: #ffffff;
+  --bg-sidebar: #f3f4f7;
   --surface: #ffffff;
-  --surface-2: #f6f8fb;
-  --surface-3: #edf1f7;
+  --surface-2: #f3f4f7;
+  --surface-3: #e9ebee;
   /* Form controls. Inputs sit ON --surface panels, so their boundary comes
      from --border-control (3:1, WCAG 1.4.11) rather than a fill difference. */
   --field-bg: #ffffff;
 
   /* Ink. --ink-faint is held at >=4.5:1 on every surface in BOTH themes; it
      carries real content (timestamps, version, placeholders), not decoration. */
-  --ink: #1c222b;
-  --ink-soft: #57606d;
-  --ink-faint: #5e6773;
+  --ink: #1a1a18;
+  --ink-soft: #555a65;
+  --ink-faint: #555a65;
 
   /* Brand + accent */
-  --brand: #1a2b4a;
-  --accent: #2563eb;
-  --accent-strong: #1d4ed8;
-  --accent-soft: #eaf3ff;
-  --accent-ghost: rgba(37, 99, 235, 0.08);
+  --brand: #2349a0;
+  --accent: #2349a0;
+  --accent-strong: #163682;
+  --accent-soft: #e4edff;
+  --accent-ghost: #f3f7fe;
   /* Ink that sits ON an accent fill (was two different hard-coded literals). */
   --on-accent: #ffffff;
 
   /* Status */
-  --success: #15803d;
-  --success-soft: #dcfce7;
-  --warn-ink: #b45309;
-  --warn-bg: #fff7ed;
-  --warn-border: #fed7aa;
-  --danger: #b91c1c;
-  --danger-soft: #fee2e2;
+  --success: #276b44;
+  --success-soft: #e6f2ea;
+  --warn-ink: #8a5a00;
+  --warn-bg: #fbf0d9;
+  --warn-border: #d9b66a;
+  --danger: #b3261e;
+  --danger-soft: #fbe9e7;
 
   /* Lines + depth */
-  --border: #cbd3de;
-  --border-strong: #aab4c2;
-  --border-control: #8a94a3; /* input/control edges — must clear 3:1 */
-  --scrim: rgba(15, 20, 32, 0.5); /* modal backdrop; theme-aware */
-  --shadow-1: 0 1px 2px rgba(26, 43, 74, 0.06);
-  --shadow-2: 0 1px 3px rgba(26, 43, 74, 0.08), 0 4px 14px rgba(26, 43, 74, 0.06);
-  --shadow-3: 0 18px 50px rgba(15, 23, 42, 0.35);
+  --border: #bec1c8;
+  --border-strong: #979aa3;
+  --border-control: #737781; /* input/control edges — must clear 3:1 */
+  --scrim: rgba(20, 26, 43, 0.45); /* modal backdrop; theme-aware */
+  --shadow-1: none;
+  --shadow-2: none;
+  --shadow-3: 0 0 0 1px var(--border-strong);
+
+  /* Shadows are retired: AHMC separates with hairlines, never depth. The
+     three names stay so every rule that used them resolves; --shadow-3 (the
+     floating layers: modals, popovers, toasts) is a 1 px ring, an outline
+     rather than a shadow. */
+
+  /* Type families. */
+  --font-sans: "AHMC Sans", "Segoe UI", system-ui, Arial, sans-serif;
+  --font-serif: "AHMC Serif", Georgia, "Times New Roman", serif;
 
   /* Shape + rhythm */
-  --r-xs: 4px;
-  --r-sm: 7px;
-  --r-md: 10px;
-  --r-lg: 14px;
+  --r-xs: 2px;
+  --r-sm: 2px;
+  --r-md: 4px;
+  --r-lg: 4px;
   --r-pill: 999px;
   --sidebar-w: 240px;
   --sidebar-w-collapsed: 64px;
@@ -120,57 +150,11 @@
   color-scheme: light;
 }
 
-/* ---------- Tokens: dark ---------- */
-
-:root[data-theme="dark"] {
-  --bg: #0f1117;
-  --bg-sidebar: #0b0d13;
-  --surface: #171b24;
-  --surface-2: #1d232e;
-  --surface-3: #232b38;
-  /* Dark inputs used to share --surface with the panel behind them, so with a
-     1.4:1 border they had no visible boundary at all. */
-  --field-bg: #1d232e;
-
-  --ink: #e7ebf2;
-  --ink-soft: #9aa4b2;
-  --ink-faint: #98a2b1;
-
-  --brand: #d5deed;
-  --accent: #6b9aff;
-  --accent-strong: #86acff;
-  /* The soft fills are PRE-COMPOSITED over --surface rather than alpha: as
-     alpha they resolved to a different colour on every ancestor (--bg vs
-     --surface vs --surface-2), so one rule produced three contrast ratios. */
-  --accent-soft: #26324b;
-  --accent-ghost: #1f2840;
-  --on-accent: #0d1220;
-
-  --success: #4ade80;
-  --success-soft: #1e3631;
-  --warn-ink: #f0b667;
-  --warn-bg: #2d2b2b;
-  --warn-border: #635139;
-  --danger: #f87171;
-  --danger-soft: #372727;
-
-  --border: #3a4352;
-  --border-strong: #4a5568;
-  --border-control: #67717f;
-  /* A 50% near-black scrim over an already-dark app separates nothing. */
-  --scrim: rgba(0, 0, 0, 0.62);
-  --shadow-1: 0 1px 2px rgba(0, 0, 0, 0.5);
-  --shadow-2: 0 1px 3px rgba(0, 0, 0, 0.5), 0 6px 18px rgba(0, 0, 0, 0.38);
-  --shadow-3: 0 18px 50px rgba(0, 0, 0, 0.6);
-
-  color-scheme: dark;
-}
 
 /* ---------- Tokens: high contrast ----------
  *
- * ORTHOGONAL to the theme, not a third theme: <html data-contrast="high">
- * composes with data-theme="light|dark", so both stay maintained and there is
- * one place to change a colour. Only the tokens that carry SEPARATION move —
+ * An overlay on the one palette, not a second theme: <html data-contrast="high">
+ * moves only the tokens below, so there is still one place to change a colour. Only the tokens that carry SEPARATION move —
  * ink, borders, accent, scrim — because Phase 1 tokenized everything, this is
  * one small block rather than a parallel stylesheet.
  *
@@ -184,10 +168,10 @@
   --ink-soft: #1b1f24;
   --ink-faint: #33393f;
 
-  --accent: #0a46b8;
-  --accent-strong: #073187;
-  --accent-soft: #dbe8ff;
-  --accent-ghost: #eef4ff;
+  --accent: #163682;
+  --accent-strong: #061f5e;
+  --accent-soft: #c7dafe;
+  --accent-ghost: #e4edff;
 
   --success: #0c5c28;
   --success-soft: #cdf3da;
@@ -201,40 +185,6 @@
   --border-strong: #3d444c;
   --border-control: #3d444c;
   --scrim: rgba(0, 0, 0, 0.72);
-}
-
-:root[data-theme="dark"][data-contrast="high"] {
-  /* A true-black ground buys the most separation a screen can give. */
-  --bg: #000000;
-  --bg-sidebar: #000000;
-  --surface: #12161d;
-  --surface-2: #191f28;
-  --surface-3: #1d232b;
-  --field-bg: #191f28;
-
-  --ink: #ffffff;
-  --ink-soft: #d9dfe8;
-  --ink-faint: #c6cdd8;
-
-  --brand: #f0f4fa;
-  --accent: #a6c8ff;
-  --accent-strong: #c6dcff;
-  --accent-soft: #2a3a55;
-  --accent-ghost: #202a3d;
-  --on-accent: #000000;
-
-  --success: #86efac;
-  --success-soft: #1d3a2a;
-  --warn-ink: #ffcf87;
-  --warn-bg: #33291a;
-  --warn-border: #8a6a34;
-  --danger: #ffa3a3;
-  --danger-soft: #3d2222;
-
-  --border: #808b9a;
-  --border-strong: #a8b2bf;
-  --border-control: #a8b2bf;
-  --scrim: rgba(0, 0, 0, 0.85);
 }
 
 /* ---------- Base ---------- */
@@ -258,7 +208,7 @@ body {
 body {
   background: var(--bg);
   color: var(--ink);
-  font-family: system-ui, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  font-family: var(--font-sans);
   font-size: var(--fs-base);
   line-height: var(--lh-base);
   transition: background var(--t-base), color var(--t-base);
@@ -352,7 +302,6 @@ kbd {
 #titlebar .brand-mark {
   width: 16px;
   height: 16px;
-  border-radius: 4px;
 }
 
 /* ---------- App frame: sidebar + content ---------- */
@@ -455,22 +404,12 @@ kbd {
 }
 
 .brand-mark {
-  width: 26px;
-  height: 26px;
-  border-radius: 7px;
-  background: var(--brand);
-  color: var(--on-accent);
-  display: grid;
-  place-content: center;
-  font-size: var(--fs-xs);
-  font-weight: var(--fw-bold);
-  letter-spacing: -0.02em;
+  /* The AHMC cross (the plain-cross monogram the lockup rules name for marks
+     under 32 px), in Delft on white — not a tile. */
+  width: 22px;
+  height: 22px;
+  color: var(--brand);
   flex: none;
-}
-
-:root[data-theme="dark"] .brand-mark {
-  background: var(--accent);
-  color: var(--on-accent);
 }
 
 .brand-name {
@@ -478,10 +417,22 @@ kbd {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: var(--fs-base);
-  font-weight: var(--fw-bold);
+  font-family: var(--font-serif);
+  font-size: var(--fs-md);
+  font-weight: var(--fw-regular);
+  line-height: var(--lh-tight);
   color: var(--ink);
-  letter-spacing: -0.01em;
+}
+
+/* "AHMC Healthcare" under the product name: the organisation, quietly. */
+.brand-org {
+  display: block;
+  margin-top: 2px;
+  font-family: var(--font-sans);
+  font-size: var(--fs-2xs);
+  font-weight: var(--fw-medium);
+  letter-spacing: 0.02em;
+  color: var(--ink-soft);
 }
 
 .sidebar-nav {
@@ -524,8 +475,7 @@ kbd {
   color: var(--accent);
 }
 
-:root[data-theme="light"] .nav-item.active,
-:root:not([data-theme="dark"]) .nav-item.active {
+.nav-item.active {
   color: var(--accent-strong);
 }
 
@@ -699,20 +649,6 @@ kbd {
   text-decoration: underline;
 }
 
-/* Theme toggle shows the icon for the theme you'd switch TO. */
-#theme-toggle-btn .icon-sun {
-  display: none;
-}
-#theme-toggle-btn .icon-moon {
-  display: block;
-}
-:root[data-theme="dark"] #theme-toggle-btn .icon-sun {
-  display: block;
-}
-:root[data-theme="dark"] #theme-toggle-btn .icon-moon {
-  display: none;
-}
-
 /* Keyboard-shortcuts modal */
 .shortcuts-list {
   display: flex;
@@ -785,10 +721,11 @@ kbd {
 
 .screen-title {
   margin: 0;
+  font-family: var(--font-serif);
   font-size: var(--fs-lg);
-  font-weight: var(--fw-bold);
+  font-weight: var(--fw-regular);
   line-height: var(--lh-tight);
-  letter-spacing: -0.01em;
+  letter-spacing: 0;
   color: var(--ink);
 }
 
@@ -824,8 +761,9 @@ kbd {
 
 .panel h2 {
   margin: 0 0 var(--sp-4);
+  font-family: var(--font-serif);
   font-size: var(--fs-md);
-  font-weight: var(--fw-semibold);
+  font-weight: var(--fw-regular);
   line-height: var(--lh-snug);
   color: var(--ink);
   display: flex;
@@ -855,12 +793,13 @@ kbd {
 }
 
 
+/* A quiet aside beside a heading: plain soft text, no fill (Notation keeps
+   colour for actions and status). */
 .hint-chip {
   font-size: var(--fs-sm);
   color: var(--ink-soft);
-  background: var(--accent-soft);
-  border-radius: var(--r-pill);
-  padding: 3px var(--sp-3);
+  border-radius: var(--r-sm);
+  padding: 3px 0;
   white-space: nowrap;
 }
 
@@ -1034,6 +973,12 @@ kbd {
   flex-wrap: wrap;
   gap: var(--sp-3);
   margin-bottom: 16px;
+}
+
+/* A row of actions straight after a form grid gets the grid's own rhythm,
+   instead of sitting flush on the last field. */
+.field-grid + .button-row {
+  margin-top: var(--sp-4);
 }
 
 /* ---------- Inline quick capture ---------- */
@@ -1928,7 +1873,9 @@ kbd {
 
 .modal h3 {
   margin: 0;
+  font-family: var(--font-serif);
   font-size: var(--fs-md);
+  font-weight: var(--fw-regular);
   color: var(--ink);
 }
 
@@ -2559,7 +2506,7 @@ kbd {
    [data-brand-font] says it can actually render — swapping font-family under
    the reader mid-sentence would reflow the line you are on. Without licensed
    fonts installed this stays on the same Helvetica/Arial fallback the PDF
-   template names. */
+   template names; from Notation on, that fallback is AHMC Sans. */
 
 .immersive-backdrop {
   z-index: 120;
@@ -2632,7 +2579,7 @@ kbd {
   min-height: 0;
   overflow-y: auto;
   padding: 28px max(24px, calc((100% - 46em) / 2)) 30vh;
-  font-family: 'Helvetica Neue', Arial, sans-serif;
+  font-family: var(--font-sans);
   font-weight: var(--fw-medium);
   /* --reader-scale inherits from .immersive-backdrop, where the stepper sets it. */
   font-size: calc(var(--fs-reader) * var(--reader-scale));
@@ -2644,7 +2591,7 @@ kbd {
    able to sit mid-screen rather than pinned to the bottom edge. */
 
 :root[data-brand-font='on'] .immersive-body {
-  font-family: 'Neue Haas Grotesk', 'Helvetica Neue', Arial, sans-serif;
+  font-family: 'Neue Haas Grotesk', var(--font-sans);
 }
 
 .immersive-line {

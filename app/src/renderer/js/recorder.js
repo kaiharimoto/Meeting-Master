@@ -895,7 +895,7 @@ export function updateWindowTitle() {
     const mark = status === 'paused' ? '⏸' : '●';
     title = `${mark} ${fmtDuration(currentActiveMs())} — ${meetingTitle || 'Recording'}`;
   } else {
-    title = meetingTitle ? `${meetingTitle} — Meeting Master` : 'Meeting Master';
+    title = meetingTitle ? `${meetingTitle} — Notation` : 'Notation';
   }
   if (document.title !== title) document.title = title;
 }

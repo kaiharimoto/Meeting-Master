@@ -90,7 +90,7 @@ function open(getMainWindow) {
     parent: parent && !parent.isDestroyed() ? parent : undefined,
     title: 'Home server settings',
     autoHideMenuBar: true,
-    backgroundColor: '#0b0d13',
+    backgroundColor: '#ffffff',
     webPreferences: {
       session: ses,
       contextIsolation: true,

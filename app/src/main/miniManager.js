@@ -37,7 +37,7 @@ function open(getMainWindow) {
     minimizable: false,
     alwaysOnTop: true,
     skipTaskbar: true, // the main window (minimized) keeps the taskbar entry
-    backgroundColor: '#0b0d13',
+    backgroundColor: '#ffffff',
     webPreferences: {
       preload: path.join(__dirname, '..', 'preload', 'preload.js'),
       contextIsolation: true,
