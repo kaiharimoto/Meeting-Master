@@ -479,3 +479,75 @@ test('the map heading puts its time span and subject count on lines of their own
   const n = await page.locator('h2.h:text-is("The meeting map") .n, h2.h:has-text("The meeting map") .n').first().innerHTML();
   expect(n.replace(/&nbsp;/g, ' ')).toBe('9:00–10:30<br>6 subjects');
 });
+
+test('names and dates break between words, never inside one', async ({ page }) => {
+  const data = clone(notes);
+  const owners = ['Bartholomew Featherstonehaugh-Smythe', 'Nursing leadership team', 'Jordan Montgomery-Clarke'];
+  const dues = ['Wednesday December 16, 2026', 'September 30', 'End of month'];
+  owners.forEach((o, i) => { data.summary.actionItems[i].owner = o; data.summary.actionItems[i].due = dues[i]; });
+  for (const size of ['Letter', 'A4']) {
+    await render(page, Object.assign(clone(data), { pageSize: size }));
+    // Every line of a Who or By cell ends at a space or a hyphen, or at its end.
+    const broken = await page.evaluate(() => Array.from(document.querySelectorAll('.acts td.who > div, .acts td.due > div')).flatMap((d) => {
+      const t = d.firstChild; const r = document.createRange(); const bad = []; let top = null;
+      for (let i = 0; i < t.length; i += 1) {
+        r.setStart(t, i); r.setEnd(t, i + 1);
+        const y = Math.round(r.getBoundingClientRect().top);
+        if (top !== null && y !== top && !/[\s-]/.test(t.data[i - 1])) bad.push(t.data);
+        top = y;
+      }
+      return bad;
+    }));
+    expect(broken).toEqual([]);
+  }
+  // A pasted link no column could hold still stays on the page.
+  data.summary.actionItems[0].due = 'https://intranet.example/very/long/unbroken/path/to/a/page';
+  await render(page, data);
+  expect((await measure(page)).over).toEqual([]);
+});
+
+test('a decision or task longer than a page is cut at a word and carried on, whole', async ({ page }) => {
+  const words = Array.from({ length: 700 }, (_, i) => `word${i}`).join(' ');
+  for (const which of ['decision', 'action']) {
+    const data = clone(notes);
+    if (which === 'decision') data.summary.decisions[1] = words;
+    else data.summary.actionItems[1].task = words;
+    await render(page, data);
+    const m = await measure(page);
+    expect(m.over).toEqual([]);
+    const text = await page.evaluate(() => Array.from(document.querySelectorAll('.page')).map((p) => p.textContent).join(' '));
+    for (const w of ['word0 ', 'word350 ', 'word699']) expect(text).toContain(w);
+    // The carried-on part has no second mark.
+    const marks = await page.evaluate(() => Array.from(document.querySelectorAll('.carried svg')).map((s) => getComputedStyle(s).visibility));
+    expect(marks.length).toBeGreaterThan(0);
+    expect(new Set(marks)).toEqual(new Set(['hidden']));
+  }
+});
+
+test('a title too long for two lines steps down, and the decisions stay on page 1', async ({ page }) => {
+  const data = clone(notes);
+  data.details.title = 'Nursing operations weekly: holiday staffing, agency spend and patient transport';
+  data.details.attendees = Array.from({ length: 16 }, (_, i) =>
+    `${['Dana Okafor', 'Tom Reyes', 'Priya Natarajan', 'Alice Chen', 'Marcus Lee', 'Jordan Whitfield-Alvarez'][i % 6]} ${i}`);
+  let o = data.summary.overview;
+  while (o.length < 760) o += ' ' + data.summary.overview;
+  data.summary.overview = o.slice(0, 700).slice(0, o.slice(0, 700).lastIndexOf('.') + 1);
+  for (const size of ['Letter', 'A4']) {
+    await render(page, Object.assign(clone(data), { pageSize: size }));
+    expect(await page.locator('h1.t').evaluate((h) => h.classList.contains('long'))).toBe(true);
+    const first = await page.locator('.page').first().textContent();
+    expect(first).toContain('The meeting in one paragraph');
+    expect(first).toContain('Decided');
+    expect((await measure(page)).off).toEqual([]);
+  }
+  // The board's ordinary title keeps the title size.
+  await render(page, notes);
+  expect(await page.locator('h1.t').evaluate((h) => h.classList.contains('long'))).toBe(false);
+});
+
+test('an emphasis marker without its pair is dropped, not printed', async ({ page }) => {
+  const data = clone(notes);
+  data.summary.overview = 'The plan was **approved. Alice ships it.';
+  await render(page, data);
+  expect(await page.locator('.overview').textContent()).toBe('The plan was approved. Alice ships it.');
+});

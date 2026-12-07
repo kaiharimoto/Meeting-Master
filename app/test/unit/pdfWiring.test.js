@@ -125,6 +125,7 @@ test('another meeting\'s map never prints in this one', () => {
   assert.match(load.slice(0, load.indexOf('ctx.persist()')), /ctx\.state\.notesMap = null;/);
   // And a map that could not be drawn is said when the PDF is saved.
   assert.match(generate, /The meeting map is not in it: \$\{mapError\}/);
+  assert.equal((generate.match(/missingMapNote\(\)/g) || []).length, 3, 'defined once, used on Preview and on save');
 });
 
 test('the overview is held to what fits page 1, on both sides', () => {

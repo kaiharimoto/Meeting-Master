@@ -244,6 +244,10 @@ h1.t {
   text-wrap: balance;
 }
 
+h1.t.long {
+  font: 400 var(--fs-section) / var(--L) var(--serif);
+}
+
 .when {
   font: 400 var(--fs-meta) / var(--L) var(--sans);
   color: var(--ink2);
@@ -407,11 +411,8 @@ h2.h .n:first-of-type::before {
 
 /* ---- Actions: a table, read across --------------------------------------- */
 
-/* Fixed columns: a long owner or due date wraps inside its own column
-   instead of pushing the table past the type area. */
 .acts {
   width: 100%;
-  table-layout: fixed;
   border-collapse: collapse;
   font: 400 var(--fs-body) / var(--L) var(--sans);
   margin-bottom: calc(var(--h) / 2);
@@ -434,31 +435,32 @@ h2.h .n:first-of-type::before {
   background: linear-gradient(var(--hair), var(--hair)) bottom / 100% 1px no-repeat;
 }
 
-.acts th.who,
-.acts td.who {
-  width: 150px;
-}
-
-.acts th.due,
-.acts td.due {
-  width: 104px;
-}
-
+/* The table sizes its columns to their content: Who and By wrap only at
+   spaces and hyphens, so no column is narrower than its longest word, and
+   What, which can break anywhere, gives way. (Fixed widths kept names whole
+   only up to a guess, then broke "Wednesday" mid-word.) */
 .acts td.who {
   font-weight: 600;
-  overflow-wrap: anywhere;
+  min-width: 96px;
 }
 
 .acts td.due {
-  overflow-wrap: anywhere;
+  min-width: 72px;
   font-variant-numeric: tabular-nums;
+}
+
+/* A net for a token no column could hold (a pasted link): the cell's content
+   is capped, and only a word wider than the cap is broken. */
+.acts td.who > div,
+.acts td.due > div {
+  max-width: 190px;
+  overflow-wrap: break-word;
 }
 
 .acts td.what {
   overflow-wrap: anywhere;
 }
 
-.acts th.mk,
 .acts td.mk {
   width: 22px;
   padding-right: 8px;
@@ -703,4 +705,11 @@ h2.h .n:first-of-type::before {
 .tr .tx {
   min-width: 0;
   overflow-wrap: anywhere;
+}
+
+/* The second part of an item cut across a page: no second mark. */
+.carried > svg,
+.carried > td.mk svg,
+.carried .pt > svg {
+  visibility: hidden;
 }

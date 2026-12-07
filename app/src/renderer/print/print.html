@@ -35,7 +35,9 @@
       });
     }
     function em(s) {
-      return esc(s).replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>');
+      // A marker left without its pair (an edit that cut one off) is dropped,
+      // never printed.
+      return esc(s).replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>').replace(/\*\*/g, '');
     }
     function plainText(s) {
       return String(s == null ? '' : s).replace(/\*\*/g, '');
@@ -336,15 +338,20 @@
       // The brief runs on straight after the paragraph, even onto page 2.
       if (decisions.length) {
         blocks.push({ head: H('Decided', decisions.length), flow: true, open: '<div data-items></div>',
-          items: decisions.map(function (t) { return '<div class="it">' + mk('d') + '<div>' + em(t) + '</div></div>'; }) });
+          // Each is cut at a word and carried on if it is longer than a page.
+          items: decisions.map(function (t) {
+            return '<div class="it">' + mk('d') + '<div data-split data-text="' + esc(t) + '">' + em(t) + '</div></div>';
+          }) });
       }
       if (actions.length) {
         blocks.push({ head: H('Actions', actions.length), flow: true,
           open: '<table class="acts"><thead><tr><th class="mk"></th><th>What</th><th class="who">Who</th><th class="due">By</th></tr></thead><tbody data-items></tbody></table>',
           items: actions.map(function (a) {
-            return '<tr><td class="mk">' + mk('a') + '</td><td class="what">' + em(a.task) +
-              (a.priority === 'high' ? '<span class="hi">Urgent</span>' : '') + '</td><td class="who">' +
-              esc(a.owner || '—') + '</td><td class="due">' + esc(a.due || '—') + '</td></tr>';
+            // A task longer than a page is cut at a word; its owner, date and
+            // mark go with the first part.
+            return '<tr><td class="mk">' + mk('a') + '</td><td class="what"><span data-split data-text="' + esc(a.task) + '">' + em(a.task) + '</span>' +
+              (a.priority === 'high' ? '<span class="hi" data-first>Urgent</span>' : '') + '</td><td class="who"><div data-first>' +
+              esc(a.owner || '—') + '</div></td><td class="due"><div data-first>' + esc(a.due || '—') + '</div></td></tr>';
           }) });
       }
 
@@ -544,8 +551,9 @@
         var restLast = rest.querySelector('[data-last]');
         if (restLast) restLast.hidden = false;
         if (last) last.remove();
-        var first = rest.querySelector('[data-first]');
-        if (first) first.remove();
+        Array.prototype.forEach.call(rest.querySelectorAll('[data-first]'), function (f) { f.remove(); });
+        // The carried-on part is not a new item: its mark is left blank.
+        rest.classList.add('carried');
         // A map chapter's carried-on part is a continuation, not a new visit.
         if (rest.classList.contains('ch') && !rest.classList.contains('more')) {
           rest.classList.add('more');
@@ -572,6 +580,11 @@
         }
         if (b.html != null) {
           var el = place(b.html);
+          // A title that would take more than two lines at the title size
+          // steps down to the section size, so it does not push the
+          // decisions off page 1.
+          var h1 = el.querySelector('h1.t');
+          if (h1 && h1.getBoundingClientRect().height > 4 * L + 0.5) h1.classList.add('long');
           if (over() && !fresh) {
             el.remove();
             newPage(contKicker(kicker));

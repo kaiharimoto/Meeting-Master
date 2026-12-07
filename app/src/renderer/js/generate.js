@@ -914,9 +914,7 @@ async function onGeneratePdf() {
   // A generated PDF is a natural checkpoint — snapshot the meeting to history.
   saveCurrentToHistory();
 
-  // A map that could not be drawn is said, not silently missing.
-  const mapError = !ctx.state.notesMap && ctx.state.job && ctx.state.job.mapError;
-  const mapNote = mapError ? ` The meeting map is not in it: ${mapError}` : '';
+  const mapNote = missingMapNote();
   if (!fontUsed && warning) {
     showError(`PDF saved to ${pdfPath} — but: ${warning}${mapNote}`);
   } else {
@@ -928,6 +926,13 @@ async function onGeneratePdf() {
 // The same render as Generate PDF, shown in a window instead of written to
 // disk — same template path, same font injection, same paper geometry. Seeing
 // the document beats generating a file to find out.
+/** A map that could not be drawn is said, on Preview and on save, not
+ *  silently missing. */
+function missingMapNote() {
+  const mapError = !ctx.state.notesMap && ctx.state.job && ctx.state.job.mapError;
+  return mapError ? ` The meeting map is not in it: ${mapError}` : '';
+}
+
 async function onPreviewPdf() {
   const api = requireApi();
   if (typeof api.previewPdf !== 'function') {
@@ -940,7 +945,7 @@ async function onPreviewPdf() {
     ctx.state.summary,
     transcriptForPdf()
   );
-  setStatus(warning ? `Preview open — ${warning}` : 'Preview open in its own window.');
+  setStatus((warning ? `Preview open — ${warning}` : 'Preview open in its own window.') + missingMapNote());
 }
 
 async function onOpenPdf() {
