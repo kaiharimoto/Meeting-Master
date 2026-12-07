@@ -42,6 +42,21 @@ TOKEN_URL = "https://oauth2.googleapis.com/token"
 API = "https://www.googleapis.com/drive/v3"
 UPLOAD_API = "https://www.googleapis.com/upload/drive/v3"
 SCOPES = "openid email https://www.googleapis.com/auth/drive.file"
+DRIVE_SCOPE = "https://www.googleapis.com/auth/drive.file"
+# Google's consent screen gives each permission its own box, and a sign-in
+# with the Drive box left empty still succeeds: every Drive call then answers
+# 403 "Request had insufficient authentication scopes." (OBSERVED 2026-12-07,
+# on the owner's home PC). Said as what to do, at sign-in and after it.
+SCOPE_MISSING = (
+    "Google signed in, but without permission to use Notation's own files in Drive: the box "
+    "\"See, edit, create, and delete only the specific Google Drive files you use with this app\" "
+    "was left unticked. Press Connect Google Drive again and tick that box."
+)
+_SCOPE_RE = re.compile(r"insufficient authentication scopes|ACCESS_TOKEN_SCOPE_INSUFFICIENT", re.IGNORECASE)
+
+
+def scope_missing(status: int, text: str) -> bool:
+    return status == 403 and bool(_SCOPE_RE.search(text or ""))
 
 FOLDER_MIME = "application/vnd.google-apps.folder"
 ROOT_NAME = "Notation"
@@ -261,6 +276,11 @@ def exchange_code(client: Client, code: str, verifier: str, redirect_uri: str,
             f"Google refused the sign-in: {body.get('error_description') or body.get('error') or res.status_code}",
             res.status_code,
         )
+    # The token answer lists what was granted (RFC 6749 5.1); a missing list
+    # proves nothing, so only a list without Drive in it is refused.
+    granted = str(body.get("scope") or "").split()
+    if granted and DRIVE_SCOPE not in granted:
+        raise DriveAuthError(SCOPE_MISSING, 403)
     return Token(body["refresh_token"], email_from_id_token(body.get("id_token", "")))
 
 
@@ -380,6 +400,8 @@ class Drive:
             self._access = ""
             return await self._call(method, url, retry_auth=False, headers=headers, **kw)
         if res.status_code >= 400:
+            if scope_missing(res.status_code, res.text):
+                raise DriveAuthError(SCOPE_MISSING, 403)
             body = _json_or_empty(res)
             err = body.get("error") if isinstance(body.get("error"), dict) else {}
             exc = DriveError(

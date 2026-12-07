@@ -1422,3 +1422,49 @@ def test_a_deleted_sign_in_client_is_a_lost_sign_in(google):
     with pytest.raises(DriveAuthError) as err:
         asyncio.run(go())
     assert "no longer exists" in str(err.value)
+
+
+# ---- The Drive box left unticked on Google's consent screen ---------------------
+
+# The message is the one the owner's home PC showed (OBSERVED 2026-12-07); the
+# rest of the body is the shape Google documents for its JSON errors.
+_SCOPE_403 = {"error": {"code": 403, "message": "Request had insufficient authentication scopes.",
+                        "errors": [{"message": "Insufficient Permission", "domain": "global",
+                                    "reason": "insufficientPermissions"}],
+                        "status": "PERMISSION_DENIED"}}
+
+
+def test_a_sign_in_without_the_drive_box_is_refused_and_says_which_box():
+    def token(request):
+        return httpx.Response(200, json={"access_token": "a", "refresh_token": "r", "id_token": "",
+                                         "scope": "openid https://www.googleapis.com/auth/userinfo.email"})
+
+    with httpx.Client(transport=httpx.MockTransport(token)) as http:
+        with pytest.raises(DriveAuthError) as err:
+            gdrive.exchange_code(Client("id", "s"), "code", "v", "http://127.0.0.1:1/", http=http)
+    assert "tick that box" in str(err.value)
+
+    def granted(request):
+        return httpx.Response(200, json={"access_token": "a", "refresh_token": "r", "id_token": "",
+                                         "scope": "openid https://www.googleapis.com/auth/drive.file"})
+
+    with httpx.Client(transport=httpx.MockTransport(granted)) as http:
+        assert gdrive.exchange_code(Client("id", "s"), "code", "v", "http://127.0.0.1:1/", http=http).refresh_token == "r"
+
+
+def test_a_drive_call_refused_for_scope_is_a_lost_sign_in_that_says_what_to_tick():
+    def handler(request):
+        if request.url.host == "oauth2.googleapis.com":
+            return httpx.Response(200, json={"access_token": "a", "expires_in": 3599})
+        return httpx.Response(403, json=_SCOPE_403)
+
+    async def go():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+            drive = Drive(Client("id", "s"), Token("r"), http)
+            with pytest.raises(DriveAuthError) as err:
+                await drive.find({"notation": "req"})
+            return err.value
+
+    err = asyncio.run(go())
+    assert "tick that box" in str(err)
+    assert not gdrive.transient(err)

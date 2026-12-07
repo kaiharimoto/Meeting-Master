@@ -98,6 +98,7 @@ function createAccount({ dir, fetch: fetchImpl, openExternal, safeStorage }) {
       // review: Settings told the owner to connect again, which cannot work).
       blocked: Boolean(token && drive && drive.authError === 'admin_policy_enforced'),
       clientGone: Boolean(token && drive && drive.authError === 'deleted_client'),
+      scopeMissing: Boolean(token && drive && drive.authError === 'insufficient_scope'),
     };
   }
 

@@ -41,8 +41,15 @@ the ones it used when this was written.
      a Desktop app does not need them.
    - **Audience: External.** If the account is a Google Workspace one and the
      page offers **Internal**, choose that instead; then skip step 4.
-4. **Publish it.** *Audience* → *Publish app* → confirm, so the status says
-   **In production**.
+4. **Publish it.** Google asks for a public **home page** and **privacy
+   policy** first (*Branding*). A free GitHub Pages site will do: a public
+   repository named `<your-github-name>.github.io` holding a short home page
+   and a privacy policy saying what Notation does with Drive. Put both links
+   on *Branding*, add `<your-github-name>.github.io` under *Authorized
+   domains*, and *Save*. Then *Audience* → *Publish app* → confirm, so the
+   status says **In production**.
+   *Not ready to publish?* Under *Audience* → *Test users*, add the account
+   you sign in with. That works at once, with the weekly sign-out below.
    *Why this matters:* while it says *Testing*, Google signs both computers
    out of Drive **every seven days**. The relay would stop each week, with a
    message telling you to connect again.
@@ -67,7 +74,13 @@ relay** card.
 
 1. Under *Client file*, choose the JSON file → *Save client file*.
 2. *Connect Google Drive*. Google's sign-in opens **in your web browser**,
-   not in Notation. Sign in with the account → allow. If no browser tab
+   not in Notation. Sign in with the account.
+   - "**Google hasn't verified this app**": expected for your own app. Choose
+     *Advanced* → *Go to Notation (unsafe)*.
+   - **Tick the box** "See, edit, create, and delete only the specific Google
+     Drive files you use with this app", then *Continue*. Left empty, the
+     sign-in goes through but Drive refuses every request ("insufficient
+     authentication scopes"). If no browser tab
    opens, use the *Open Google's sign-in page* link that appears.
 3. The card now says *Signed in as* your account, and when it last checked
    Drive (every half minute).
@@ -85,7 +98,7 @@ In Notation on the laptop: **Settings** → *Reach the home server*.
    share it.
 2. *Load Google client file…* → choose the **same** JSON file.
 3. *Connect Google Drive* → your web browser opens → sign in with the
-   **same** account → allow. The browser says you can close the tab. If you
+   **same** account, and tick the Drive box as in step 2. The browser says you can close the tab. If you
    closed it too soon, press the button again (it now says *Open the sign-in
    again*).
 4. Leave *Reach the home server* on **Automatically**. The laptop goes
@@ -161,6 +174,8 @@ Set it back to **Automatically** and press **Save** afterwards.
 | "The home PC has never checked Drive" | The home PC is not connected to Drive, or it uses a different client file or account. Its dashboard can say *running* and still be on another account. | On the home PC's dashboard, check the account it names. Do step 2 again with the same file and account as the laptop. |
 | "It last checked Drive … — it may be asleep or off, or signed out" | The home PC is asleep, off, its server is not running, or Google signed it out of Drive. | Wake it and look at its dashboard's Drive card. The recording waits safely in Drive for up to a week. |
 | "Google says the sign-in client … no longer exists" | The OAuth client was deleted in Google Cloud, or by Google after a long time unused. | Make a new Desktop app client (step 1.5), load its file on both computers (steps 2 and 3), then *Connect Google Drive* again. |
+| "Google signed in, but without permission to use Notation's own files" or "403: Request had insufficient authentication scopes" | The Drive box on Google's sign-in page was left unticked. | *Connect Google Drive* again on that computer and tick "See, edit, create, and delete only the specific Google Drive files you use with this app". |
+| "Not completed the Google verification process … Error 403: access_denied" | The app is in *Testing* and your account is not a test user. | Step 1.4: publish it, or add your account under *Test users*. |
 | "Google signed this laptop out of Drive … In production" | The consent screen is still in *Testing* (it happens every 7 days), or access was removed in your Google account. | Do step 1.4, then *Connect Google Drive* again on whichever computer says so. |
 | "The recording did not reach the home PC" | The home PC refused it, or never collected it within a week; the message says why (more than a week late, a restart halfway through, a connection code that no longer matches). | Do what the message says, then press *Upload again*. |
 | "The home PC took the recording, but its answer went missing" | The home PC took the recording, but the note saying which job it became went missing (for example, deleted by hand). | The notes are probably on the home PC's dashboard under *Jobs*. To have them in the meeting, press *Upload again*. |

@@ -24,6 +24,17 @@ const TOKEN_URL = 'https://oauth2.googleapis.com/token';
 const API = 'https://www.googleapis.com/drive/v3';
 const UPLOAD_API = 'https://www.googleapis.com/upload/drive/v3';
 const SCOPES = 'openid email https://www.googleapis.com/auth/drive.file';
+const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
+// Google's consent screen gives each permission its own box, and a sign-in
+// with the Drive box left empty still succeeds: every Drive call then answers
+// 403 "Request had insufficient authentication scopes." (OBSERVED 2026-12-07,
+// on the owner's home PC; gdrive.py says the same.)
+const SCOPE_MISSING =
+  'Google signed in, but without permission to use Notation\'s own files in Drive: the box ' +
+  '"See, edit, create, and delete only the specific Google Drive files you use with this app" ' +
+  'was left unticked. Press Connect Google Drive again and tick that box.';
+const scopeMissing = (status, text) =>
+  status === 403 && /insufficient authentication scopes|ACCESS_TOKEN_SCOPE_INSUFFICIENT/i.test(text || '');
 
 const FOLDER_MIME = 'application/vnd.google-apps.folder';
 const ROOT_NAME = 'Notation';
@@ -185,6 +196,10 @@ async function exchangeCode(fetchImpl, client, code, verifier, redirectUri) {
       res.status
     );
   }
+  // The token answer lists what was granted (RFC 6749 5.1); a missing list
+  // proves nothing, so only a list without Drive in it is refused.
+  const granted = String(body.scope || '').split(/\s+/).filter(Boolean);
+  if (granted.length && !granted.includes(DRIVE_SCOPE)) throw new DriveAuthError(SCOPE_MISSING, 403);
   return { refreshToken: body.refresh_token, email: emailFromIdToken(body.id_token) };
 }
 
@@ -407,6 +422,10 @@ class Drive {
           if (err && err.message) message = err.message;
         } catch {
           // not JSON — the snippet will do
+        }
+        if (scopeMissing(res.status, text)) {
+          this.authError = 'insufficient_scope';
+          throw new DriveAuthError(SCOPE_MISSING, 403);
         }
         if (passing(res.status, text)) {
           if (await again()) continue;
@@ -714,6 +733,7 @@ module.exports = {
   Drive,
   DriveError,
   DriveAuthError,
+  SCOPE_MISSING,
   passing,
   parseClient,
   pkcePair,

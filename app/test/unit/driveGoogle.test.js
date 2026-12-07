@@ -666,3 +666,32 @@ test('a 408 on an upload piece is waited out and the piece sent again, as for a 
   assert.ok(fake.files.get(id).content.equals(bytes));
   assert.equal(waits.length, 1);
 });
+
+// The message is the one the owner's home PC showed (OBSERVED 2026-12-07); the
+// rest of the body is the shape Google documents for its JSON errors.
+const SCOPE_403 = JSON.stringify({ error: {
+  code: 403, message: 'Request had insufficient authentication scopes.',
+  errors: [{ message: 'Insufficient Permission', domain: 'global', reason: 'insufficientPermissions' }],
+  status: 'PERMISSION_DENIED',
+} });
+
+test('a sign-in without the Drive box ticked is refused, saying which box', async () => {
+  const answer = (scope) => async () => new Response(JSON.stringify({
+    access_token: 'a', refresh_token: 'r', id_token: '', scope,
+  }), { status: 200, headers: { 'content-type': 'application/json' } });
+  await assert.rejects(
+    google.exchangeCode(answer('openid https://www.googleapis.com/auth/userinfo.email'), CLIENT, 'c', 'v', 'http://127.0.0.1:1/'),
+    (err) => err.name === 'DriveAuthError' && /tick that box/.test(err.message)
+  );
+  const ok = await google.exchangeCode(answer('openid https://www.googleapis.com/auth/drive.file'), CLIENT, 'c', 'v', 'http://127.0.0.1:1/');
+  assert.equal(ok.refreshToken, 'r');
+});
+
+test('a Drive call refused for scope is a lost sign-in that says what to tick, not a passing error', async () => {
+  const fetchImpl = async (url) => (new URL(url).host === 'oauth2.googleapis.com'
+    ? new Response(JSON.stringify({ access_token: 'a', expires_in: 3599 }), { status: 200 })
+    : new Response(SCOPE_403, { status: 403, headers: { 'content-type': 'application/json' } }));
+  const drive = new google.Drive({ fetch: fetchImpl, client: CLIENT, refreshToken: 'r' });
+  await assert.rejects(drive.find({ notation: 'req' }), (err) => err.name === 'DriveAuthError' && /tick that box/.test(err.message));
+  assert.equal(drive.authError, 'insufficient_scope');
+});

@@ -53,7 +53,7 @@ const approving = async (url, fake) => {
 test('nothing is ready until a client file is saved and the laptop signed in', async () => {
   const { account } = setup();
   assert.deepEqual(account.state(), {
-    clientSaved: false, clientId: '', signedIn: false, email: '', signingIn: false, lapsed: false, blocked: false,
+    clientSaved: false, clientId: '', signedIn: false, email: '', signingIn: false, lapsed: false, scopeMissing: false, blocked: false,
     clientGone: false,
   });
   assert.equal(account.getRelay(), null);

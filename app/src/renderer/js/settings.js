@@ -472,6 +472,9 @@ function renderDrive(state) {
   } else if (s.clientGone) {
     note.textContent = 'Google says the sign-in client this laptop uses no longer exists. Make a new OAuth client in ' +
       'Google Cloud (docs/SETUP_DRIVE.md, step 1.5), load its file here, then Connect Google Drive again.';
+  } else if (s.scopeMissing) {
+    note.textContent = 'Google signed in without the Drive permission: press Connect again and, on Google\'s page, ' +
+      'tick the box "See, edit, create, and delete only the specific Google Drive files you use with this app".';
   } else if (s.lapsed) {
     note.textContent = 'Google signed this laptop out of Drive. Connect Google Drive again.';
   } else if (s.signedIn) note.textContent = `Connected${s.email ? ` as ${s.email}` : ''}. The home PC must use this same account.`;
