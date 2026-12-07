@@ -41,7 +41,7 @@ from pydantic import BaseModel, Field
 from ..auth import verify_token
 from ..config import get_settings
 from ..models import JobState, LiveSuggestions, NowLine, TimelineMap
-from ..pipeline import extract, livemap
+from ..pipeline import extract, livemap, mapterms
 from .jobs import require_configured
 
 log = logging.getLogger(__name__)
@@ -334,3 +334,35 @@ async def live_now(request: Request, body: LiveNowRequest) -> NowLine:
         raise HTTPException(
             status_code=502, detail=f"Now line failed: {exc}"
         ) from exc
+
+
+# ---- Spellings the room has corrected on the map ---------------------------
+# Kept on this server, so every laptop and every later meeting gets them
+# (pipeline/mapterms.py). Not gated on LIVE_MAP: the list can be looked after
+# with the map switched off.
+
+
+class MapTerm(BaseModel):
+    wrong: str = ""
+    right: str = ""
+
+
+class MapTermsBody(BaseModel):
+    terms: list[MapTerm] = Field(default_factory=list, max_length=500)
+
+
+@router.get("/live/terms")
+async def get_map_terms() -> dict:
+    return {"terms": mapterms.load(), "max": mapterms.MAX_TERMS}
+
+
+@router.put("/live/terms")
+async def put_map_terms(body: MapTermsBody) -> dict:
+    """Replace the whole list (the laptop's Spellings editor)."""
+    return {"terms": mapterms.save([t.model_dump() for t in body.terms]), "max": mapterms.MAX_TERMS}
+
+
+@router.post("/live/terms")
+async def add_map_terms(body: MapTermsBody) -> dict:
+    """Add what the operator just corrected on the map, keeping the rest."""
+    return {"terms": mapterms.add([t.model_dump() for t in body.terms]), "max": mapterms.MAX_TERMS}

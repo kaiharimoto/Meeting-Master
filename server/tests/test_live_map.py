@@ -265,7 +265,7 @@ def test_the_map_runs_on_ollama_with_its_own_model(client, monkeypatch):
 
     The owner's call, v0.25.0: the map rebuild on the summary-sized model took
     long enough to feel broken, so the map gets its own, smaller model — a
-    4-bit Gemma 3 12B by default. The price is a second model in VRAM; the
+    4-bit Gemma 4 12B by default. The price is a second model in VRAM; the
     GPU lock still keeps the two loops from asking at once. A rebuild gets a
     longer budget than a questions ask, because it answers with a whole map.
     """
@@ -311,11 +311,12 @@ def test_the_map_runs_on_ollama_with_its_own_model(client, monkeypatch):
         get_settings.cache_clear()
 
 
-def test_the_map_model_defaults_to_a_4bit_gemma_12b():
-    """`gemma3:12b` is Ollama's Q4_K_M build of Gemma 3 12B."""
+def test_the_map_model_defaults_to_a_4bit_gemma_4_12b():
+    """Gemma 4, not 3 (the owner's call), and named by its explicit 4-bit tag:
+    the plain `gemma4:12b` tag does not say which quantization it is."""
     from app.config import Settings
 
-    assert Settings.model_fields["MAP_MODEL"].default == "gemma3:12b"
+    assert Settings.model_fields["MAP_MODEL"].default == "gemma4:12b-it-q4_K_M"
 
 
 def test_garbage_from_the_model_costs_one_subject_not_the_rebuild(client, monkeypatch):

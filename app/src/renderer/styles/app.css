@@ -3246,3 +3246,118 @@ button.checklist-row:hover {
   display: flex;
   gap: var(--sp-2);
 }
+
+/* ---------- Fix the meeting map / spellings ---------- */
+
+.mapedit-subject {
+  padding: var(--sp-3) 0;
+  border-top: 1px solid var(--border);
+}
+
+.mapedit-row {
+  display: flex;
+  align-items: baseline;
+  gap: var(--sp-3);
+  padding: var(--sp-1) 0;
+}
+
+.mapedit-row .btn,
+.mapedit-actions {
+  margin-left: auto;
+  flex: none;
+}
+
+.mapedit-actions {
+  display: flex;
+  gap: var(--sp-2);
+}
+
+.mapedit-title b {
+  font-family: var(--font-serif);
+  font-size: var(--fs-md);
+  font-weight: var(--fw-regular);
+  color: var(--ink);
+}
+
+.mapedit-kind {
+  flex: none;
+  width: 8.5em;
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-semibold);
+  color: var(--ink-soft);
+}
+
+.mapedit-text {
+  min-width: 0;
+  font-size: var(--fs-base);
+  color: var(--ink);
+}
+
+.mapedit-editor {
+  margin: var(--sp-2) 0;
+  padding: var(--sp-3);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-md);
+  background: var(--surface-2);
+}
+
+.mapedit-label {
+  display: block;
+  margin-bottom: 4px;
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-semibold);
+  color: var(--ink-soft);
+}
+
+.mapedit-editor input,
+.mapedit-editor textarea {
+  width: 100%;
+  box-sizing: border-box;
+  font: inherit;
+  font-size: var(--fs-base);
+  padding: 6px 8px;
+  border: 1px solid var(--border-control);
+  border-radius: var(--r-sm);
+  background: var(--bg);
+  color: var(--ink);
+}
+
+.mapedit-learn {
+  margin: var(--sp-2) 0;
+  font-size: var(--fs-sm);
+  color: var(--ink);
+}
+
+.mapedit-editor .button-row {
+  margin-bottom: 0;
+}
+
+.terms-form {
+  display: grid;
+  grid-template-columns: 1fr 1fr auto;
+  align-items: end;
+  gap: var(--sp-3);
+}
+
+.terms-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.terms-item {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  padding: var(--sp-2) 0;
+  border-top: 1px solid var(--border);
+  font-size: var(--fs-base);
+}
+
+.terms-item s {
+  color: var(--ink-soft);
+}
+
+.terms-item .btn {
+  margin-left: auto;
+}

@@ -95,6 +95,10 @@ const CHANNELS = Object.freeze({
   // The operator's TV panel: which display, full screen or not (from the
   // laptop, beside an extended TV), and main -> operator pushes of the same.
   MAP_SCREEN: 'map:screen',
+  // Corrections from the operator: one edit to this meeting's map, and the
+  // spellings kept on the home server for every later map.
+  MAP_EDIT: 'map:edit',
+  MAP_TERMS: 'map:terms',
   MAP_SCREEN_GET: 'map:screenGet',
   MAP_SCREEN_STATE: 'map:screenState',
   MAP_GET: 'map:get', // pull the current map — the window opens mid-meeting

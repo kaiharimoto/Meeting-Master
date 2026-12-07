@@ -736,6 +736,19 @@ async function postLiveNow(payload, timeoutMs) {
   return res.json();
 }
 
+/** The spellings the room has corrected on the map, kept on the home server
+ *  for every later meeting. GET reads, PUT replaces, POST adds. */
+async function mapTerms(method = 'GET', terms) {
+  const what = method === 'GET' ? 'reading the map spellings' : 'saving the map spellings';
+  const res = await call(what, '/live/terms', {
+    method,
+    json: method === 'GET' ? undefined : { terms: Array.isArray(terms) ? terms : [] },
+    timeoutMs: 15000,
+  });
+  if (!res.ok) await throwHttpError(res, what);
+  return res.json();
+}
+
 /** GET /logs/tail — the last N server log lines. */
 async function getLogTail(lines = 200) {
   const res = await call('fetching the server log', '/logs/tail', {
@@ -746,4 +759,4 @@ async function getLogTail(lines = 200) {
   return res.json();
 }
 
-module.exports = { askLimitMs, uploadMeeting, getJob, postPdf, health, listJobs, getLogTail, getJobPrompt, retrySummary, getEmailPreview, getJobNames, applyJobNames, postLiveQuestions, postLiveMap, postLiveNow, getLiveConfig, postLiveWarmup, draftAnswers, __test: { lostSince, LOST_AFTER_MS, DRIVE_UPLOAD_DEADLINE_MS, DRIVE_LATE_SLACK_MS, driveTimeout, DRIVE_SLACK_MS, DRIVE_FLOOR_MS, DRIVE_JOB_CHECK_MS, recentChecks, resetHeartbeat: () => { heartbeatCache = null; } } };
+module.exports = { askLimitMs, uploadMeeting, getJob, postPdf, health, listJobs, getLogTail, getJobPrompt, retrySummary, getEmailPreview, getJobNames, applyJobNames, postLiveQuestions, postLiveMap, postLiveNow, mapTerms, getLiveConfig, postLiveWarmup, draftAnswers, __test: { lostSince, LOST_AFTER_MS, DRIVE_UPLOAD_DEADLINE_MS, DRIVE_LATE_SLACK_MS, driveTimeout, DRIVE_SLACK_MS, DRIVE_FLOOR_MS, DRIVE_JOB_CHECK_MS, recentChecks, resetHeartbeat: () => { heartbeatCache = null; } } };

@@ -89,11 +89,12 @@ suggestions arrive late or not at all:
    usual reason a mid-meeting ask runs out of time.
 
 The **meeting map** has a model of its own, **Meeting map model**, set to a
-4-bit Gemma 3 12B (`gemma3:12b`) out of the box because a whole-map rebuild on
-the summary model was too slow to be useful. Install it once on this PC:
+4-bit Gemma 4 12B (`gemma4:12b-it-q4_K_M`, about 8 GB) out of the box because
+a whole-map rebuild on the summary model was too slow to be useful. Install it
+once on this PC:
 
 ```
-ollama pull gemma3:12b
+ollama pull gemma4:12b-it-q4_K_M
 ```
 
 Then **Test the meeting map**. Blank the field to use the live model instead.

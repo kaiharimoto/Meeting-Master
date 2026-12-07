@@ -343,8 +343,8 @@ Four rules these features are built around, all learned from them not working:
   separate `LIVE_MODEL` they can thrash Ollama into unloading and reloading
   between every call, making both slow. (`normalizing` is brief CPU ffmpeg work
   and doesn't count.)
-- **The map has its own model** (`MAP_MODEL`, v0.25.0; a 4-bit `gemma3:12b` by
-  default, blank = the live model), used by both `/live/map` and `/live/now`.
+- **The map has its own model** (`MAP_MODEL`, v0.25.0; a 4-bit Gemma 4 12B,
+  `gemma4:12b-it-q4_K_M`, by default, blank = the live model), used by both `/live/map` and `/live/now`.
   The owner's call: a whole-map rebuild on the summary-sized model took long
   enough to feel broken. `/live/warmup` loads it beside the live model.
 

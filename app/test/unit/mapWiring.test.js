@@ -20,7 +20,7 @@ const { CHANNELS } = require('../../src/shared/schema');
 
 const MAP_CHANNELS = [
   'MAP_OPEN', 'MAP_CLOSE', 'MAP_PIN', 'MAP_GET', 'MAP_NOTICE', 'MAP_CAPTURE', 'MAP_NOW_WANTED',
-  'MAP_ROOM', 'MAP_SCREEN', 'MAP_SCREEN_GET',
+  'MAP_ROOM', 'MAP_SCREEN', 'MAP_SCREEN_GET', 'MAP_EDIT', 'MAP_TERMS',
 ];
 
 test('every map channel is declared, handled and exposed', () => {

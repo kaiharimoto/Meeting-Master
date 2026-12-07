@@ -27,6 +27,7 @@ import { initTheme } from './theme.js';
 import { initServerStatus } from './serverStatus.js';
 import { initActivity } from './activity.js';
 import { initTv } from './tv.js';
+import { initMapFix } from './mapFix.js';
 import { initAppUpdate } from './appUpdate.js';
 import { initCommandPalette } from './commandPalette.js';
 import { initSaveIndicator } from './saveIndicator.js';
@@ -224,6 +225,7 @@ function boot() {
   initServerStatus(ctx);
   initActivity(ctx);
   initTv(ctx);
+  initMapFix(ctx);
   initSaveIndicator();
   initShell();
   initNav(); // last: emits the initial mm:screen event to ready listeners

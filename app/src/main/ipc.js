@@ -529,6 +529,11 @@ function registerIpcHandlers(getMainWindow, hooks = {}) {
     });
   });
   handleLocal(CHANNELS.MAP_SCREEN_GET, () => mapWindow.screenState());
+  handleLocal(CHANNELS.MAP_EDIT, (edit) => liveMap.editMap(edit));
+  handleLocal(CHANNELS.MAP_TERMS, (method, terms) => {
+    const m = ['GET', 'PUT', 'POST'].includes(method) ? method : 'GET';
+    return homeClient.mapTerms(m, terms);
+  });
   mapWindow.setScreenListener(pushTo(CHANNELS.MAP_SCREEN_STATE));
   // A recording started without live transcription (switched off, or the
   // audio tap failed after the session began). The reason is the recorder's

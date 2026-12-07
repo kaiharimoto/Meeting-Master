@@ -224,13 +224,13 @@ class Settings(BaseSettings):
     # retired rather than reused (RETIRED_KEYS below).
     LIVE_MAP: bool = True
     # The meeting map's own model (both its rebuild and its Now line). A
-    # 4-bit Gemma 3 12B by default: `gemma3:12b` in Ollama's library IS the
-    # Q4_K_M build. The map rebuild writes a whole map back every ten minutes,
+    # 4-bit Gemma 4 12B by default, named by its explicit Q4_K_M tag: the
+    # plain `gemma4:12b` tag does not say which quantization it is. The map rebuild writes a whole map back every ten minutes,
     # and on the summary-sized model that answer took long enough to feel
     # broken; the map wants a quick, good-enough copyist, not the best writer.
     # Blank means "use the live model" (LIVE_MODEL, then OLLAMA_MODEL).
-    # `ollama pull gemma3:12b` on the home PC before the first meeting.
-    MAP_MODEL: str = "gemma3:12b"
+    # `ollama pull gemma4:12b-it-q4_K_M` on the home PC before the first meeting.
+    MAP_MODEL: str = "gemma4:12b-it-q4_K_M"
     # How often the whole map is rebuilt.
     LIVE_MAP_REBUILD_SEC: int = 600
     # How much of what was said since the last rebuild the laptop sends. Ten

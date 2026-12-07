@@ -92,6 +92,13 @@ let cfg = { ...DEFAULTS };
 // rebuild that works asks for it again (see rebuildTick).
 let configLoaded = false;
 let map = null; // the server's TimelineMap, or null before the first rebuild
+// The operator's corrections to this meeting's map, re-applied to every
+// rebuild: the model rebuilds from the transcript, which still has the
+// wrong word, and the operator's word has to win. The edited map is also
+// what goes back as `previous`, so the model sees the corrected form.
+// Spelling fixes are ALSO kept on the home server for later meetings
+// (/live/terms); these are this meeting's, and die with it.
+let edits = [];
 // Set by a caller that says what happened itself, for the one stop() call it
 // makes (transcriptionLost): a status from stop() in between flashed "Ended".
 let stopSilently = false;
@@ -194,6 +201,7 @@ function start() {
   configLoaded = false;
   enabled = true;
   map = null;
+  edits = [];
   now = null;
   rebuild = freshLoop();
   nowLoop = freshLoop();
@@ -399,8 +407,76 @@ async function runClosing(c) {
 /** An answer with subjects in it replaces the map; an empty one (small talk
  *  so far) does not. */
 function keepMap(result) {
-  if (result && Array.isArray(result.subjects) && result.subjects.length) map = result;
+  if (result && Array.isArray(result.subjects) && result.subjects.length) map = applyEdits(result, edits);
 }
+
+const clip = (s, n) => String(s == null ? '' : s).replace(/\s+/g, ' ').trim().slice(0, n);
+
+/**
+ * The operator's edits over a map: a title stays as the operator wrote it
+ * for the rest of the meeting (by subject id); a point the model copied
+ * forward word for word gets the operator's wording, or stays removed.
+ * A point the model rewrote since is the model's again — it said something
+ * new about it.
+ */
+function applyEdits(m, list) {
+  if (!m || !Array.isArray(m.subjects) || !list.length) return m;
+  const out = { ...m, subjects: m.subjects.map((s) => ({ ...s, points: (s.points || []).map((p) => ({ ...p })) })) };
+  for (const e of list) {
+    const s = out.subjects.find((x) => x.id === e.subject);
+    if (!s) continue;
+    if (e.field === 'title') {
+      s.title = e.to;
+      continue;
+    }
+    const i = s.points.findIndex((p) => p.text === e.from);
+    if (i < 0) continue;
+    if (e.remove) s.points.splice(i, 1);
+    else s.points[i] = { ...s.points[i], text: e.to, short: '' };
+  }
+  return out;
+}
+
+/**
+ * One correction from the operator: { subject, field: 'title' | 'point',
+ * index (for a point), text, remove }. Applied to the map at once and to
+ * every rebuild after it, and pushed to both windows.
+ */
+function editMap(edit) {
+  const e = edit && typeof edit === 'object' ? edit : {};
+  if (!map || !Array.isArray(map.subjects)) return { ok: false, error: 'There is no map to edit yet.' };
+  const at = map.subjects.findIndex((x) => x.id === e.subject);
+  if (at < 0) return { ok: false, error: 'That subject is no longer on the map.' };
+  const s = { ...map.subjects[at], points: (map.subjects[at].points || []).map((p) => ({ ...p })) };
+  const text = clip(e.text, 300);
+
+  if (e.field === 'title') {
+    if (!text) return { ok: false, error: 'A subject needs a title.' };
+    const to = clip(text, 80);
+    edits = edits.filter((x) => !(x.subject === s.id && x.field === 'title'));
+    edits.push({ subject: s.id, field: 'title', to });
+    s.title = to;
+  } else {
+    const i = Number(e.index);
+    const p = s.points[i];
+    if (!p) return { ok: false, error: 'That point is no longer on the map.' };
+    if (!e.remove && !text) return { ok: false, error: 'Remove the point instead of emptying it.' };
+    // An edit of an edit keeps the model's first wording, which is what the
+    // next rebuild copies forward.
+    const earlier = edits.find((x) => x.subject === s.id && x.field === 'point' && !x.remove && x.to === p.text);
+    const from = earlier ? earlier.from : p.text;
+    if (earlier) edits = edits.filter((x) => x !== earlier);
+    edits.push({ subject: s.id, field: 'point', from, to: text, remove: Boolean(e.remove) });
+    if (e.remove) s.points.splice(i, 1);
+    // The four-word short form was the old wording's; the TV falls back to
+    // the full text rather than show it.
+    else s.points[i] = { ...p, text, short: '' };
+  }
+  map = { ...map, subjects: map.subjects.map((x, j) => (j === at ? s : x)) };
+  push();
+  return { ok: true };
+}
+
 
 /**
  * Live transcription stopped on its own mid-meeting (whisper failing three
@@ -861,6 +937,7 @@ module.exports = {
   stop,
   idle,
   getState,
+  editMap,
   setNowWanted,
   transcriptionLost,
   // For the unit tests: drive the loops with stubbed modules and no timers.
@@ -874,5 +951,7 @@ module.exports = {
     lockHeld: () => lockToken !== null,
     nowWanted: () => nowWanted,
     constants: { MIN_NEW_CHARS, MIN_NOW_CHARS, OVERLAP_CHARS, FIRST_REBUILD_MAX_MS },
+    keepMap,
+    setMap: (m) => { map = m; edits = []; },
   },
 };

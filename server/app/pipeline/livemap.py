@@ -39,7 +39,7 @@ import httpx
 
 from ..config import Settings
 from ..models import MapPoint, MapSubject, NowLine, TimelineMap
-from . import _ollama
+from . import _ollama, mapterms
 from .extract import _live_timeout
 
 log = logging.getLogger(__name__)
@@ -2117,9 +2117,11 @@ async def run_map(
             )
     else:
         map_block = "MAP SO FAR: (empty — this is the first build of the map)"
+    terms = mapterms.load()
     head = (
         f"Attendees: {attendee_line}\n"
         f"The meeting is now at minute {up_to}.\n\n"
+        f"{mapterms.prompt_block(terms)}"
         f"{map_block}\n\n"
         f"What has been said since minute {since}: a PARTIAL, ROUGH live "
         "transcript, machine-transcribed, so names may be misspelled. [mm] "
@@ -2173,6 +2175,8 @@ async def run_map(
     ):
         raise MapAnswerError("the AI's answer held no map (it listed no usable subjects)")
     result = reconcile_map(previous, parsed, up_to, shown=shown, report=report)
+    # Held to the room's spellings, not only told them.
+    result = mapterms.apply_map(result, terms)
     if report.get("restored") or report.get("renumbered"):
         log.info(
             "Map rebuild reconciled: restored %s, renumbered %s",
@@ -2213,8 +2217,10 @@ async def run_now(
     # not how long they are.
     attendee_line = _attendee_line(attendees)
     listed = "\n".join(f'{s["id"]}: {s["title"]}' for s in subjects) or "(none yet)"
+    terms = mapterms.load()
     user_prompt = (
         f"Attendees: {attendee_line}\n\n"
+        f"{mapterms.prompt_block(terms)}"
         f"SUBJECTS ON THE MAP:\n{listed}\n\n"
         "The last few minutes, as a PARTIAL, ROUGH live transcript "
         "(machine-transcribed; names may be misspelled):\n\n"
@@ -2228,4 +2234,4 @@ async def run_now(
             model=settings.map_model,
             keep_alive=settings.live_keep_alive,
         )
-    return reconcile_now(parsed, subjects)
+    return mapterms.apply_now(reconcile_now(parsed, subjects), terms)

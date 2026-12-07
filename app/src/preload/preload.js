@@ -125,6 +125,9 @@ contextBridge.exposeInMainWorld('api', {
     fullscreen: opts && typeof opts.fullscreen === 'boolean' ? opts.fullscreen : undefined,
   }),
   mapScreenState: () => call(CHANNELS.MAP_SCREEN_GET),
+  mapEdit: (edit) => call(CHANNELS.MAP_EDIT, edit),
+  // method: 'GET' to read, 'PUT' to replace the list, 'POST' to add to it.
+  mapTerms: (method, terms) => call(CHANNELS.MAP_TERMS, method, terms),
   onMapScreen: (cb) => {
     const listener = (_e, payload) => cb(payload);
     ipcRenderer.on(CHANNELS.MAP_SCREEN_STATE, listener);
