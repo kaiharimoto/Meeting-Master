@@ -589,3 +589,57 @@ test('a decision longer than a page starts under its heading on page 1, after th
   expect(first).toContain('word0 ');
   expect((await measure(page)).over).toEqual([]);
 });
+
+// ---- Found by review, round 4 -------------------------------------------------
+
+const brokenInside = (page) => page.evaluate(() => Array.from(document.querySelectorAll('.acts td.who > div, .acts td.due > div')).flatMap((d) => {
+  const t = d.firstChild; const r = document.createRange(); const bad = []; let top = null;
+  if (/^https?:/.test(t.data)) return bad; // a link is broken wherever it must be
+  for (let i = 0; i < t.length; i += 1) {
+    r.setStart(t, i); r.setEnd(t, i + 1);
+    const y = Math.round(r.getBoundingClientRect().top);
+    if (top !== null && y !== top && !/[\s-]/.test(t.data[i - 1])) bad.push(t.data);
+    top = y;
+  }
+  return bad;
+}));
+
+test('numeric dates stay whole in their tabular figures', async ({ page }) => {
+  const data = clone(notes);
+  ['12/31/2026', '11/12/2026', '10/10/2010', '2026-12-10'].forEach((d, i) => { data.summary.actionItems[i].due = d; });
+  data.summary.actionItems.forEach((a) => { a.owner = 'Al'; });
+  for (const size of ['Letter', 'A4']) {
+    await render(page, Object.assign(clone(data), { pageSize: size }));
+    expect(await brokenInside(page)).toEqual([]);
+  }
+});
+
+test('links in Who and By do not make a long surname break, on A4 either', async ({ page }) => {
+  const data = clone(notes);
+  data.summary.actionItems[0].owner = 'https://intranet.example/teams/nursing-operations/holiday-coverage';
+  data.summary.actionItems[0].due = 'https://intranet.example/calendar/2026/12/16/holiday-coverage';
+  data.summary.actionItems[1].owner = 'Bartholomew Featherstonehaugh-Smythe';
+  data.summary.actionItems[1].due = 'Wednesday December 16, 2026';
+  for (const size of ['Letter', 'A4']) {
+    await render(page, Object.assign(clone(data), { pageSize: size }));
+    expect(await brokenInside(page)).toEqual([]);
+    expect((await measure(page)).over).toEqual([]);
+  }
+});
+
+test('a first decision longer than a page starts under its heading on page 1, in one piece per page', async ({ page }) => {
+  const data = clone(notes);
+  data.summary.decisions = [Array.from({ length: 1500 }, (_, i) => `word${i}`).join(' '), 'After the huge one.'];
+  await render(page, data);
+  const perPage = await page.evaluate(() => Array.from(document.querySelectorAll('.page')).map((pg) =>
+    pg.querySelectorAll('.sec:has(h2.h) .it, .blk .it').length));
+  const first = await page.locator('.page').first().textContent();
+  expect(first).toContain('Decided');
+  expect(first).toContain('word0 ');
+  // Never two parts of the one decision on the same page.
+  const parts = await page.evaluate(() => Array.from(document.querySelectorAll('.page')).map((pg) =>
+    Array.from(pg.querySelectorAll('.it')).filter((it) => /word\d/.test(it.textContent)).length));
+  expect(Math.max(...parts)).toBe(1);
+  expect(perPage.length).toBeGreaterThan(2);
+  expect((await measure(page)).over).toEqual([]);
+});

@@ -289,12 +289,19 @@
     // set on one line, within a cap, and never narrower than its longest
     // word, so a name or a date breaks between words only; What keeps the
     // rest, and never less than 132 px.
-    var measureCanvas = null;
-    function textWidth(text, font) {
-      measureCanvas = measureCanvas || document.createElement('canvas');
-      var c = measureCanvas.getContext('2d');
-      c.font = font;
-      return c.measureText(text).width;
+    // Measured in the page itself, so the figures are the tabular ones the
+    // dates print in (a canvas measures proportional figures, narrower).
+    var measureSpan = null;
+    function textWidth(text, font, tabular) {
+      if (!measureSpan) {
+        measureSpan = document.createElement('span');
+        measureSpan.style.cssText = 'position:absolute;left:-9999px;top:0;white-space:pre;visibility:hidden';
+        document.body.appendChild(measureSpan);
+      }
+      measureSpan.style.font = font;
+      measureSpan.style.fontVariantNumeric = tabular ? 'tabular-nums' : 'normal';
+      measureSpan.textContent = text;
+      return measureSpan.getBoundingClientRect().width;
     }
     function actionColumns(actions, paper) {
       var page = paper === PAPER.A4 ? 210 / 25.4 * 96 : 8.5 * 96;
@@ -303,20 +310,25 @@
       var PAD = 12;
       // Each column: as wide as its longest entry on one line (within its
       // cap), and its floor, the longest word, which it gives up last.
-      var fit = function (list, font, lo, hi) {
+      var fit = function (list, font, lo, hi, tabular) {
         var phrase = 0, word = 0;
         list.forEach(function (t) {
-          phrase = Math.max(phrase, textWidth(t, font));
-          // A hyphen is a place to break, as a space is.
-          t.split(/\s+|(?<=-)/).forEach(function (w) { word = Math.max(word, textWidth(w, font)); });
+          phrase = Math.max(phrase, textWidth(t, font, tabular));
+          // A hyphen is a place to break, as a space is. A word wider than
+          // the cap (a pasted link) is broken whatever the width, so it does
+          // not set the floor.
+          t.split(/\s+|(?<=-)/).forEach(function (w) {
+            var ww = textWidth(w, font, tabular);
+            if (ww <= hi) word = Math.max(word, ww);
+          });
         });
-        // Two pixels over the measure: the canvas and the page round apart,
-        // and the page sets dates in tabular figures, which the canvas cannot.
+        // Two pixels over the measure, for rounding between the measure and
+        // the laid-out line.
         var floor = Math.ceil(Math.max(lo, Math.min(word, hi)) + PAD + 2);
         return { want: Math.max(floor, Math.ceil(Math.min(hi, phrase) + PAD + 2)), floor: floor };
       };
-      var a = fit(actions.map(function (x) { return x.owner || '—'; }), '600 ' + BODY, 72, 190);
-      var b = fit(actions.map(function (x) { return x.due || '—'; }), '400 ' + BODY, 56, 150);
+      var a = fit(actions.map(function (x) { return x.owner || '—'; }), '600 ' + BODY, 72, 190, false);
+      var b = fit(actions.map(function (x) { return x.due || '—'; }), '400 ' + BODY, 56, 150, true);
       var room = table - 30 - 132;
       var who = a.want, due = b.want;
       var excess = who + due - room;
@@ -682,7 +694,7 @@
           if (o && hgt <= areaH) newPage(b.kicker || kicker);
         }
 
-        var box = start(b.head), n = 0, mine = [], prev = null;
+        var box = start(b.head), n = 0, mine = [], prev = null, cutHere = false;
         var queue = b.items.slice();
         while (queue.length) {
           var it = queue.shift();
@@ -696,19 +708,25 @@
               n += 1;
               mine.push(box.lastElementChild.outerHTML);
               prev = null;
+              cutHere = true;
               continue;
             }
           }
           if (over()) {
             box.lastElementChild.remove();
-            // Never a heading alone, or one item under it, at a page's foot.
-            if (n <= 1 && !fresh) {
+            // Never a heading alone, or one item under it, at a page's foot;
+            // unless that item was cut here on purpose, being taller than a page.
+            if (n <= 1 && !fresh && !cutHere) {
               drop(box);
               cont();
               box = start(b.head);
               mine.forEach(function (m) { box.insertAdjacentHTML('beforeend', m); });
             } else if (n > 0) {
               prev = box;
+              // A list that ends in a part cut on purpose is not re-balanced
+              // with the next page (below): the cut stands.
+              if (cutHere) prev.setAttribute('data-cut', '');
+              cutHere = false;
               cont();
               box = start(contHead());
               n = 0;
@@ -737,7 +755,9 @@
           return Array.prototype.filter.call(el.children, function (c) { return !c.matches('.rail'); });
         };
         var head0 = function () { return real(box)[0] || null; };
-        if (prev && n === 1 && real(prev).length >= 3) {
+        if (prev && prev.hasAttribute('data-cut')) {
+          // Left as cut.
+        } else if (prev && n === 1 && real(prev).length >= 3) {
           var moved = real(prev)[real(prev).length - 1];
           box.insertBefore(moved, head0());
           if (over()) prev.appendChild(moved);
