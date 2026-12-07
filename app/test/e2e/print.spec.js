@@ -551,3 +551,41 @@ test('an emphasis marker without its pair is dropped, not printed', async ({ pag
   await render(page, data);
   expect(await page.locator('.overview').textContent()).toBe('The plan was approved. Alice ships it.');
 });
+
+test('the action columns are one size for the whole document, and a short date keeps to one line', async ({ page }) => {
+  await render(page, notes);
+  // The board's sample: "Mon Dec 7" and "Priya Natarajan" each on one line.
+  const lines = await page.evaluate(() => Array.from(document.querySelectorAll('.acts td.who > div, .acts td.due > div'))
+    .map((d) => Math.round(d.getBoundingClientRect().height / 29.34375)));
+  expect(Math.max(...lines)).toBe(1);
+  // A long list over several pages: every page's table has the same columns.
+  const data = clone(notes);
+  data.summary.actionItems = Array.from({ length: 24 }, (_, i) => ({
+    task: `Task ${i + 1}: follow up on the staffing plan for unit ${i + 1} with the charge nurse and report back.`,
+    owner: ['Dana Okafor', 'Priya Natarajan', 'Tom Reyes'][i % 3], due: ['Dec 10', 'Mon Dec 7', 'Jan 5'][i % 3], priority: 'normal',
+  }));
+  await render(page, data);
+  const widths = await page.evaluate(() => Array.from(document.querySelectorAll('.acts')).map((t) =>
+    Array.from(t.querySelectorAll('thead th')).map((th) => Math.round(th.getBoundingClientRect().width)).join(',')));
+  expect(widths.length).toBeGreaterThan(1);
+  expect(new Set(widths).size).toBe(1);
+  // A link as an owner leaves What its room, and the Urgent mark whole.
+  const odd = clone(notes);
+  odd.summary.actionItems[0].owner = 'https://intranet.example/teams/nursing-operations/holiday-coverage';
+  await render(page, odd);
+  const what = await page.locator('.acts thead th').nth(1).evaluate((th) => th.getBoundingClientRect().width);
+  expect(what).toBeGreaterThanOrEqual(132);
+  const badge = await page.locator('.acts .hi').first().evaluate((b) => b.getClientRects().length);
+  expect(badge).toBe(1);
+});
+
+test('a decision longer than a page starts under its heading on page 1, after the short ones', async ({ page }) => {
+  const data = clone(notes);
+  data.summary.decisions = ['Short decision first.', Array.from({ length: 450 }, (_, i) => `word${i}`).join(' '), 'After the huge one.'];
+  await render(page, data);
+  const first = await page.locator('.page').first().textContent();
+  expect(first).toContain('Decided');
+  expect(first).toContain('Short decision first.');
+  expect(first).toContain('word0 ');
+  expect((await measure(page)).over).toEqual([]);
+});

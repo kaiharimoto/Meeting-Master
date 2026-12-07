@@ -283,6 +283,61 @@
       return '<h2 class="h">' + esc(title) + (n != null && n !== '' ? ' <span class="n">' + esc(n) + '</span>' : '') + '</h2>';
     }
 
+    // The actions table's Who and By columns, one size for the whole
+    // document (each page lays out its own table, so the widths must not come
+    // from the content of one page). Each is as wide as its longest entry
+    // set on one line, within a cap, and never narrower than its longest
+    // word, so a name or a date breaks between words only; What keeps the
+    // rest, and never less than 132 px.
+    var measureCanvas = null;
+    function textWidth(text, font) {
+      measureCanvas = measureCanvas || document.createElement('canvas');
+      var c = measureCanvas.getContext('2d');
+      c.font = font;
+      return c.measureText(text).width;
+    }
+    function actionColumns(actions, paper) {
+      var page = paper === PAPER.A4 ? 210 / 25.4 * 96 : 8.5 * 96;
+      var table = page - 2 * 72 - 174;
+      var BODY = '18.6667px "AHMC Sans"';
+      var PAD = 12;
+      // Each column: as wide as its longest entry on one line (within its
+      // cap), and its floor, the longest word, which it gives up last.
+      var fit = function (list, font, lo, hi) {
+        var phrase = 0, word = 0;
+        list.forEach(function (t) {
+          phrase = Math.max(phrase, textWidth(t, font));
+          // A hyphen is a place to break, as a space is.
+          t.split(/\s+|(?<=-)/).forEach(function (w) { word = Math.max(word, textWidth(w, font)); });
+        });
+        // Two pixels over the measure: the canvas and the page round apart,
+        // and the page sets dates in tabular figures, which the canvas cannot.
+        var floor = Math.ceil(Math.max(lo, Math.min(word, hi)) + PAD + 2);
+        return { want: Math.max(floor, Math.ceil(Math.min(hi, phrase) + PAD + 2)), floor: floor };
+      };
+      var a = fit(actions.map(function (x) { return x.owner || '—'; }), '600 ' + BODY, 72, 190);
+      var b = fit(actions.map(function (x) { return x.due || '—'; }), '400 ' + BODY, 56, 150);
+      var room = table - 30 - 132;
+      var who = a.want, due = b.want;
+      var excess = who + due - room;
+      if (excess > 0) {
+        // First the slack above each floor, shared in proportion…
+        var slack = (who - a.floor) + (due - b.floor);
+        var take = Math.min(excess, slack);
+        if (slack > 0) {
+          who = Math.max(a.floor, who - Math.ceil(take * (who - a.floor) / slack));
+          due = Math.max(b.floor, due - Math.ceil(take * (due - b.floor) / slack));
+        }
+        // …and only then the floors themselves.
+        if (who + due > room) {
+          var k = room / (who + due);
+          who = Math.floor(who * k);
+          due = Math.floor(due * k);
+        }
+      }
+      return { who: who, due: due };
+    }
+
     function buildBlocks(data, geom) {
       var d = data.details || {};
       var title = (d.title || '').trim() || 'Untitled meeting';
@@ -345,7 +400,11 @@
       }
       if (actions.length) {
         blocks.push({ head: H('Actions', actions.length), flow: true,
-          open: '<table class="acts"><thead><tr><th class="mk"></th><th>What</th><th class="who">Who</th><th class="due">By</th></tr></thead><tbody data-items></tbody></table>',
+          open: (function () {
+            var w = actionColumns(actions, geom);
+            return '<table class="acts"><colgroup><col style="width:30px"><col><col style="width:' + w.who + 'px"><col style="width:' + w.due + 'px"></colgroup>' +
+              '<thead><tr><th class="mk"></th><th>What</th><th class="who">Who</th><th class="due">By</th></tr></thead><tbody data-items></tbody></table>';
+          })(),
           items: actions.map(function (a) {
             // A task longer than a page is cut at a word; its owner, date and
             // mark go with the first part.
@@ -628,6 +687,18 @@
         while (queue.length) {
           var it = queue.shift();
           box.insertAdjacentHTML('beforeend', it);
+          // An item taller than any page has to be cut anyway: cut it here,
+          // so it does not carry its heading off to the next page.
+          if (over() && !fresh && box.lastElementChild.getBoundingClientRect().height > areaH) {
+            var here = splitToFit(box.lastElementChild);
+            if (here) {
+              queue.unshift(here);
+              n += 1;
+              mine.push(box.lastElementChild.outerHTML);
+              prev = null;
+              continue;
+            }
+          }
           if (over()) {
             box.lastElementChild.remove();
             // Never a heading alone, or one item under it, at a page's foot.

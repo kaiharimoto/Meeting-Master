@@ -413,6 +413,7 @@ h2.h .n:first-of-type::before {
 
 .acts {
   width: 100%;
+  table-layout: fixed;
   border-collapse: collapse;
   font: 400 var(--fs-body) / var(--L) var(--sans);
   margin-bottom: calc(var(--h) / 2);
@@ -435,25 +436,19 @@ h2.h .n:first-of-type::before {
   background: linear-gradient(var(--hair), var(--hair)) bottom / 100% 1px no-repeat;
 }
 
-/* The table sizes its columns to their content: Who and By wrap only at
-   spaces and hyphens, so no column is narrower than its longest word, and
-   What, which can break anywhere, gives way. (Fixed widths kept names whole
-   only up to a guess, then broke "Wednesday" mid-word.) */
+/* Fixed columns, sized once for the whole document (print.html,
+   actionColumns): Who and By hold their longest word, so they break between
+   words; only a word wider than its column's cap (a pasted link) is broken. */
 .acts td.who {
   font-weight: 600;
-  min-width: 96px;
 }
 
 .acts td.due {
-  min-width: 72px;
   font-variant-numeric: tabular-nums;
 }
 
-/* A net for a token no column could hold (a pasted link): the cell's content
-   is capped, and only a word wider than the cap is broken. */
 .acts td.who > div,
 .acts td.due > div {
-  max-width: 190px;
   overflow-wrap: break-word;
 }
 
@@ -476,6 +471,7 @@ h2.h .n:first-of-type::before {
 
 .acts .hi {
   display: inline-block;
+  white-space: nowrap;
   margin-left: 6px;
   padding: 3px 5px;
   border-radius: 2px;
