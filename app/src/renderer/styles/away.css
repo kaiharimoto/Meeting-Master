@@ -31,6 +31,12 @@
   top: 0;
   display: grid;
   grid-template-columns: minmax(0, 1fr) 576px;
+  /* One row, exactly the stage's height. Left to grow (the default), the row
+     took the map's whole content height: the column ran past the bottom of
+     the TV, the fit measured a body as tall as the map and never folded or
+     shortened anything, and every new chapter landed below the screen — on
+     the TV the map looked frozen (the owner's meeting of 2026-12-10). */
+  grid-template-rows: minmax(0, 1fr);
   transform-origin: 0 0;
   background: #ffffff;
 }
@@ -39,6 +45,8 @@
   position: relative;
   width: 576px;
   height: 100%;
+  min-height: 0;
+  overflow: hidden;
   transform: none;
   border-left: 2px solid #d6d8dd;
 }

@@ -1328,3 +1328,25 @@ test("only the owner's name, before a comma and capitalised, names them", async 
   expect(texts).toContain('Kim, Ward Manager: Post the Ward 5 rota');
   expect(texts).toContain('Raj from pharmacy: Check the pharmacy stock');
 });
+
+// The owner's meeting of 2026-12-10: on the room screen the map column grew
+// to its content's height (the grid row was unbounded), so the fit always
+// found room, nothing folded, and each new chapter went in below the TV's
+// edge — the map looked frozen. The column is the screen's height, and the
+// current chapter is on it.
+test('on the room screen a long meeting is fitted to the TV, newest chapter in view', async ({ page }) => {
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await page.addInitScript(() => localStorage.setItem('notation.room.v1', '1'));
+  await boot(page, state({ map: longMeeting(), now: null }));
+  await expect(page.locator('body')).toHaveClass(/room/);
+  const col = await page.locator('#map-col').boundingBox();
+  expect(col.height).toBeLessThanOrEqual(1080);
+  const cur = await page.locator('.ch.cur').boundingBox();
+  expect(cur.y + cur.height).toBeLessThanOrEqual(1080);
+  await expect(page.locator('.ch.cur .ttl')).toHaveText('Subject number 23');
+  const fit = await page.evaluate(() => ({
+    body: document.getElementById('map-body').clientHeight,
+    inner: document.getElementById('map-inner').offsetHeight,
+  }));
+  expect(fit.inner).toBeLessThanOrEqual(fit.body);
+});
