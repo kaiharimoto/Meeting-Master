@@ -107,12 +107,17 @@
   display: grid;
   grid-template-columns: 1fr auto;
   gap: 4px 16px;
-  align-items: center;
+  /* One baseline across the header: the lockup's lettering sits on the
+     bottom edge of its file, so the product name and the minutes stand on
+     the same line as "AHMC Healthcare" (centring them left the name 5 px
+     high on the whole screen, which the owner saw). */
+  align-items: baseline;
+  align-content: center;
 }
 
 .brand {
   display: flex;
-  align-items: center;
+  align-items: baseline;
   gap: 18px;
   min-width: 0;
 }
@@ -617,4 +622,66 @@
   .map-ctl {
     transition: none;
   }
+}
+
+/* ---- Named stretches (v0.27.0) ---------------------------------------------
+   When a long meeting outgrows the screen, its oldest part folds into the
+   stretches the map model named, one line each and in order, so the flow of
+   the meeting stays on screen at a glance. Each line: the name, its time span
+   and how many subjects, and what was decided, left open and handed out. */
+.strs {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.ch.str {
+  padding-bottom: 12px;
+}
+
+.ch.str .tm {
+  color: var(--tv-muted);
+}
+
+.ch.str .body {
+  gap: 2px;
+}
+
+.sname {
+  margin: 0;
+  font-size: var(--fs-tv-m);
+  line-height: 1.2;
+  color: var(--tv-ink);
+}
+
+.sspan {
+  margin: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 14px;
+  font-size: var(--fs-tv-xs);
+  line-height: 1.2;
+  color: var(--tv-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.sc {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-weight: 600;
+  color: var(--tv-ink2);
+}
+
+.sc .mk {
+  width: calc(24px * var(--tv-scale));
+  height: calc(24px * var(--tv-scale));
+}
+
+/* The stop is a bar the height of the line: a stretch, not a moment. */
+.ch.str .dot {
+  border-radius: 2px;
+  height: auto;
+  bottom: 18px;
 }

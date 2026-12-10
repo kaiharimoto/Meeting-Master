@@ -1350,3 +1350,110 @@ test('on the room screen a long meeting is fitted to the TV, newest chapter in v
   }));
   expect(fit.inner).toBeLessThanOrEqual(fit.body);
 });
+
+// ---- v0.27.0: named stretches, and the whole screen after the first hour ----
+
+/** The two-hour meeting with the stretches the map model named. */
+function namedMeeting() {
+  const m = longMeeting();
+  m.stretches = [0, 20, 40, 60, 80, 100].map((at, i) => ({ at, name: `Stretch number ${i + 1}` }));
+  return m;
+}
+
+test('a long meeting folds into its named stretches, one line each, in order', async ({ page }) => {
+  await boot(page, state({ map: namedMeeting(), now: null }));
+  const names = await page.locator('.strs .sname').allTextContents();
+  expect(names.length).toBeGreaterThan(1);
+  expect(names[0]).toBe('Stretch number 1');
+  // In order, each once.
+  expect([...new Set(names)]).toEqual(names);
+  expect(names).toEqual([...names].sort());
+  // No single "Earlier" line beside them.
+  await expect(page.locator('.folded')).toHaveCount(0);
+  // The stretch lines count their decisions; the "Not shown" line does not
+  // count them again.
+  const counted = await page.locator('.strs .sc').allTextContents();
+  expect(counted.length).toBeGreaterThan(0);
+  const unshown = await page.locator('.unshown').count() ? await page.locator('.unshown span[aria-hidden]').textContent() : '';
+  const folded = await page.locator('.strs li').count();
+  expect(unshown).not.toMatch(new RegExp(`${folded * 1} decided`));
+  // The current chapter is still on screen.
+  await expect(page.locator('.ch.cur .ttl')).toHaveText('Subject number 23');
+});
+
+test('a map without stretches (an older home server) still folds into one line', async ({ page }) => {
+  await boot(page, state({ map: longMeeting(), now: null }));
+  await expect(page.locator('.folded')).toHaveCount(1);
+  await expect(page.locator('.strs')).toHaveCount(0);
+});
+
+async function bootRoom(page, minutes, { full = null } = {}) {
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await page.clock.install({ time: NINE + minutes * 60000 });
+  await page.addInitScript((f) => {
+    localStorage.setItem('notation.room.v1', '1');
+    if (f !== null) localStorage.setItem('notation.room.full.v1', f);
+  }, full);
+}
+
+test('for the first hour the room screen keeps who is away beside the map', async ({ page }) => {
+  await bootRoom(page, 50);
+  await boot(page, state({ map: namedMeeting() }));
+  await expect(page.locator('body')).not.toHaveClass(/\bfull\b/);
+  await expect(page.locator('#away')).toBeVisible();
+  await expect(page.locator('#map-focus')).toBeHidden();
+});
+
+test('after the first hour the map takes the whole screen, the current subject on the right', async ({ page }) => {
+  await bootRoom(page, 75);
+  await boot(page, state({ map: namedMeeting(), now: null }));
+  await expect(page.locator('body')).toHaveClass(/\bfull\b/);
+  await expect(page.locator('#away')).toBeHidden();
+  const col = await page.locator('#map-col').boundingBox();
+  expect(col.width).toBeGreaterThan(1900);
+  const focus = page.locator('#map-focus');
+  await expect(focus.locator('.ft')).toHaveText('Subject number 23');
+  // Said once: the timeline leaves the current chapter to the right side.
+  await expect(page.locator('.ch.cur')).toBeHidden();
+  // The timeline fits its two columns: nothing runs off to the right.
+  const fit = await page.evaluate(() => {
+    const el = document.getElementById('map-inner');
+    return el.scrollWidth <= el.clientWidth + 1;
+  });
+  expect(fit).toBe(true);
+  // Nothing under the board's 24 px.
+  const min = await page.evaluate(() => ([...document.querySelectorAll('#map-col *')]
+    .filter((e) => e.offsetParent && !e.closest('.vh') && [...e.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim()))
+    .map((e) => [parseFloat(getComputedStyle(e).fontSize), e.className + ':' + e.textContent.slice(0, 30)])
+    .sort((a, b) => a[0] - b[0])[0]));
+  expect(min[0], min[1]).toBeGreaterThanOrEqual(24);
+});
+
+test('the TV screen page can keep the tracker beside the map after the hour', async ({ page }) => {
+  await bootRoom(page, 75, { full: '0' });
+  await boot(page, state({ map: namedMeeting() }));
+  await expect(page.locator('body')).not.toHaveClass(/\bfull\b/);
+  await expect(page.locator('#away')).toBeVisible();
+});
+
+test('the header stands on one baseline: lockup lettering, product name and minutes', async ({ page }) => {
+  await bootRoom(page, 75);
+  await boot(page, state({ map: namedMeeting() }));
+  const y = await page.evaluate(() => {
+    const img = document.querySelector('.mh .lockup').getBoundingClientRect();
+    const base = (el) => {
+      const r = document.createRange();
+      r.selectNodeContents(el);
+      const box = r.getBoundingClientRect();
+      const cs = getComputedStyle(el);
+      // The text's baseline: its box bottom less the face's descent.
+      const c = document.createElement('canvas').getContext('2d');
+      c.font = `${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
+      const m = c.measureText(el.textContent);
+      return box.top + (box.height + m.fontBoundingBoxAscent - m.fontBoundingBoxDescent) / 2;
+    };
+    return { lockup: img.bottom, name: base(document.querySelector('.mh .brand b')), minutes: base(document.getElementById('map-elapsed')) };
+  });
+  expect(Math.abs(y.name - y.lockup)).toBeLessThanOrEqual(2);
+  expect(Math.abs(y.minutes - y.lockup)).toBeLessThanOrEqual(2);
+});

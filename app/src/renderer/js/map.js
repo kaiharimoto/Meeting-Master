@@ -39,6 +39,11 @@ const NOW_KEY = 'meetingmaster.map.now.v1';
 // Room screen: who is away beside the map, as one 1920x1080 TV board.
 const ROOM_KEY = 'notation.room.v1';
 const ROOM_WIDTH = 1920;
+// After the first hour the map takes the whole TV (the owner's call after the
+// meeting of 2026-12-10): the meeting so far on the left, the subject being
+// discussed now on the right. The TV screen page can turn it off ('0').
+const FULL_KEY = 'notation.room.full.v1';
+const FULL_AFTER_MIN = 60;
 // A Now line older than this reads as "Last heard", muted.
 const STALE_NOW_MIN = 6;
 // The main window's Text size and contrast (themeBoot.js has the contract).
@@ -68,9 +73,22 @@ const els = {
   room: document.getElementById('map-room'),
   roomStage: document.getElementById('room-stage'),
   away: document.getElementById('away'),
+  focus: document.getElementById('map-focus'),
 };
 
 let roomOn = false;
+// The whole-screen map: on from the first map after an hour, for the rest of
+// that meeting. `fullFor` is the meeting it was turned on for.
+let fullOn = false;
+let fullFor = 0;
+
+/** Does the map fit the room it has? In the column, by height; on the whole
+ *  screen the timeline flows down two columns of a fixed height, and what
+ *  does not fit makes a third, off to the right. */
+function fitsNow() {
+  if (fullOn) return els.inner.scrollWidth <= els.inner.clientWidth + 1;
+  return els.inner.offsetHeight <= room();
+}
 
 let current = { map: null, now: null, status: null, live: false, startedAt: 0, nextRebuildAt: 0 };
 let showNow = true;
@@ -276,9 +294,52 @@ function unshownHTML(n) {
   );
 }
 
+/**
+ * The folded chapters as the meeting's own stretches, one line each, named by
+ * the map model (MapStretch, from v0.27.0): the oldest part of the meeting
+ * stays in order at a glance instead of becoming one "Earlier" line. Each
+ * line has its time span, how many subjects, and what was decided, left open
+ * and handed out there. '' when the map has no stretches (an older home
+ * server), and foldHTML's one line stands instead.
+ */
+function stretchHTML(chapters, folded, stretches, unitPts) {
+  if (!folded || !Array.isArray(stretches) || !stretches.length) return '';
+  const starts = stretches
+    .filter((st) => st && st.name)
+    .map((st) => ({ at: Number(st.at) || 0, name: String(st.name) }))
+    .sort((a, b) => a.at - b.at);
+  if (!starts.length) return '';
+  const groups = [];
+  for (let i = 0; i < folded; i += 1) {
+    let k = 0;
+    while (k + 1 < starts.length && starts[k + 1].at <= chapters[i].m) k += 1;
+    const last = groups[groups.length - 1];
+    if (last && last.k === k) last.members.push(i);
+    else groups.push({ k, members: [i] });
+  }
+  const rows = groups.map(({ k, members }) => {
+    const first = chapters[members[0]];
+    const end = chapters[members[members.length - 1] + 1];
+    const titles = [...new Set(members.map((i) => chapters[i].s.title))];
+    const n = { d: 0, q: 0, a: 0 };
+    members.forEach((i) => (unitPts[i] || []).forEach((p) => {
+      if (p.k in n) n[p.k] += 1;
+    }));
+    const counts = ['d', 'q', 'a'].filter((x) => n[x])
+      .map((x) => `<span class="sc">${marker(x)}${n[x]}</span>`).join('');
+    const span = `${clock(first.m)}–${clock(end ? end.m : first.m)}`;
+    const many = titles.length === 1 ? '1 subject' : `${titles.length} subjects`;
+    return `<li class="ch str"><div class="when"><span class="tm">${clock(first.m)}</span></div>` +
+      `<div class="body"><p class="sname">${esc(starts[k].name)}</p>` +
+      `<p class="sspan"><span>${esc(span)} · ${esc(many)}</span>${counts}</p>` +
+      `<span class="vh">${esc(titles.join(', '))}.</span></div><span class="dot" aria-hidden="true"></span></li>`;
+  }).join('');
+  return `<ol class="strs">${rows}</ol>`;
+}
+
 function timelineHTML(v) {
-  const { chapters, ptsFor, cur, shortened, folded, byId, unlinked, loose, compactFold, unshown } = v;
-  const fold = foldHTML(chapters, folded, compactFold);
+  const { chapters, ptsFor, cur, shortened, folded, byId, unlinked, loose, compactFold, unshown, stretched } = v;
+  const fold = stretched || foldHTML(chapters, folded, compactFold);
   const rows = chapters
     .map((c, i) => {
       if (i < folded) return '';
@@ -378,17 +439,21 @@ function drawMap(map, held = null) {
     tight,
   });
   const ptsFor = (i) => unitPts[i].filter((p) => !hidden.has(p));
-  const unshown = () => {
+  // The stretch lines count what their chapters held; the "Not shown" line
+  // then counts only what was left out of chapters still on screen.
+  const stretched = () => stretchHTML(chapters, folded, map && map.stretches, unitPts);
+  const unshown = (lines) => {
     const n = { d: 0, q: 0, a: 0 };
     unitPts.forEach((pts, i) =>
       pts.forEach((p) => {
-        if (p.k in n && (i < folded || hidden.has(p))) n[p.k] += 1;
+        if (p.k in n && (i < folded ? !lines : hidden.has(p))) n[p.k] += 1;
       })
     );
     return n;
   };
   const draw = () => {
-    const view = { chapters, ptsFor, cur, shortened, folded, byId, unlinked, loose, compactFold: 0, unshown: unshown() };
+    const lines = stretched();
+    const view = { chapters, ptsFor, cur, shortened, folded, byId, unlinked, loose, compactFold: 0, unshown: unshown(lines), stretched: lines };
     els.inner.innerHTML = timelineHTML(view);
     els.inner.classList.toggle('tight', tight);
     // Long titles ran the fold line to six lines of the smallest type, room
@@ -398,11 +463,11 @@ function drawMap(map, held = null) {
       const fold = els.inner.querySelector('.folded');
       return fold && fold.offsetHeight > 3.5 * parseFloat(getComputedStyle(fold).lineHeight);
     };
-    for (let level = 1; level <= 2 && tooLong(); level += 1) {
+    for (let level = 1; level <= 2 && !lines && tooLong(); level += 1) {
       els.inner.innerHTML = timelineHTML({ ...view, compactFold: level });
     }
   };
-  const fits = () => els.inner.offsetHeight <= room();
+  const fits = fitsNow;
   if (held) {
     // The fit already made for this map, drawn again as it was.
     const put = (set, keys) => keys.forEach((k) => byKey.has(k) && set.add(byKey.get(k)));
@@ -730,6 +795,59 @@ function emptyMessage() {
   return 'The map appears here during a recording with Live transcript on.';
 }
 
+/**
+ * The whole screen's right-hand side: the subject being discussed now, large,
+ * with every point the map holds for it written out in full. The timeline on
+ * the left leaves that chapter out (CSS), so it is said once.
+ */
+function renderFocus() {
+  if (!els.focus) return;
+  const { chapters, byId } = chaptersOf(current.map);
+  const c = fullOn ? chapters[chapters.length - 1] : null;
+  els.focus.hidden = !c;
+  if (!c) {
+    els.focus.innerHTML = '';
+    return;
+  }
+  const others = chapters.filter((v) => v.s.id === c.s.id && v !== c).map((v) => clock(v.m));
+  const back = c.back
+    ? `<svg class="back" viewBox="0 0 32 32" role="img" aria-label="back to">${BACK_PATH}</svg>`
+    : '';
+  els.focus.innerHTML =
+    `<p class="fk">Discussing since ${esc(clock(c.m))}</p>` +
+    `<h2 class="ft">${back}${esc(c.s.title)}</h2>` +
+    (others.length ? `<p class="fa">Also at ${esc(others.join(', '))}</p>` : '') +
+    pointsOf(c.s).map((p) => pointHTML(p, false, byId)).join('');
+}
+
+/** Turn the whole-screen map on once the meeting is an hour old, with a new
+ *  map (so the screen changes once, with the map), or at most five minutes
+ *  later if no map arrives. Off again for a new meeting or with the room. */
+function decideFull({ withMap = false } = {}) {
+  let want = false;
+  try {
+    want = localStorage.getItem(FULL_KEY) !== '0';
+  } catch {
+    want = true;
+  }
+  const started = current.startedAt;
+  if (!roomOn || !want || !started) {
+    fullOn = false;
+  } else if (fullFor !== started) {
+    fullOn = false;
+    // Only during the meeting: a map from a meeting that has ended stays as
+    // it was left.
+    const age = (Date.now() - started) / 60000;
+    if (current.live && hasMap() && (age >= FULL_AFTER_MIN + 5 || (withMap && age >= FULL_AFTER_MIN))) {
+      fullOn = true;
+      fullFor = started;
+    }
+  } else {
+    fullOn = true;
+  }
+  document.body.classList.toggle('full', fullOn);
+}
+
 function renderNow() {
   const now = current.now;
   els.col.dataset.now = showNow ? 'on' : 'off';
@@ -821,7 +939,7 @@ function fitStage() {
  * stands; it is known to fit.
  */
 function fitWithKey(map) {
-  const fits = () => els.inner.offsetHeight <= room();
+  const fits = fitsNow;
   let plan = drawMap(map);
   const first = legendHTML(els.inner);
   els.legend.innerHTML = first;
@@ -875,6 +993,7 @@ function frameKey() {
     showNow,
     current.startedAt,
     roomOn,
+    fullOn,
   ]);
 }
 
@@ -888,17 +1007,21 @@ function fitHeld(map) {
     els.legend.innerHTML = held.legend;
     reserve = 0;
     drawMap(map, held.plan);
-    if (els.inner.offsetHeight <= room()) return;
+    if (fitsNow()) return;
   }
-  reserve = current.live ? tallest.px - nowPx : 0;
+  // The Now line spans the foot of the whole screen, below both halves: no
+  // room to set aside in the timeline's height there.
+  reserve = current.live && !fullOn ? tallest.px - nowPx : 0;
   const fitted = fitWithKey(map);
   reserve = 0;
   held = { key, ...fitted };
 }
 
 function render() {
+  decideFull();
   fitStage();
-  if (roomOn) relayoutAway();
+  if (roomOn && !fullOn) relayoutAway();
+  renderFocus();
   renderHeader();
   renderStatus();
   renderNow();
@@ -918,7 +1041,9 @@ function render() {
 
 function applyState(payload) {
   if (!payload) return;
+  const newMap = payload.map && payload.map !== current.map;
   current = { ...current, ...payload };
+  if (newMap) decideFull({ withMap: true });
   render();
 }
 
@@ -1083,6 +1208,13 @@ function init() {
   window.addEventListener('storage', (e) => {
     // The operator's TV panel turns the Who's-away layout on and off from
     // the main window.
+    if (e.key === FULL_KEY) {
+      // Turned off: back to the tracker now. Turned on past the hour: now.
+      fullFor = 0;
+      decideFull({ withMap: true });
+      render();
+      return;
+    }
     if (e.key === ROOM_KEY) {
       const want = stored(ROOM_KEY, false);
       if (want !== roomOn) {
@@ -1112,7 +1244,9 @@ function init() {
     renderNow();
     // "Now" turning into "Last heard" can rewrap the line, and the map
     // below was fitted to the height it had.
-    if (els.nowTitle.textContent !== before) render();
+    const wasFull = fullOn;
+    decideFull();
+    if (els.nowTitle.textContent !== before || fullOn !== wasFull) render();
   }, 20000);
 
   if (api.onMapState) api.onMapState(applyState);

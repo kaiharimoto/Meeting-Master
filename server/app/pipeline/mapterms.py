@@ -123,6 +123,8 @@ def apply_map(m: TimelineMap, terms: list[dict]) -> TimelineMap:
             p.text = apply_text(p.text, terms)
             p.short = apply_text(p.short, terms)
             p.who = apply_text(p.who, terms)
+    for st in m.stretches:
+        st.name = apply_text(st.name, terms)
     return m
 
 

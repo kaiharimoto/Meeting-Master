@@ -575,7 +575,9 @@ def _context_needs(values: dict, saved) -> list[tuple[str, int, int]]:
                         "LIVE_MAP_REBUILD_NUM_PREDICT", saved.LIVE_MAP_REBUILD_NUM_PREDICT
                     )
                 ),
-                map_input,
+                # The stretches' instructions (v0.27.0) went past the slack the
+                # shared overhead left the map's longer system prompt.
+                map_input + livemap.STRETCH_PROMPT_TOKENS,
             ),
         )
     return [
@@ -942,7 +944,7 @@ async def setup_live_map_test(body: LiveMapTestBody) -> dict:
         overrides["LIVE_TIMEOUT_SEC"] = max(15, min(600, int(body.liveTimeoutSec)))
     if body.liveMapRebuildNumPredict:
         overrides["LIVE_MAP_REBUILD_NUM_PREDICT"] = max(
-            512, min(4096, int(body.liveMapRebuildNumPredict))
+            512, min(8192, int(body.liveMapRebuildNumPredict))
         )
     if overrides:
         settings = settings.model_copy(update=overrides)

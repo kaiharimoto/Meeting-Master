@@ -162,7 +162,15 @@ the code, not the test.
      a fourth decision (or two subjects merging) does retire the oldest. Without rule 2
      (a reused id on an unrelated subject is a NEW subject), a new subject
      overwrites an old one, the map stops growing, and it looks like it is
-     working the whole time. The map runs on its own Ollama model,
+     working the whole time. Rule 9 (v0.27.0, `merge_stretches`): the
+     stretches — named runs of subjects that the TV folds old chapters into
+     when it runs out of room — keep their names; only the last, still-growing
+     one may be renamed. Without it the folded history renames itself every ten
+     minutes. Stretches put the rebuild answer at 4222 tokens, so
+     `LIVE_MAP_REBUILD_NUM_PREDICT` is 4352; a home PC that saved 4096 cuts the
+     answer off and the map freezes. After an hour, in room mode and while
+     live, the map takes the whole TV (`body.full`); the timeline fit there
+     measures columns, not height. The map runs on its own Ollama model,
      `MAP_MODEL` (from v0.25.0; a 4-bit Gemma 4 12B, `gemma4:12b-it-q4_K_M`, by
      default, blank = the live model), still through `_ollama` and never `_provider`.
      The operator can correct the map (TV screen page → Fix the meeting map);

@@ -17,6 +17,9 @@ import { saveTextAs } from './saveText.js';
 import { showToast } from './toast.js';
 
 const ROOM_KEY = 'notation.room.v1';
+// After the first hour of a meeting the map takes the whole TV (map.js). On
+// unless turned off: '0' off.
+const FULL_KEY = 'notation.room.full.v1';
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s == null ? '' : s)
@@ -64,6 +67,16 @@ function renderScreen() {
   }
   $('tv-status').textContent = words;
   $('tv-layout-away').checked = roomOn();
+  $('tv-layout-full').checked = fullOn();
+  $('tv-layout-full').disabled = !roomOn();
+}
+
+function fullOn() {
+  try {
+    return localStorage.getItem(FULL_KEY) !== '0';
+  } catch {
+    return true;
+  }
 }
 
 function roomOn() {
@@ -120,9 +133,13 @@ function initScreen() {
   });
   $('tv-layout-away').addEventListener('change', (e) => {
     localStorage.setItem(ROOM_KEY, e.target.checked ? '1' : '0');
+    $('tv-layout-full').disabled = !e.target.checked;
+  });
+  $('tv-layout-full').addEventListener('change', (e) => {
+    localStorage.setItem(FULL_KEY, e.target.checked ? '1' : '0');
   });
   window.addEventListener('storage', (e) => {
-    if (e.key === ROOM_KEY) $('tv-layout-away').checked = roomOn();
+    if (e.key === ROOM_KEY || e.key === FULL_KEY) renderScreen();
     if (e.key === null || e.key === 'notation.away.v1') renderList();
   });
   if (typeof api.onMapScreen === 'function') {

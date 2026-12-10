@@ -60,6 +60,18 @@ test("the Who's-away layout is the map window's own setting", async ({ page }) =
   expect(await page.evaluate(() => localStorage.getItem('notation.room.v1'))).toBe('0');
 });
 
+test('after the first hour, the whole screen: on by default, only with the tracker', async ({ page }) => {
+  await page.locator('#tv-layout-away').uncheck();
+  await expect(page.locator('#tv-layout-full')).toBeDisabled();
+  await page.locator('#tv-layout-away').check();
+  await expect(page.locator('#tv-layout-full')).toBeEnabled();
+  await expect(page.locator('#tv-layout-full')).toBeChecked();
+  await page.locator('#tv-layout-full').uncheck();
+  expect(await page.evaluate(() => localStorage.getItem('notation.room.full.v1'))).toBe('0');
+  await page.locator('#tv-layout-full').check();
+  expect(await page.evaluate(() => localStorage.getItem('notation.room.full.v1'))).toBe('1');
+});
+
 test('add, edit and remove a person', async ({ page }) => {
   await page.locator('#away-add-btn').click();
   await page.locator('#away-name').fill('Linda Nguyen');

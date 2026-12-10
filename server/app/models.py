@@ -96,6 +96,21 @@ class MapSubject(BaseModel):
     points: list[MapPoint] = Field(default_factory=list)
 
 
+class MapStretch(BaseModel):
+    """A stretch of the meeting, named in a few words by the map model.
+
+    ``at`` is the minute the stretch starts (a chapter's start); it runs to the
+    next stretch. The TV folds its oldest stretches into one line each when
+    the meeting outgrows the screen. Once a later stretch has begun, a stretch
+    keeps its name (livemap.merge_stretches), so the TV's history holds still.
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    at: int = 0
+    name: str = ""
+
+
 class TimelineMap(BaseModel):
     """The whole meeting map, as POST /live/map answers it.
 
@@ -119,6 +134,7 @@ class TimelineMap(BaseModel):
 
     subjects: list[MapSubject] = Field(default_factory=list)
     upTo: int = 0
+    stretches: list[MapStretch] = Field(default_factory=list)
 
 
 class NowLine(BaseModel):

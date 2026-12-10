@@ -101,7 +101,7 @@ def test_happy_path_returns_the_whole_map(client):
     resp = client.post("/live/map", json=_payload(), headers=AUTH)
     assert resp.status_code == 200, resp.text
     body = resp.json()
-    assert set(body) == {"subjects", "upTo"}
+    assert set(body) == {"subjects", "upTo", "stretches"}
     assert body["upTo"] == 14
     [subject] = body["subjects"]
     assert subject["id"] == "s1" and subject["title"] == "Renewal quote"
@@ -1317,13 +1317,13 @@ def test_the_whole_rebuild_fits_a_small_window_whatever_the_script(monkeypatch):
     ]
     prev = TimelineMap.model_validate({"subjects": subjects, "upTo": 100})
     # Pinned, not read from whatever an earlier test saved: with this answer
-    # size, 3624 is the smallest NUM_CTX the setup page accepts.
+    # size, 3688 is the smallest NUM_CTX the setup page accepts.
     from app.setup.routes import min_context
 
     answer = 1600
     assert min_context({"LIVE_MAP": "true", "LIVE_MAP_REBUILD_NUM_PREDICT": answer},
-                       Settings(BEARER_TOKEN="x")) == 3624
-    for num_ctx in (3624, 4096, 8192):
+                       Settings(BEARER_TOKEN="x")) == 3688
+    for num_ctx in (3688, 4096, 8192):
         settings = Settings(NUM_CTX=num_ctx, LIVE_MAP_REBUILD_NUM_PREDICT=answer, BEARER_TOKEN="x")
         window = livemap.tail_within(("[99] " + "会" * 50 + " ") * 400, livemap.prompt_budget(settings)[0])
         names = [f"Attendee number {i} " + "名" * 10 for i in range(50)]
@@ -3375,3 +3375,74 @@ def test_rule5_a_decision_of_three_words_needs_all_of_them_in_its_overturn():
     assert not _overturned("Tom covers nights", "Tom will not cover")
     assert _overturned("Tom covers nights", "Tom will not cover nights")
     assert _overturned("Tom covers Dec 25 nights", "Tom will not cover Dec 25")
+
+
+# ---- Named stretches (v0.27.0) ----------------------------------------------
+
+def _stretch_map(*visits):
+    from app.models import TimelineMap
+
+    return TimelineMap.model_validate({
+        "subjects": [{"id": f"s{i + 1}", "title": f"Subject {i + 1}", "visits": [m]} for i, m in enumerate(visits)],
+        "upTo": 60,
+    })
+
+
+def test_stretches_snap_to_chapters_and_start_with_the_first():
+    from app.pipeline import livemap
+
+    m = _stretch_map(0, 8, 17, 22, 29)
+    got = livemap._fit_stretches(
+        [{"at": 3, "name": "Holiday cover"}, {"at": 23, "name": "Safety and badges"},
+         {"at": 24, "name": "a second on one chapter"}, {"at": 40, "name": ""}], m)
+    assert [(s.at, s.name) for s in got] == [(0, "Holiday cover"), (22, "Safety and badges")]
+
+
+def test_earlier_stretches_keep_their_names_whatever_the_model_says():
+    """Rule 9: the TV's folded lines must not be renamed every ten minutes."""
+    from app.models import MapStretch
+    from app.pipeline import livemap
+
+    m = _stretch_map(0, 8, 17, 22, 29, 40)
+    prev = [MapStretch(at=0, name="Holiday cover"), MapStretch(at=17, name="Budget")]
+    got = livemap.merge_stretches(
+        prev, [{"at": 0, "name": "Renamed by the model"}, {"at": 17, "name": "Budget and safety"},
+               {"at": 40, "name": "Parking"}], m)
+    assert [(s.at, s.name) for s in got] == [(0, "Holiday cover"), (17, "Budget and safety"), (40, "Parking")]
+    # The model naming none: the previous ones stand.
+    got = livemap.merge_stretches(prev, [], m)
+    assert [s.name for s in got] == ["Holiday cover", "Budget"]
+
+
+def test_a_rebuild_returns_stretches_and_the_prompt_carries_the_old_ones(monkeypatch):
+    import asyncio
+
+    from app.config import Settings
+    from app.models import TimelineMap
+    from app.pipeline import livemap
+
+    seen = {}
+
+    async def spy(client_, settings, system, user, **kwargs):
+        seen["user"] = user
+        return {"subjects": [{"id": "s1", "title": "Holiday coverage", "visits": [0]},
+                             {"id": "s2", "title": "Agency spend", "visits": [12]}],
+                "stretches": [{"at": 0, "name": "Renamed"}, {"at": 12, "name": "Money"}]}
+
+    monkeypatch.setattr(livemap._ollama, "chat_json", spy)
+    prev = TimelineMap.model_validate({
+        "subjects": [{"id": "s1", "title": "Holiday coverage", "visits": [0]}],
+        "upTo": 10, "stretches": [{"at": 0, "name": "Holiday staffing"}]})
+    # Only the last stretch may change, and with one stretch that is this one;
+    # an earlier one (none here) would be kept.
+    out = asyncio.run(livemap.run_map("[10] talk", [], prev, 20, Settings(BEARER_TOKEN="x", NUM_CTX=32768)))
+    assert 'Stretches so far: [{"at": 0, "name": "Holiday staffing"}]' in seen["user"]
+    assert [(s.at, s.name) for s in out.stretches] == [(0, "Renamed"), (12, "Money")]
+
+
+def test_the_answer_budget_covers_the_stretches():
+    from app.config import Settings
+    from app.pipeline import livemap
+
+    assert '"stretches"' in livemap.full_map_answer()
+    assert Settings.model_fields["LIVE_MAP_REBUILD_NUM_PREDICT"].default >= livemap.full_map_answer_tokens()

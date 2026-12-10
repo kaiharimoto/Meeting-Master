@@ -402,3 +402,169 @@
 .room .map-ctl {
   top: 16px;
 }
+
+/* ---- After the first hour: the whole screen is the map (v0.27.0) -----------
+   map.js adds .full once the meeting is an hour old. The meeting so far flows
+   down two columns on the left; the subject being discussed now stands on the
+   right, large, with every point the map holds for it in full. One header,
+   one key and the Now line run across the whole screen. */
+.room.full .away {
+  display: none;
+}
+
+.room.full .room-stage {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.room.full .map-stage {
+  width: auto;
+  border-left: 0;
+}
+
+.room.full .tv {
+  --fs-tv-2xl: calc(52px * var(--tv-scale));
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 640px;
+  grid-template-rows: auto auto minmax(0, 1fr) auto auto;
+  grid-template-areas:
+    "mh mh"
+    "st st"
+    "body focus"
+    "legend legend"
+    "now now";
+}
+
+.room.full .mh {
+  grid-area: mh;
+  padding: 0 48px;
+}
+
+.room.full .mh .brand {
+  display: flex;
+}
+
+.room.full .mstat {
+  grid-area: st;
+}
+
+.room.full .mbody {
+  grid-area: body;
+}
+
+.room.full .legend {
+  grid-area: legend;
+  padding-left: 48px;
+  padding-right: 48px;
+}
+
+.room.full .now {
+  grid-area: now;
+  padding-left: 48px;
+  padding-right: 48px;
+}
+
+/* The timeline in two columns of the body's height. What does not fit runs
+   into a third column off to the right, which is how the fit (map.js
+   fitsNow) knows to shrink. */
+.room.full .inner {
+  height: 100%;
+  column-count: 2;
+  column-gap: 40px;
+  column-fill: auto;
+}
+
+.room.full .A {
+  padding: 24px 0 0 32px;
+}
+
+/* One rail per chapter, so it runs on into the next column with it. */
+.room.full .rail {
+  display: none;
+}
+
+.room.full .ch::before {
+  content: "";
+  position: absolute;
+  /* Where the column's one rail runs: 33 px past the times, measured from
+     the timeline's 16 px inset (.A), so through the middle of each stop. */
+  left: calc(var(--tv-when) + 17px);
+  top: 0;
+  bottom: 0;
+  width: 3px;
+  background: var(--tv-rail);
+}
+
+.room.full .ttl {
+  break-after: avoid;
+}
+
+.room.full .pt,
+.room.full .folded,
+.room.full .unshown {
+  break-inside: avoid;
+}
+
+/* Said once, on the right. */
+.room.full .ch.cur {
+  display: none;
+}
+
+.focus {
+  display: none;
+}
+
+.room.full .focus:not([hidden]) {
+  grid-area: focus;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  min-height: 0;
+  overflow: hidden;
+  /* The same 24 px the timeline starts at, so the two first lines align. */
+  padding: 24px 48px;
+  border-left: 2px solid var(--tv-line);
+}
+
+.focus .fk {
+  margin: 0;
+  font-size: var(--fs-tv-xs);
+  font-weight: 600;
+  line-height: 1.2;
+  color: var(--tv-delft-deep);
+}
+
+.focus .ft {
+  margin: 0;
+  font-family: var(--tv-serif);
+  font-size: var(--fs-tv-2xl);
+  font-weight: 400;
+  line-height: 1.1;
+  letter-spacing: -0.01em;
+  overflow-wrap: anywhere;
+}
+
+.focus .fa {
+  margin: 0;
+  font-size: var(--fs-tv-xs);
+  line-height: 1.2;
+  color: var(--tv-muted);
+}
+
+.focus .pt {
+  font-size: var(--fs-tv-l);
+}
+
+/* The lockup at the room's 28 px (as on the Away board), then its clear space
+   (0.87 x 28 = 24.4 px), the hairline and the product name. */
+.room.full .brand {
+  gap: 25px;
+}
+
+.room.full .brand .lockup {
+  height: 28px;
+}
+
+.room.full .brand b {
+  padding-left: 25px;
+  border-left-width: 2px;
+}

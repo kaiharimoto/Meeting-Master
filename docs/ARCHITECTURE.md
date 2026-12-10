@@ -741,13 +741,26 @@ names it leaves out, in the Now ask as well.
 **The answer fits its budget too.** A rebuild answer cut off mid-object parses
 to nothing, and the next rebuild, carrying the same map, is cut off in the same
 place: the map would freeze for the rest of the meeting. So
-`LIVE_MAP_REBUILD_NUM_PREDICT` (4096) is sized for a map at every cap, 16
-subjects of three points with every field as long as the prompt allows, and
+`LIVE_MAP_REBUILD_NUM_PREDICT` (4352 from v0.27.0, 4096 before) is sized for a map at every cap, 16
+subjects of three points with every field as long as the prompt allows, eight
+named stretches, and
 a name as long as the server keeps (`livemap.full_map_answer`, which the suite checks against the default), and
 the prompt asks for one subject per line with empty keys left out. A cut-off
 answer is logged as cut off, with the setting to raise. The dashboard's
 context-window check counts this reserve only while the map is on, so a small
 GPU can turn the map off rather than shrink its answer.
+
+**Named stretches and the whole screen (v0.27.0).** Each rebuild also names
+the runs of related subjects (`stretches`: a first-visit minute and three to
+six words, at most eight). Rule 9 (`merge_stretches`) keeps every earlier
+stretch's name and lets the model rename only the last one, which is still
+growing. When the TV runs out of room, the laptop folds older chapters into one
+line per stretch, not one "Earlier" line, so the flow of the meeting stays
+readable at a glance. In room mode, an hour into a live meeting
+(`FULL_AFTER_MIN` in `map.js`), the map takes the whole screen: a two-column
+timeline on the left and the current subject in full on the right. The TV screen
+page can turn this off; with it off, the tracker stays beside the map all
+meeting.
 
 **The Now line is asked for only while it is shown.** The map window tells the
 main process whether it wants the line (`map:nowWanted`: open and toggled on);

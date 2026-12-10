@@ -38,7 +38,7 @@ import re
 import httpx
 
 from ..config import Settings
-from ..models import MapPoint, MapSubject, NowLine, TimelineMap
+from ..models import MapPoint, MapStretch, MapSubject, NowLine, TimelineMap
 from . import _ollama, mapterms
 from .extract import _live_timeout
 
@@ -50,6 +50,14 @@ log = logging.getLogger(__name__)
 MAX_POINTS_PER_SUBJECT = 3
 MAX_SUBJECTS = 16
 MAX_CHAPTERS = 24
+# Named stretches of the meeting (MapStretch): enough for a long meeting at
+# three or four subjects a stretch, few enough to stay one line each on the TV.
+MAX_STRETCHES = 8
+_STRETCH_CHARS = 48
+ANSWER_STRETCH_CHARS = 40
+# What naming stretches adds to the map's system prompt, counted into the
+# smallest NUM_CTX Save accepts (setup.routes._context_needs).
+STRETCH_PROMPT_TOKENS = 64
 _TITLE_CHARS = 48
 _TEXT_CHARS = 90
 _SHORT_CHARS = 36
@@ -121,7 +129,7 @@ _MAP_SCHEMA_HINT = (
     '{"id": "s1", "title": "short subject", "visits": [0, 38], "points": ['
     '{"kind": "decided|action|open|point", "text": "the point", '
     '"short": "four words", "at": 41}]}\n'
-    "]}\n"
+    '],\n"stretches": [{"at": 0, "name": "a few words"}]}\n'
     'Add "who", "link" and "merged" to an object only when they have '
     "something in them."
 )
@@ -160,6 +168,9 @@ MAP_SYSTEM_PROMPT = (
     "- \"text\": under 12 words, plain words. \"short\": the same in 4 words "
     "or fewer. \"link\": the id of ANOTHER subject this point ties to, or "
     "\"\". \"at\": the minute it was said.\n\n"
+    # Short on purpose: the smallest NUM_CTX Save accepts has little slack.
+    "Stretches: name each run of related subjects, in order, in 3 to 6 "
+    "words; \"at\" is its first visit. Never rename earlier ones.\n\n"
     "Use ONLY what is on the map and in the transcript. Never invent "
     "subjects, points, names, figures or decisions. " + _MAP_SCHEMA_HINT
 )
@@ -325,7 +336,11 @@ def full_map_answer() -> str:
             "id": f"s{i + 1}", "title": (f"t{i:02d} " + "t" * ANSWER_TITLE_CHARS)[:ANSWER_TITLE_CHARS],
             "visits": visits, "points": points,
         }))
-    return '{"subjects": [\n' + ",\n".join(lines) + "\n]}"
+    stretches = [
+        {"at": 100 + i, "name": (f"n{i} " + "n" * ANSWER_STRETCH_CHARS)[:ANSWER_STRETCH_CHARS]}
+        for i in range(MAX_STRETCHES)
+    ]
+    return '{"subjects": [\n' + ",\n".join(lines) + '\n],\n"stretches": ' + json.dumps(stretches) + "}"
 
 
 def full_map_answer_tokens() -> int:
@@ -740,7 +755,64 @@ def sanitize_map(m: TimelineMap | None, hi: int) -> TimelineMap:
         subjects.append(
             MapSubject(id=sid, title=title, visits=visits or [0], points=points)
         )
-    return _finish(subjects, up_to)
+    out = _finish(subjects, up_to)
+    out.stretches = _fit_stretches(
+        [{"at": st.at, "name": st.name} for st in m.stretches[: MAX_STRETCHES * 2]], out
+    )
+    return out
+
+
+# ---- Stretches ---------------------------------------------------------------
+
+def _coerce_stretches(parsed) -> list[dict]:
+    """The answer's stretches, as plain dicts; anything unusable is dropped."""
+    raw = parsed.get("stretches") if isinstance(parsed, dict) else None
+    out = []
+    for item in _as_list(raw)[: MAX_STRETCHES * 2]:
+        if not isinstance(item, dict):
+            continue
+        try:
+            at = int(float(item.get("at")))
+        except (TypeError, ValueError):
+            continue
+        out.append({"at": at, "name": item.get("name")})
+    return out
+
+
+def _fit_stretches(items: list[dict], m: TimelineMap) -> list[MapStretch]:
+    """Stretches held to the map: each starts on a chapter (the nearest one
+    at or before its minute), the first on the first chapter, no two on one
+    chapter, at most MAX_STRETCHES, each with a name."""
+    starts = [minute for minute, _ in chapters(m.subjects)]
+    if not starts:
+        return []
+    out: list[MapStretch] = []
+    for item in sorted(items, key=lambda x: x["at"]):
+        name = _clean_text(item.get("name"), _STRETCH_CHARS)
+        if not name:
+            continue
+        at = max([s for s in starts if s <= item["at"]] or [starts[0]])
+        if out and out[-1].at == at:
+            continue
+        out.append(MapStretch(at=at, name=name))
+        if len(out) == MAX_STRETCHES:
+            break
+    if out:
+        out[0].at = starts[0]
+    return out
+
+
+def merge_stretches(previous: list[MapStretch], proposed: list[dict], m: TimelineMap) -> list[MapStretch]:
+    """Rule 9: history holds still. Every previous stretch but the last keeps
+    its start and its name; the model may only rename or split the last one
+    and add new ones after it. Without this the TV's folded lines would be
+    renamed every ten minutes."""
+    kept = [{"at": st.at, "name": st.name} for st in previous[:-1]]
+    floor = kept[-1]["at"] if kept else -1
+    fresh = [p for p in proposed if p["at"] > floor and _clean_text(p.get("name"), _STRETCH_CHARS)]
+    if not fresh and previous:
+        fresh = [{"at": previous[-1].at, "name": previous[-1].name}]
+    return _fit_stretches(kept + fresh, m)
 
 
 # ---- Reconcile ---------------------------------------------------------------
@@ -2158,6 +2230,10 @@ async def run_map(
     text, shown = render_previous(previous, previous_chars)
     if text:
         map_block = f"MAP AS IT STOOD AT MINUTE {since} (one subject per line):\n{text}"
+        if previous.stretches:
+            map_block += "\nStretches so far: " + json.dumps(
+                [{"at": st.at, "name": st.name} for st in previous.stretches], ensure_ascii=False
+            )
         if shown != {s.id for s in previous.subjects}:
             map_block += (
                 "\n(Subjects listed without points keep the points they "
@@ -2237,6 +2313,7 @@ async def run_map(
     ):
         raise MapAnswerError("the AI's answer held no map (it listed no usable subjects)")
     result = reconcile_map(previous, parsed, up_to, shown=shown, report=report)
+    result.stretches = merge_stretches(previous.stretches, _coerce_stretches(parsed), result)
     # Held to the room's spellings, not only told them.
     result = mapterms.apply_map(result, terms)
     if report.get("restored") or report.get("renumbered"):
