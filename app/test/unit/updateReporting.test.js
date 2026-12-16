@@ -82,3 +82,15 @@ test('version comparison is numeric, so v0.9.0 never outranks v0.20.0', () => {
   assert.strictEqual(isNewerVersion(null, '0.20.0'), false);
   assert.strictEqual(isNewerVersion('1.0.0', '0.20.99'), true);
 });
+
+test('through Google Drive, the laptop updates to its home server\'s own release, without Tailscale', () => {
+  const updater = read('src/main/updater.js');
+  // Drive mode asks which version the home server runs (its relay heartbeat)
+  // and fetches that release from GitHub, never a newer one.
+  assert.match(updater, /route\(\)\) === 'drive'[\s\S]*?health\(\)[\s\S]*?`\$\{RELEASES\}\/v\$\{version\}`/);
+  assert.match(updater, /RELEASES = 'https:\/\/github\.com\/kaiharimoto\/Meeting-Master\/releases\/download'/);
+  // The bearer token is the home server's and never goes to GitHub.
+  assert.match(updater, /requestHeaders = feed\.token \?/);
+  // No server address is fine when Drive is connected.
+  assert.match(updater, /!cfg\.serverUrl && !require\('\.\/transport'\)\.driveReady\(\)/);
+});

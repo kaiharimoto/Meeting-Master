@@ -229,19 +229,31 @@ def test_every_laptop_route_is_on_the_allow_list():
     # Every call goes through call(what, route, {method, ...}); a method left
     # out is GET. Checked with ITS method: a GET allowed does not make the POST
     # to the same path reachable.
+    #
+    # The first argument may be a variable (mapTerms passes `what`), and the
+    # method may be one too: until v0.27.1 this matched quoted words only, so
+    # the map spellings' call was never looked at, was never allowed, and
+    # answered 403 through Drive. A method that is a variable must be allowed
+    # for every method the laptop sends there (GET, PUT and POST).
     calls = []
-    for m in re.finditer(r"\bcall\(\s*'[^']*',\s*(['`])(/[^'`?]*)\1", js):
+    for m in re.finditer(r"\bcall\(\s*(?:'[^']*'|[A-Za-z_]\w*),\s*(['`])(/[^'`?]*)\1", js):
         rest = js[m.end():m.end() + 400]
         opts = rest[: rest.find(");")] if ");" in rest else rest
         method = re.search(r"method:\s*'([A-Z]+)'", opts)
-        calls.append(((method.group(1) if method else "GET"), m.group(2)))
+        if method:
+            calls.append((method.group(1), m.group(2)))
+        elif re.search(r"\bmethod\b", opts):
+            calls += [(verb, m.group(2)) for verb in ("GET", "PUT", "POST")]
+        else:
+            calls.append(("GET", m.group(2)))
     # The test went vacuous once, when the calls changed shape: it must find
     # every route the laptop uses, not merely some.
     assert len(calls) >= 16, calls
     for method, raw in calls:
         path = re.sub(r"\$\{[^}]+\}", "abc123", raw)
         assert poller.allowed(method, path), f"{method} {raw}"
-    assert {("POST", "/live/map"), ("POST", "/live/now"), ("POST", "/jobs")} <= set(calls)
+    assert {("POST", "/live/map"), ("POST", "/live/now"), ("POST", "/jobs"),
+            ("PUT", "/live/terms"), ("POST", "/live/terms")} <= set(calls)
 
 
 def test_a_request_found_after_the_laptop_gave_up_is_not_run(relay, google, client):

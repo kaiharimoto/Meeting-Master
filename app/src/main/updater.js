@@ -6,6 +6,13 @@
 // GitHub for new releases and caches the installer + latest.yml; the laptop
 // never needs GitHub access or credentials.
 //
+// Except through Google Drive (v0.27.1). A laptop that reaches the home
+// server only through the Drive relay cannot fetch a 100 MB installer from
+// it, so it downloads the SAME release the home server runs straight from the
+// repository's public GitHub release (the version comes from the relay's
+// heartbeat). The laptop therefore never runs ahead of its home server, and
+// never needs Tailscale to stay current.
+//
 // Behavior: check shortly after launch and every few hours; download in the
 // background; notify the renderer when an update is ready ("Restart to
 // update"); also auto-install on the next quit (autoInstallOnAppQuit). Every
@@ -16,6 +23,9 @@ const { app } = require('electron');
 const { CHANNELS } = require('../shared/schema');
 const config = require('./config');
 const serverManager = require('./serverManager');
+
+// Where the releases are published (build-installers.yml). Public, so no token.
+const RELEASES = 'https://github.com/kaiharimoto/Meeting-Master/releases/download';
 
 const FIRST_CHECK_DELAY_MS = 20 * 1000;
 const CHECK_INTERVAL_MS = 4 * 60 * 60 * 1000;
@@ -96,13 +106,13 @@ function feedProblem(cfg) {
     }
     return null;
   }
-  if (!cfg.serverUrl || !cfg.bearerToken) {
+  if (!cfg.bearerToken || (!cfg.serverUrl && !require('./transport').driveReady())) {
     return 'No home server is configured yet — add its address and token in Settings, then check again.';
   }
   return null;
 }
 
-function feedConfig() {
+async function feedConfig() {
   const cfg = config.get();
   if (feedProblem(cfg)) return null;
   if (config.resolveMode(cfg) === 'server') {
@@ -114,10 +124,18 @@ function feedConfig() {
       token: serverManager.serverBearerToken(),
     };
   }
+  if ((await require('./transport').route()) === 'drive') {
+    // The home server's version, from its Drive heartbeat: the release to match.
+    const { version } = await require('./homeClient').health();
+    if (!version || !/^\d+\.\d+\.\d+$/.test(version)) {
+      throw new Error('The home server did not say which version it runs, so the laptop cannot tell which update to fetch.');
+    }
+    return { url: `${RELEASES}/v${version}`, token: null };
+  }
   return { url: `${cfg.serverUrl.replace(/\/$/, '')}/updates/laptop`, token: cfg.bearerToken };
 }
 
-function configureFeed() {
+async function configureFeed() {
   const autoUpdater = autoUpdaterOrNull();
   if (!autoUpdater) {
     setState({ supported: false, error: 'This build has no updater component.' });
@@ -128,9 +146,16 @@ function configureFeed() {
     setState({ supported: false, error: problem });
     return false;
   }
-  const feed = feedConfig();
+  let feed;
+  try {
+    feed = await feedConfig();
+  } catch (err) {
+    setState({ supported: false, error: `Could not look for an update: ${(err && err.message) || err}` });
+    return false;
+  }
   autoUpdater.setFeedURL({ provider: 'generic', url: feed.url });
-  autoUpdater.requestHeaders = { Authorization: `Bearer ${feed.token}` };
+  // The token goes to the home server only, never to GitHub.
+  autoUpdater.requestHeaders = feed.token ? { Authorization: `Bearer ${feed.token}` } : {};
   autoUpdater.autoDownload = true;
   autoUpdater.autoInstallOnAppQuit = true; // updates apply even with no click
   autoUpdater.allowPrerelease = true; // our releases are marked pre-release
@@ -141,7 +166,7 @@ function configureFeed() {
 async function checkNow() {
   const autoUpdater = autoUpdaterOrNull();
   if (!autoUpdater || !app.isPackaged) return;
-  if (!configureFeed()) return;
+  if (!(await configureFeed())) return;
   try {
     setState({ checking: true, error: null });
     await autoUpdater.checkForUpdates();

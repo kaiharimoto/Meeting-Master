@@ -124,6 +124,11 @@ ALLOWED: tuple[tuple[str, re.Pattern], ...] = tuple(
         ("GET", r"/jobs/[A-Za-z0-9_-]+/(prompt|email|names)"),
         ("GET", r"/live/config"),
         ("POST", r"/live/(warmup|questions|map|now)"),
+        # The map's spellings (TV screen page -> Fix the meeting map). Missing
+        # until v0.27.1: saving a corrected word through Drive answered 403.
+        ("GET", r"/live/terms"),
+        ("PUT", r"/live/terms"),
+        ("POST", r"/live/terms"),
         ("GET", r"/logs/tail"),
     )
 )
