@@ -449,6 +449,11 @@
 
 .room.full .mbody {
   grid-area: body;
+  /* The top margin is the body's, not the first chapter's: in two columns
+     a chapter's own padding only moved the first column down, and the
+     second one started 24 px higher. */
+  box-sizing: border-box;
+  padding-top: 24px;
 }
 
 .room.full .legend {
@@ -474,7 +479,7 @@
 }
 
 .room.full .A {
-  padding: 24px 0 0 32px;
+  padding: 0 0 0 32px;
 }
 
 /* One rail per chapter, so it runs on into the next column with it. */

@@ -391,13 +391,18 @@ test('the map stays light even for a laptop that once chose the dark theme', asy
 test('a window wider than the TV column gets longer lines, never fewer decisions', async ({ page }) => {
   // Scaling by width alone made a wide window show LESS of the meeting the
   // bigger it got: the type grew until the 90-minute map stopped fitting.
+  // From v0.27.2 a landscape window is the TV, laid out as the whole screen.
   await page.setViewportSize({ width: 1600, height: 900 });
   await boot(page, state());
-  const scale = await page.locator('#map-stage').evaluate((el) => new DOMMatrix(getComputedStyle(el).transform).a);
+  await expect(page.locator('body')).toHaveClass(/\bfull\b/);
+  const scale = await page.locator('#room-stage').evaluate((el) => new DOMMatrix(getComputedStyle(el).transform).a);
   expect(scale).toBeCloseTo(900 / 1080, 3);
-  await expect(page.locator('.pt svg[aria-label="Decided"]')).toHaveCount(5);
-  const fits = await page.evaluate(() =>
-    document.getElementById('map-inner').offsetHeight <= document.getElementById('map-body').clientHeight);
+  // Every decision, in the timeline or the current subject on the right.
+  await expect(page.locator('.pt:visible svg[aria-label="Decided"]')).toHaveCount(5);
+  const fits = await page.evaluate(() => {
+    const el = document.getElementById('map-inner');
+    return el.scrollWidth <= el.clientWidth + 1;
+  });
   expect(fits).toBe(true);
 });
 
@@ -1456,4 +1461,45 @@ test('the header stands on one baseline: lockup lettering, product name and minu
   });
   expect(Math.abs(y.name - y.lockup)).toBeLessThanOrEqual(2);
   expect(Math.abs(y.minutes - y.lockup)).toBeLessThanOrEqual(2);
+});
+
+// ---- v0.27.2: the map alone on the TV uses the whole screen ----
+
+test('the map alone on a landscape TV uses the whole screen from the start', async ({ page }) => {
+  // The owner's report: with the tracker off, one column on the left and
+  // the right half of the TV empty.
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await page.clock.install({ time: NINE + 30 * 60000 });
+  await page.addInitScript(() => localStorage.setItem('notation.room.v1', '0'));
+  await boot(page, state({ map: namedMeeting() }));
+  await expect(page.locator('body')).toHaveClass(/\bfull\b/);
+  await expect(page.locator('#away')).toBeHidden();
+  await expect(page.locator('#map-focus .ft')).toHaveText('Subject number 23');
+  const box = await page.locator('#map-col').boundingBox();
+  expect(box.width).toBeGreaterThan(1900);
+});
+
+test('the map window on the laptop, tall and narrow, keeps its single column', async ({ page }) => {
+  await page.setViewportSize({ width: 576, height: 1000 });
+  await page.addInitScript(() => localStorage.setItem('notation.room.v1', '0'));
+  await boot(page, state({ map: namedMeeting() }));
+  await expect(page.locator('body')).not.toHaveClass(/\bfull\b/);
+  await expect(page.locator('body')).not.toHaveClass(/\broom\b/);
+});
+
+test('on the whole screen both timeline columns start on the same line', async ({ page }) => {
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await page.addInitScript(() => localStorage.setItem('notation.room.v1', '0'));
+  await boot(page, state({ map: namedMeeting(), now: null }));
+  const tops = await page.evaluate(() => {
+    const inner = document.getElementById('map-inner');
+    const mid = inner.getBoundingClientRect().left + inner.clientWidth / 2;
+    const lines = [...inner.querySelectorAll('.ttl, .sname, .pt, li')]
+      .filter((e) => e.offsetParent && !e.closest('.vh'))
+      .map((e) => e.getBoundingClientRect());
+    const top = (rs) => Math.min(...rs.map((r) => r.top));
+    return { left: top(lines.filter((r) => r.left < mid)), right: top(lines.filter((r) => r.left >= mid)) };
+  });
+  expect(Number.isFinite(tops.right)).toBe(true);
+  expect(Math.abs(tops.left - tops.right)).toBeLessThanOrEqual(4);
 });

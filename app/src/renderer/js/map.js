@@ -44,6 +44,13 @@ const ROOM_WIDTH = 1920;
 // discussed now on the right. The TV screen page can turn it off ('0').
 const FULL_KEY = 'notation.room.full.v1';
 const FULL_AFTER_MIN = 60;
+// The map alone (no tracker) on a landscape screen: the TV. It gets the
+// whole-screen layout from the start (two timeline columns, the current
+// subject on the right). A single column on a 16:9 TV left its right half
+// empty — the owner's report of 2026-12-17. The laptop's own map window
+// opens tall and narrow, so it keeps the single column.
+const WIDE_ASPECT = 1.25;
+const WIDE_MIN_PX = 1000;
 // A Now line older than this reads as "Last heard", muted.
 const STALE_NOW_MIN = 6;
 // The main window's Text size and contrast (themeBoot.js has the contract).
@@ -77,6 +84,9 @@ const els = {
 };
 
 let roomOn = false;
+// The map alone on a landscape screen (see WIDE_ASPECT): laid out as the
+// room's whole-screen map, without the tracker.
+let wideOn = false;
 // The whole-screen map: on from the first map after an hour, for the rest of
 // that meeting. `fullFor` is the meeting it was turned on for.
 let fullOn = false;
@@ -831,7 +841,14 @@ function decideFull({ withMap = false } = {}) {
     want = true;
   }
   const started = current.startedAt;
-  if (!roomOn || !want || !started) {
+  wideOn = !roomOn && window.innerWidth >= WIDE_MIN_PX &&
+    window.innerWidth / Math.max(1, window.innerHeight) >= WIDE_ASPECT;
+  // The stage and the whole-screen styles are the room's; the tracker
+  // itself stays hidden while `full` is on.
+  document.body.classList.toggle('room', roomOn || wideOn);
+  if (wideOn) {
+    fullOn = true;
+  } else if (!roomOn || !want || !started) {
     fullOn = false;
   } else if (fullFor !== started) {
     fullOn = false;
@@ -905,7 +922,7 @@ function renderNow() {
  * the bigger it got.
  */
 function fitStage() {
-  if (roomOn) {
+  if (roomOn || wideOn) {
     // The whole room is one stage at the TV's real size: the map column keeps
     // its 576 px and the Away board takes the rest. A screen wider than 16:9
     // gives the board longer rows; a narrower one, a shorter calendar.
@@ -993,6 +1010,7 @@ function frameKey() {
     showNow,
     current.startedAt,
     roomOn,
+    wideOn,
     fullOn,
   ]);
 }

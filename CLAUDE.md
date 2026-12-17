@@ -170,7 +170,9 @@ the code, not the test.
      `LIVE_MAP_REBUILD_NUM_PREDICT` is 4352; a home PC that saved 4096 cuts the
      answer off and the map freezes. After an hour, in room mode and while
      live, the map takes the whole TV (`body.full`); the timeline fit there
-     measures columns, not height. The map runs on its own Ollama model,
+     measures columns, not height. The map alone on a landscape window (the
+     TV, tracker off) gets that layout from the start (v0.27.2, `wideOn`):
+     one column on a 16:9 TV left its right half empty. The map runs on its own Ollama model,
      `MAP_MODEL` (from v0.25.0; a 4-bit Gemma 4 12B, `gemma4:12b-it-q4_K_M`, by
      default, blank = the live model), still through `_ollama` and never `_provider`.
      The operator can correct the map (TV screen page → Fix the meeting map);
